@@ -1,11207 +1,2999 @@
 
 
 ================================================================================
-FILE: js\lab\lab-forecast-v6.js
-SIZE: 14428
-SHA256: 7A721D9FB22DFC6F8A448330731C66FF758FABE67BEDEF671CBDCA284D8F1B2C
+FILE: js\market\websocket.js
+SIZE: 5685
+SHA256: F39BAE11ABB5EB3ECB5CFDD24B7ECD6DC0738AA63AA33FC21854F72798C7A8FC
 ================================================================================
 /**
- * js/lab/lab-forecast-v6.js
- * پیش‌بینی واقع‌گرایانه + باند اطمینان + وزن‌دهی walk-forward
+ * js/market/websocket.js
+ * Tabdeal Pro Terminal — WebSocket
+ * ⚠️ در Live غیرفعال
  */
 
-/**
- * Walk-forward کوتاه برای هر موتور → وزن پویا
- * acc نزدیک 0.5 = وزن پایه، بالاتر = وزن بیشتر
- */
-export function computeEngineWeights(data, engineFns, opts = {}) {
-  const weights = {};
-  if (!data || data.length < 80) return weights;
-
-  const horizon = opts.horizon || 1; // جهت کندل بعدی
-  const start = Math.max(50, data.length - 60);
-  const minSamples = 8;
-
-  for (const item of engineFns) {
-    const name = item.name;
-    const fn = item.fn;
-    let hits = 0, total = 0;
-
-    for (let i = start; i < data.length - horizon; i++) {
-      try {
-        const win = data.slice(0, i + 1);
-        const r = fn.length > 1 ? fn(win, 8) : fn(win);
-        if (!r || !r.valid || Math.abs(r.dir) < 0.12) continue;
-        const predUp = r.dir > 0;
-        const actual = data[i + horizon].close > data[i].close;
-        total++;
-        if (predUp === actual) hits++;
-      } catch (e) { /* skip */ }
-    }
-
-    if (total >= minSamples) {
-      const acc = hits / total;
-      // وزن: 0.5 → 0.7 ، 0.65 → 1.4 ، 0.4 → 0.45
-      const w = Math.max(0.4, Math.min(1.6, 0.5 + (acc - 0.5) * 3.5));
-      weights[name] = { acc, samples: total, weight: w };
-    } else {
-      weights[name] = { acc: 0.5, samples: total, weight: 1.0 };
-    }
-  }
-
-  return weights;
-}
-
-/**
- * ساخت باند اطمینان upper/lower از forecast مرکزی
- * عرض باند با ATR و عدم‌قطعیت (1 - confidence) رشد می‌کند
- */
-export function buildConfidenceBands(forecast, data, confidenceScore) {
-  if (!forecast || !forecast.length || !data || !data.length) {
-    return { upper: [], lower: [], mid: forecast || [] };
-  }
-
-  // ATR اخیر
-  let atrSum = 0;
-  const n = data.length;
-  const atrN = Math.min(14, n - 1);
-  for (let i = n - atrN; i < n; i++) {
-    if (i < 1) continue;
-    atrSum += Math.max(
-      data[i].high - data[i].low,
-      Math.abs(data[i].high - data[i - 1].close),
-      Math.abs(data[i].low - data[i - 1].close)
-    );
-  }
-  const atr = atrSum / atrN || data[n - 1].close * 0.008;
-
-  // conf 0..100 → uncertainty 0.35..1.2
-  const conf = Math.max(0, Math.min(100, confidenceScore || 50));
-  const uncertainty = 0.35 + (1 - conf / 100) * 0.85;
-
-  const upper = [];
-  const lower = [];
-  const mid = [];
-
-  for (let i = 0; i < forecast.length; i++) {
-    const f = forecast[i];
-    // باند با افق باز می‌شود (√t)
-    const expand = Math.sqrt(i + 1) * uncertainty;
-    const half = atr * 0.55 * expand;
-
-    const midClose = f.close;
-    upper.push({
-      time: f.time,
-      value: +(midClose + half).toFixed(8)
-    });
-    lower.push({
-      time: f.time,
-      value: +(midClose - half).toFixed(8)
-    });
-    mid.push({ ...f });
-  }
-
-  return { upper, lower, mid, atr, uncertainty };
-}
-
-/**
- * پیش‌بینی چندمسیره واقع‌گرایانه
- * - مسیر مرکزی از Lab forecast
- * - ۳ مسیر کمکی با نویز کنترل‌شده → میانگین
- * - جذب به S/R اگر نزدیک باشد
- * - decay drift با افق
- */
-export function refineForecastRealistic(baseForecast, data, opts = {}) {
-  // Order Flow soft bias on path direction
-  try {
-    const of = opts.ofFeatures || (typeof window !== 'undefined' && window.S && window.S.ofFeatures);
-    if (of && typeof of.ofBias === 'number' && Math.abs(of.ofBias) > 0.05) {
-      const d0 = Number(opts.dir) || 0;
-      opts = Object.assign({}, opts, {
-        dir: Math.max(-1, Math.min(1, d0 * 0.75 + of.ofBias * 0.25))
-      });
-    } else if (of && of.ofSignal === 'BUY') {
-      opts = Object.assign({}, opts, { dir: Math.max(Number(opts.dir) || 0, 0.15) });
-    } else if (of && of.ofSignal === 'SELL') {
-      opts = Object.assign({}, opts, { dir: Math.min(Number(opts.dir) || 0, -0.15) });
-    }
-  } catch (_e) {}
-
-  if (!baseForecast || !baseForecast.length || !data || data.length < 20) {
-    return baseForecast || [];
-  }
-
-  const last = data[data.length - 1];
-  const dir = opts.dir || 0;
-  const strength = Math.min(1, Math.abs(dir));
-  const conf = opts.confidence || 50;
-
-  // ATR + رژیم نوسان (برای نوسانات بزرگ)
-  let atrSum = 0;
-  for (let i = Math.max(1, data.length - 14); i < data.length; i++) {
-    atrSum += Math.max(
-      data[i].high - data[i].low,
-      Math.abs(data[i].high - data[i - 1].close),
-      Math.abs(data[i].low - data[i - 1].close)
-    );
-  }
-  const atr = atrSum / 14 || last.close * 0.008;
-
-  // ATR کوتاه vs بلند → رژیم پرنوسان
-  let atrShort = 0, atrLong = 0, ns = 0, nl = 0;
-  for (let i = Math.max(1, data.length - 5); i < data.length; i++) {
-    atrShort += Math.max(data[i].high - data[i].low, 1e-12); ns++;
-  }
-  for (let i = Math.max(1, data.length - 30); i < data.length; i++) {
-    atrLong += Math.max(data[i].high - data[i].low, 1e-12); nl++;
-  }
-  atrShort = ns ? atrShort / ns : atr;
-  atrLong = nl ? atrLong / nl : atr;
-  const volExpand = atrLong > 0 ? atrShort / atrLong : 1; // >1.3 = انبساط نوسان
-  const highVol = volExpand >= 1.25 || atr > last.close * 0.012;
-  // اسپایک حجم اخیر
-  const vols = data.slice(-20).map(c => c.volume || 0);
-  const avgV = vols.reduce((a, b) => a + b, 0) / (vols.length || 1) || 1;
-  const lastVolRatio = (last.volume || 0) / avgV;
-  const whaleVol = lastVolRatio >= 2.2;
-
-  // نزدیک‌ترین S/R ساده از swing
-  let support = null, resist = null;
-  const swing = 3;
-  for (let i = swing; i < data.length - 1; i++) {
-    let isL = true, isH = true;
-    for (let j = i - swing; j <= Math.min(data.length - 1, i + swing); j++) {
-      if (j === i) continue;
-      if (data[j].low <= data[i].low) isL = false;
-      if (data[j].high >= data[i].high) isH = false;
-    }
-    if (isL && data[i].low < last.close) support = data[i].low;
-    if (isH && data[i].high > last.close) resist = resist == null ? data[i].high : Math.min(resist, data[i].high);
-  }
-
-  // میانگین چند مسیر: base + کمی نویز
-  const paths = 5;
-  const pathCloses = baseForecast.map(() => []);
-
-  let seed = ((last.time || 1) ^ Math.floor(last.close * 100) ^ Math.floor(conf)) >>> 0;
-  const rnd = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-
-  for (let p = 0; p < paths; p++) {
-    let px = last.close;
-    for (let i = 0; i < baseForecast.length; i++) {
-      const target = baseForecast[i].close;
-      const decay = Math.exp(-0.04 * i);
-      // pull به مسیر پایه + نویز کوچک متناسب با (1-conf)
-      const noiseScale = (1 - conf / 100) * 0.35 + 0.08;
-      const noise = (rnd() - 0.5) * 2 * atr * noiseScale * decay;
-      let c = px * 0.25 + target * 0.75 + noise;
-
-      // آهن‌ربای S/R
-      if (support && Math.abs(c - support) < atr * 0.8 && c < px) {
-        c = c * 0.7 + support * 0.3; // برگشت از حمایت
-      }
-      if (resist && Math.abs(c - resist) < atr * 0.8 && c > px) {
-        c = c * 0.7 + resist * 0.3;
-      }
-
-      // محدودیت حرکت یک کندل — در رژیم پرنوسان / نهنگ بازتر
-      const volBoost = highVol ? 1.55 : 1;
-      const whaleBoost = whaleVol ? 1.35 : 1;
-      const maxStep = atr * (0.9 + strength * 0.55) * volBoost * whaleBoost;
-      if (c > px + maxStep) c = px + maxStep;
-      if (c < px - maxStep) c = px - maxStep;
-
-      pathCloses[i].push(c);
-      px = c;
-    }
-  }
-
-  // ── قالب‌های هندسی از کندل‌های تاریخی (بدنه + سایه بالا/پایین) ──
-  const templates = [];
-  const look = Math.min(60, data.length);
-  for (let i = data.length - look; i < data.length; i++) {
-    const c = data[i];
-    const tr = Math.max(c.high - c.low, atr * 0.15);
-    if (tr <= 0) continue;
-    const body = Math.abs(c.close - c.open);
-    templates.push({
-      bull: c.close >= c.open,
-      bodyRatio: Math.max(0.12, Math.min(0.85, body / tr)),
-      upRatio: Math.max(0.02, (c.high - Math.max(c.open, c.close)) / tr),
-      dnRatio: Math.max(0.02, (Math.min(c.open, c.close) - c.low) / tr),
-      tr
-    });
-  }
-  if (!templates.length) {
-    templates.push({ bull: true, bodyRatio: 0.45, upRatio: 0.25, dnRatio: 0.25, tr: atr });
-  }
-
-  const trsSorted = templates.map(t => t.tr).sort((a, b) => a - b);
-  const pct = (p) => {
-    if (!trsSorted.length) return atr;
-    const idx = Math.min(trsSorted.length - 1, Math.max(0, Math.floor(p * (trsSorted.length - 1))));
-    return trsSorted[idx] || atr;
-  };
-  const medTR = pct(0.5);
-  const p30TR = pct(0.30);  // کف طبیعی دامنه
-  const p70TR = pct(0.70);  // دامنه معمول بالا
-  const p90TR = pct(0.90);  // دامنه بزرگ تاریخی
-
-  // دامنه اخیر (۵ کندل) — اگر شوک تازه رخ داده، پیش‌بینی هم بزرگ باشد
-  let recentTR = 0;
-  for (let i = Math.max(0, data.length - 5); i < data.length; i++) {
-    recentTR = Math.max(recentTR, data[i].high - data[i].low);
-  }
-  if (recentTR < atr) recentTR = atr;
-
-  // ساخت کندل نهایی — OHLC کامل و طبیعی مثل تاریخی
-  const out = [];
-  let prev = last.close;
-  for (let i = 0; i < baseForecast.length; i++) {
-    const arr = pathCloses[i].slice().sort((a, b) => a - b);
-    const mid = arr[Math.floor(arr.length / 2)];
-    const o = prev;
-    let c = mid;
-    const isBull = c >= o;
-
-    // انتخاب قالب هم‌جهت از تاریخ
-    let pool = templates.filter(t => t.bull === isBull);
-    if (pool.length < 2) pool = templates;
-    const tpl = pool[Math.floor(rnd() * pool.length)];
-
-    // ── دامنه واقعی: ترکیب میانه تاریخی + ATR + شوک اخیر ──
-    const regimeScale = highVol ? (1.2 + Math.min(0.85, (volExpand - 1) * 0.9)) : 1;
-    const whaleScale = whaleVol ? 1.3 : 1;
-    // نمونه‌گیری از توزیع واقعی TR (نه فقط میانه)
-    const sampleTR = p30TR + rnd() * (p70TR - p30TR + 1e-12);
-    let tr = sampleTR * (0.95 + rnd() * 0.35) * regimeScale * whaleScale;
-    // اگر حرکت close بزرگ است، دامنه را حداقل به اندازه حرکت کن
-    const move = Math.abs(c - o);
-    if (move > tr * 0.7) tr = Math.max(tr, move / Math.max(0.28, tpl.bodyRatio * 0.9));
-    // بعد از شوک اخیر: دامنه‌ها نزدیک به recentTR
-    if (recentTR > medTR * 1.4) {
-      tr = Math.max(tr, recentTR * (0.55 + rnd() * 0.45));
-    }
-    // بعضی کندل‌ها (≈۲۵٪) دامنه p90 دارند — مثل بازار واقعی
-    if (rnd() < 0.25) tr = Math.max(tr, p90TR * (0.85 + rnd() * 0.4));
-    if (highVol && rnd() < 0.4) tr *= 1.35 + rnd() * 0.55;
-
-    // بدنه از نسبت تاریخی — حداقل قابل‌دیدن
-    const bodyRatio = Math.max(0.22, Math.min(0.78, tpl.bodyRatio));
-    let bodySize = Math.max(move, tr * bodyRatio * (0.75 + rnd() * 0.35));
-    // در روند قوی بدنه بزرگ‌تر
-    if (strength > 0.35) bodySize = Math.max(bodySize, tr * 0.45);
-    if (isBull) c = o + bodySize * (0.75 + rnd() * 0.3);
-    else c = o - bodySize * (0.75 + rnd() * 0.3);
-
-    // سایه‌ها — حداقل واقعی (نه خیلی کوچک)
-    let upWick = tr * Math.max(0.12, tpl.upRatio) * (0.85 + rnd() * 0.55);
-    let dnWick = tr * Math.max(0.12, tpl.dnRatio) * (0.85 + rnd() * 0.55);
-    // روند قوی: سایه مخالف کمی کوچک‌تر (نه نصف)
-    if (strength > 0.45 && isBull && dir > 0) dnWick *= 0.72;
-    if (strength > 0.45 && !isBull && dir < 0) upWick *= 0.72;
-    // تضمین: مجموع سایه‌ها + بدنه ≈ tr
-    const bodyNow = Math.abs(c - o);
-    const wickBudget = Math.max(tr - bodyNow, tr * 0.25);
-    if (upWick + dnWick < wickBudget * 0.7) {
-      const scale = (wickBudget * 0.85) / Math.max(upWick + dnWick, 1e-12);
-      upWick *= scale;
-      dnWick *= scale;
-    }
-
-    let h = Math.max(o, c) + upWick;
-    let l = Math.min(o, c) - dnWick;
-
-    // حداقل دامنه = p30 تاریخی (نه خیلی کوچک)
-    const minRange = Math.max(p30TR * 0.9, atr * 0.55, medTR * 0.5);
-    if (h - l < minRange) {
-      const midP = (h + l) / 2;
-      h = midP + minRange / 2;
-      l = midP - minRange / 2;
-      h = Math.max(h, o, c);
-      l = Math.min(l, o, c);
-    }
-
-    // سقف منطقی ≈ 3.5 × ATR (اجازه نوسان بزرگ)
-    const maxRange = Math.max(medTR * 3.5, recentTR * 1.6, atr * 3);
-    if (h - l > maxRange) {
-      const midP = (h + l) / 2;
-      h = midP + maxRange / 2;
-      l = midP - maxRange / 2;
-      h = Math.max(h, o, c);
-      l = Math.min(l, o, c);
-    }
-
-    out.push({
-      time: baseForecast[i].time,
-      open: +o.toFixed(8),
-      high: +h.toFixed(8),
-      low: +l.toFixed(8),
-      close: +c.toFixed(8)
-    });
-    prev = c;
-  }
-
-  return out;
-}
-
-/**
- * جمع‌بندی متنی برای UI
- */
-export function buildSignalSummary(unified, engineWeights) {
-  const conf = Math.round(Number(unified.confidence) || 0);
-  const dir = Number(unified.dir) || 0;
-  const sig = unified.signal || 'HOLD';
-  const agree = Math.round((Number(unified.agreement) || 0) * 100);
-
-  const dirTxt = dir > 0.12 ? 'صعودی' : dir < -0.12 ? 'نزولی' : 'خنثی';
-  const confPct = conf; // همیشه صحیح
-
-  let topEng = [];
-  if (engineWeights) {
-    topEng = Object.entries(engineWeights)
-      .filter(([, v]) => v.samples >= 8)
-      .sort((a, b) => b[1].acc - a[1].acc)
-      .slice(0, 3)
-      .map(([name, v]) => name + ' ' + Math.round(v.acc * 100) + '%');
-  }
-
-  const lines = [
-    'سیگنال: ' + sig + ' · جهت: ' + dirTxt + ' (dir=' + dir.toFixed(2) + ')',
-    'اطمینان: ' + confPct + '/100 · توافق موتورها: ' + agree + '%',
-    'هدف: ' + (unified.target ? Number(unified.target).toFixed(2) : '—') +
-      ' · قیمت: ' + (unified.currentPrice ? Number(unified.currentPrice).toFixed(2) : '—')
-  ];
-  if (topEng.length) lines.push('بهترین OOS موتور: ' + topEng.join(' · '));
-  if (unified.reason) lines.push(unified.reason);
-
-  return {
-    confPct: confPct,
-    dirTxt,
-    signal: sig,
-    agree: agree,
-    text: lines.join('\n'),
-    html: lines.map(function (l) { return '<div style="margin:2px 0">' + l + '</div>'; }).join('')
-  };
-}
-
-
-
-================================================================================
-FILE: js\lab\lab-precision.js
-SIZE: 30917
-SHA256: 4CA960C22B87A1E40EBC3849969740FCB72698B40BE8E98DB64769DC4267949A
-================================================================================
-/**
- * lab-precision.js — لایه دقت حرفه‌ای
- * 🔧 v4: وقتی bookt STRONG است، meta نمی‌تواند reject کند
- * 🔧 v5-signalboost: آستانه‌های Q-off نرم‌تر + ensemble lean فعال + قدرت سیگنال بالاتر
- */
 import { S } from '../core/state.js';
-import { toast } from '../core/utils.js';
+import { API } from '../config/constants.js';
+import { updateLiveCandle } from './candles.js';
+import { TD } from '../api/tabdeal-client-v2.js';
 
-const LEARN_KEY = 'tabdeal_learning_log_v2';
-const WEIGHT_KEY = 'tabdeal_signal_weights_v1';
-const FEE_RT = 0.0008;
-const MIN_RR = 1.5;
+let reconnectTimer = null;
+let currentIdx = 0;
+let wsGeneration = 0;
 
-export const Precision = {
-  regime: 'unknown',
-  regimeProb: { bull: 0.33, bear: 0.33, range: 0.34 },
-  regimeAllowTrade: true,
-  pending: null,
-  weights: { bookt: 1, flow: 1, meta: 1, ensemble: 1 },
-  lastMeta: null,
-  lastFlow: null,
-  lastFinal: null,
-  lastLockTf: null
-};
-
-export function loadLearning() {
-  try {
-    const raw = localStorage.getItem(LEARN_KEY);
-    if (raw) {
-      const o = JSON.parse(raw);
-      if (o.weights) Object.assign(Precision.weights, o.weights);
-    }
-  } catch (e) {}
-  try {
-    const w = localStorage.getItem(WEIGHT_KEY);
-    if (w) Object.assign(Precision.weights, JSON.parse(w));
-  } catch (e) {}
+function isLive() {
+  return (TD && TD.connected) || (S && S.mode === 'live');
 }
 
-export function getLearningLog() {
-  try {
-    return JSON.parse(localStorage.getItem(LEARN_KEY) || '{"trades":[],"weights":{}}');
-  } catch (e) {
-    return { trades: [], weights: {} };
+export function openWs() {
+  if (isLive()) {
+    console.log('🚫 [WS] Binance WebSocket disabled (Live mode)');
+    return;
   }
-}
 
-export function recordTradeResult(trade) {
-  const log = getLearningLog();
-  log.trades = log.trades || [];
-  if (!trade.features) {
+  closeWs();
+  const generation = ++wsGeneration;
+
+  let _sym = S.symbol;
+  if (typeof _sym === 'object' && _sym) _sym = _sym.symbol || 'BTCUSDT';
+  const sym = String(_sym || 'BTCUSDT').toLowerCase();
+  const streams = [
+    API.WS_SPOT + sym + '@kline_' + S.tf,
+    API.WS_SPOT + sym + '@trade',
+    API.WS_FUT  + sym + '@kline_' + S.tf
+  ];
+
+  currentIdx = 0;
+
+  function connect() {
+    if (generation !== wsGeneration) return;
+    if (isLive()) {
+      console.log('🚫 [WS] Live شد — قطع شد');
+      return;
+    }
+
+    if (currentIdx >= streams.length) {
+      reconnectTimer = setTimeout(() => {
+        currentIdx = 0;
+        connect();
+      }, 3000);
+      return;
+    }
+
     try {
-      const fund = (window.MetaHist && window.MetaHist.aux && window.MetaHist.aux.funding) || 0;
-      trade.features = [
-        1, Math.abs(trade.score || 0) / 4, (trade.confirms || 0) / 5,
-        trade.flowDir || 0, trade.depthDir || 0, trade.imb5 || 0,
-        trade.agree || 0.5, Math.abs(trade.ensDir || 0),
-        trade.regime === 'bull' ? 1 : trade.regime === 'bear' ? -1 : 0,
-        Math.max(-1, Math.min(1, fund * 200))
-      ];
-    } catch (eF) {}
-  }
-  log.trades.unshift({
-    ...trade,
-    ts: trade.ts || Date.now(),
-    win: (trade.pnl || 0) > 0
-  });
-  if (log.trades.length > 300) log.trades.length = 300;
-  const recent = log.trades.slice(0, 40);
-  if (recent.length >= 8) {
-    const wins = recent.filter(t => t.win).length;
-    const wr = wins / recent.length;
-    if (wr < 0.45) {
-      Precision.weights.meta = Math.min(1.6, (Precision.weights.meta || 1) * 1.08);
-      Precision.weights.bookt = Math.max(0.7, (Precision.weights.bookt || 1) * 0.96);
-    } else if (wr > 0.58) {
-      Precision.weights.bookt = Math.min(1.5, (Precision.weights.bookt || 1) * 1.05);
-      Precision.weights.ensemble = Math.min(1.3, (Precision.weights.ensemble || 1) * 1.03);
-    }
-    const byReg = {};
-    recent.forEach(t => {
-      const r = t.regime || 'unknown';
-      if (!byReg[r]) byReg[r] = { w: 0, n: 0 };
-      byReg[r].n++;
-      if (t.win) byReg[r].w++;
-    });
-    log.regimeStats = byReg;
-    try {
-      if (log.trades.length >= 12 && log.trades.length % 5 === 0 && window.trainMetaFromOutcomes) {
-        window.trainMetaFromOutcomes();
-      }
-    } catch (eT) {}
-  }
-  log.weights = { ...Precision.weights };
-  log.updatedAt = Date.now();
-  try {
-    localStorage.setItem(LEARN_KEY, JSON.stringify(log));
-    localStorage.setItem(WEIGHT_KEY, JSON.stringify(Precision.weights));
-  } catch (e) {}
+      const url = streams[currentIdx++];
+      const socket = new WebSocket(url);
+      S.ws = socket;
 
-  // ═══ یادگیری Meta-Ensemble از نتیجه واقعی ═══
-  try {
-    let features = trade._metaFeatures || trade.metaFeatures || null;
-    // fallback به آخرین سیگنال Lab
-    if ((!features || !Array.isArray(features)) && window.S && window.S._lastMetaFeatures) {
-      features = window.S._lastMetaFeatures;
-    }
-    if (features && Array.isArray(features) && features.length >= 10) {
-      const outcome = (trade.pnl || 0) > 0 ? 1 : 0;
-      if (typeof window.onlineUpdate === 'function') {
-        window.onlineUpdate(features, outcome);
-        console.log('[META-LEARN] onlineUpdate · outcome=', outcome, 'pnl=', trade.pnl);
-      }
-    }
-  } catch (eMetaLearn) {
-    console.warn('[META-LEARN] failed', eMetaLearn);
-  }
+      S.ws.onopen = () => {
+        if (generation !== wsGeneration || S.ws !== socket) return;
+        S._wsOk = true;
+        S._wsFailCount = 0;
+        console.log('[WS] connected:', url);
+      };
 
-  console.log('[LEARN] trade recorded · pnl=', trade.pnl, 'weights=', Precision.weights);
-  return log;
-}
-
-export function updateMarkovRegime(data) {
-  if (!data || data.length < 40) {
-    Precision.regime = 'range';
-    Precision.regimeAllowTrade = true;
-    return Precision;
-  }
-  const closes = data.map(d => d.close);
-  const n = closes.length;
-  const ret = [];
-  for (let i = n - 30; i < n; i++) {
-    ret.push((closes[i] - closes[i - 1]) / closes[i - 1]);
-  }
-  const mean = ret.reduce((a, b) => a + b, 0) / ret.length;
-  const vol = Math.sqrt(ret.reduce((s, r) => s + (r - mean) ** 2, 0) / ret.length);
-  const drift = (closes[n - 1] - closes[n - 25]) / closes[n - 25];
-
-  let pBull = 0.33, pBear = 0.33, pRange = 0.34;
-  let maBear = false, maBull = false;
-  try {
-    const e7 = closes.slice(-7).reduce((a,b)=>a+b,0)/7;
-    const e25 = closes.slice(-25).reduce((a,b)=>a+b,0)/25;
-    maBear = closes[n-1] < e7 && e7 < e25 && drift < -0.006;
-    maBull = closes[n-1] > e7 && e7 > e25 && drift > 0.006;
-  } catch (e) {}
-  if ((drift < -0.010 && mean < -0.0005) || maBear) {
-    pBull = 0.10; pBear = 0.62; pRange = 0.28;
-  } else if ((drift > 0.010 && mean > 0.0005) || maBull) {
-    pBull = 0.62; pBear = 0.10; pRange = 0.28;
-  } else if (Math.abs(drift) > 0.004) {
-    if (drift > 0) { pBull = 0.42; pBear = 0.24; pRange = 0.34; }
-    else { pBull = 0.24; pBear = 0.42; pRange = 0.34; }
-  } else if (vol < 0.002) {
-    pBull = 0.22; pBear = 0.22; pRange = 0.56;
-  } else if (vol > 0.015) {
-    pBull = 0.32; pBear = 0.32; pRange = 0.36;
-  }
-
-  const prev = Precision.regimeProb;
-  Precision.regimeProb = {
-    bull: prev.bull * 0.35 + pBull * 0.65,
-    bear: prev.bear * 0.35 + pBear * 0.65,
-    range: prev.range * 0.35 + pRange * 0.65
-  };
-  const rp = Precision.regimeProb;
-  let regime = 'range';
-  if (rp.bull >= rp.bear && rp.bull >= rp.range) regime = 'bull';
-  else if (rp.bear >= rp.bull && rp.bear >= rp.range) regime = 'bear';
-  Precision.regime = regime;
-
-  const dead = vol < 0.0004 && Math.abs(drift) < 0.0005;
-  Precision.regimeAllowTrade = !dead;
-  Precision.regimeSoftPenalty = (regime === 'range' && !dead);
-  Precision.regimeVol = vol;
-  Precision.regimeDrift = drift;
-  return Precision;
-}
-
-export function computeOrderFlow(data) {
-  // ── جریان سفارش تاریخی کامل‌تر (CVD + واگرایی + depth زنده) ──
-  try {
-    if (typeof window.histFlowSummary === 'function') {
-      const h = window.histFlowSummary(data || S.candles);
-      if (h && h.valid) {
-        // live aggTrades اگر تازه باشد
+      S.ws.onmessage = (ev) => {
+        if (generation !== wsGeneration || S.ws !== socket) return;
+        if (isLive()) return;
         try {
-          const live = window.OrderFlowHist && window.OrderFlowHist.lastLive;
-          if (live && live.at && Date.now() - live.at < 20000) {
-            h.imbalance = 0.5 * h.imbalance + 0.5 * (live.imbalance || 0);
-            h.score = h.imbalance * 0.4 + (h.delta || 0) * 0.35 + (h.divergence || 0) * 0.25;
-            h.dir = Math.max(-1, Math.min(1, h.score));
-            h.source = 'aggTrades+candle';
-            h.detail = h.detail + ' · live';
-          }
-        } catch (eL) {}
-        Precision.lastFlow = h;
-        return h;
-      }
-    }
-  } catch (eH) {}
-  const out = { dir: 0, score: 0, imbalance: 0, delta: 0, valid: false, detail: '', source: 'fallback' };
-  let imb = 0;
-  if (typeof S.obImbalance === 'number' && S.obUpdatedAt && Date.now() - S.obUpdatedAt < 15000) {
-    imb = Math.max(-1, Math.min(1, S.obImbalance));
-    out.imbalance = imb;
-    out.valid = true;
-  }
-  if (data && data.length >= 20) {
-    let delta = 0, absD = 0;
-    const slice = data.slice(-48);
-    slice.forEach(c => {
-      const body = c.close - c.open;
-      const rng = Math.max(1e-12, c.high - c.low);
-      const v = c.volume || 0;
-      const d = v * (body / rng);
-      delta += d;
-      absD += Math.abs(d);
-    });
-    out.delta = absD > 0 ? delta / absD : 0;
-    out.valid = true;
-    const pxUp = data[data.length - 1].close > data[data.length - 10].close;
-    if (pxUp && out.delta < -0.15) out.score -= 0.35;
-    if (!pxUp && out.delta > 0.15) out.score += 0.35;
-  }
-  out.score += imb * 0.55 + out.delta * 0.45;
-  out.dir = Math.max(-1, Math.min(1, out.score));
-  out.detail = 'imb=' + out.imbalance.toFixed(2) + ' δ=' + out.delta.toFixed(2);
-  Precision.lastFlow = out;
-  return out;
-}
-
-export function metaLabel(baseSignal, ctx) {
-  ctx = ctx || {};
-  const flow = ctx.flow || Precision.lastFlow || { dir: 0 };
-  const regimeOk = Precision.regimeAllowTrade;
-  let score = 0;
-  const reasons = [];
-
-  if (!baseSignal || baseSignal === 'HOLD' || baseSignal === 'WAIT' || baseSignal === 'NO_TRADE') {
-    Precision.lastMeta = { accept: false, score: 0, reason: 'no base signal' };
-    return Precision.lastMeta;
-  }
-
-  const bull = baseSignal === 'BUY' || baseSignal === 'STRONG_BUY';
-  const bookt = ctx.bookt || {};
-  const absScore = Math.abs(bookt.score || ctx.dir || 0);
-  const confirms = bookt.confirms || 0;
-  const agree = ctx.agree || 0;
-
-  if (absScore >= 2.0) { score += 0.35; reasons.push('strong_score'); }
-  else if (absScore >= 1.25) { score += 0.18; reasons.push('mid_score'); }
-
-  if (confirms >= 3) { score += 0.25; reasons.push('confirms3'); }
-  else if (confirms >= 2) { score += 0.15; reasons.push('confirms2'); }
-
-  if ((bull && flow.dir > 0.1) || (!bull && flow.dir < -0.1)) {
-    score += 0.2 * (Precision.weights.flow || 1);
-    reasons.push('flow_align');
-  } else if ((bull && flow.dir < -0.2) || (!bull && flow.dir > 0.2)) {
-    score -= 0.25;
-    reasons.push('flow_against');
-  }
-
-  if (regimeOk) { score += 0.12; reasons.push('regime_ok'); }
-  else { score -= 0.4; reasons.push('regime_block'); }
-
-  if (bull && Precision.regime === 'bear') { score -= 0.2; reasons.push('bull_in_bear'); }
-  if (!bull && Precision.regime === 'bull') { score -= 0.2; reasons.push('bear_in_bull'); }
-
-  if (agree >= 0.55) { score += 0.14; reasons.push('agree'); }
-  else if (agree >= 0.45) { score += 0.06; reasons.push('agree_soft'); }
-
-  score *= (Precision.weights.meta || 1);
-
-  // v5: آستانه meta کمی نرم‌تر (0.48 به جای 0.55)
-  const accept = score >= 0.48;
-  Precision.lastMeta = {
-    accept,
-    score: +score.toFixed(3),
-    reason: reasons.join(','),
-    threshold: (function(){ try { const p = window.getResearchPolicy && window.getResearchPolicy(); return 0.48 + (p && p.minScoreBoost ? p.minScoreBoost : 0); } catch(e){ return 0.48; } })()
-  };
-  return Precision.lastMeta;
-}
-
-export function passesCostAndRR(entry, side, atr, opts) {
-  opts = opts || {};
-  const minRR = opts.minRR != null ? opts.minRR : MIN_RR;
-  const fee = opts.fee != null ? opts.fee : FEE_RT;
-  if (!(entry > 0)) return { ok: false, stopDist: 0, tpDist: 0, netRR: 0, fee, minRR };
-  const stopDist = Math.max((atr || 0) * 1.2, entry * 0.003);
-  const tpDist = stopDist * minRR;
-  const stopPct = stopDist / entry;
-  const tpPct = tpDist / entry;
-  const grossRR = stopDist > 0 ? tpDist / stopDist : 0;
-  const netExpect = tpPct * 0.55 - stopPct * 0.45 - fee;
-  const netRR = (stopPct + fee) > 0 ? (tpPct - fee) / (stopPct + fee) : 0;
-  const ok = grossRR >= minRR * 0.98 && tpPct >= fee * 3;
-  return { ok, stopDist, tpDist, netRR: +netRR.toFixed(3), grossRR: +grossRR.toFixed(3), fee, minRR, netExpect: +netExpect.toFixed(5) };
-}
-
-export function queueDelayedEntry(finalSignal) {
-  if (!finalSignal || finalSignal.state === 'NO_TRADE') {
-    Precision.pending = null;
-    return null;
-  }
-  const barTime = (S.candles && S.candles.length) ? S.candles[S.candles.length - 1].time : 0;
-  Precision.pending = {
-    state: finalSignal.state,
-    side: finalSignal.state === 'STRONG_BUY' ? 'BUY' : 'SELL',
-    signalBarTime: barTime,
-    conf: finalSignal.confidence,
-    queuedAt: Date.now(),
-    bookt: finalSignal.bookt || null,
-    rr: finalSignal.rr || null
-  };
-  return Precision.pending;
-}
-
-export function consumeDelayedEntry(newBarTime) {
-  const p = Precision.pending;
-  if (!p) return null;
-  if (p.signalBarTime && newBarTime && newBarTime <= p.signalBarTime) return null;
-  const entry = { ...p, entryBarTime: newBarTime, status: 'READY_FOR_ENTRY' };
-  Precision.pending = null;
-  try {
-    toast(
-      'ورود تأخیری آماده · ' + entry.side + ' · conf ' + (entry.conf || '') + '%',
-      entry.side === 'BUY' ? 'ok' : 'err'
-    );
-  } catch (e) {}
-  try {
-    if (typeof window.onDelayedEntryReady === 'function') window.onDelayedEntryReady(entry);
-    else if (typeof window.applyMandatoryTPSL === 'function') window.applyMandatoryTPSL(entry);
-  } catch (e2) {}
-  return entry;
-}
-
-export function finalizePrecisionSignal(ctx) {
-  ctx = ctx || {};
-  updateMarkovRegime(ctx.data || S.candles);
-  const flow = computeOrderFlow(ctx.data || S.candles);
-  const bookt = ctx.bookt || null;
-  const ensDir = ctx.ensDir || 0;
-  const agree = ctx.agree || 0;
-  const baseSig = ctx.baseSignal || 'HOLD';
-
-  const regime = Precision.regime;
-  const bullOk = regime === 'bull' || regime === 'range';
-  const bearOk = regime === 'bear' || regime === 'range';
-  const regimeAligned = (d) => {
-    if (regime === 'bull' && d < -0.15) return false;
-    if (regime === 'bear' && d > 0.15) return false;
-    return true;
-  };
-
-  if (!Precision.regimeAllowTrade) {
-    const fin = {
-      state: 'NO_TRADE',
-      signal: 'HOLD',
-      reason: 'regime_dead_market · ' + Precision.regime,
-      confidence: 35,
-      regime: Precision.regime,
-      flow,
-      meta: { accept: false, reason: 'dead_market' }
-    };
-    if (fin.confidence != null) fin.confidence = Math.round(Number(fin.confidence) || 0);
-    Precision.lastFinal = fin; try { updatePrecisionBadge(fin); } catch (e) {}
-    queueDelayedEntry(fin);
-    return fin;
-  }
-
-  let candidate = 'NO_TRADE';
-  let conf = 50;
-  let reason = '';
-
-  const qOn = !!(window.QualityMode && window.QualityMode.enabled);
-  const stratOnly = !!(window.__stratEvoParams && window.__stratEvoParams.active && window.__stratEvoParams.onlyStrong);
-  const bConf = (bookt && bookt.confirms) || 0;
-  const bScore = bookt ? Math.abs(bookt.score || 0) : 0;
-  const strongOk = bConf >= 2 || (bConf >= 1 && bScore >= 2.1) || (bScore >= 2.6);
-  const flowDir = (Precision.lastFlow && Precision.lastFlow.dir) || 0;
-
-  if (bookt && bookt.decision === 'STRONG_LONG' && strongOk) {
-    if (regime === 'bear' && ensDir < -0.05) {
-      reason = 'bookt STRONG_LONG blocked by bear regime';
-    } else if (ensDir < -0.18) {
-      reason = 'bookt STRONG_LONG blocked · ens strongly against (' + ensDir.toFixed(2) + ')';
-    } else {
-      candidate = 'STRONG_BUY';
-      conf = Math.round(Math.max(68, Math.min(82, (bookt.confidence || 68) + (bConf >= 3 ? 4 : 0) + (ensDir > 0.05 ? 3 : 0))));
-      reason = 'bookt STRONG_LONG' + (ensDir > 0.05 ? ' · ens_align' : '');
-    }
-  } else if (bookt && bookt.decision === 'STRONG_SHORT' && strongOk) {
-    if (regime === 'bull' && ensDir > 0.05) {
-      reason = 'bookt STRONG_SHORT blocked by bull regime';
-    } else if (ensDir > 0.18) {
-      reason = 'bookt STRONG_SHORT blocked · ens strongly against (' + ensDir.toFixed(2) + ')';
-    } else {
-      candidate = 'STRONG_SELL';
-      conf = Math.round(Math.max(68, Math.min(82, (bookt.confidence || 68) + (bConf >= 3 ? 4 : 0) + (ensDir < -0.05 ? 3 : 0))));
-      reason = 'bookt STRONG_SHORT' + (ensDir < -0.05 ? ' · ens_align' : '');
-    }
-  } else if (bookt && (bookt.decision === 'LONG' || bookt.decision === 'SHORT') && !qOn && bScore >= 0.45) {
-    // v5.1: bookt معمولی راحت‌تر STRONG می‌شود (Quality خاموش)
-    const wantBull = bookt.decision === 'LONG';
-    const ensAgree = wantBull ? ensDir >= 0.015 : ensDir <= -0.015;
-    const ensNotAgainst = wantBull ? ensDir > -0.18 : ensDir < 0.18;
-    const flowOk = wantBull ? flowDir >= -0.40 : flowDir <= 0.40;
-    if (((wantBull && bullOk) || (!wantBull && bearOk)) && ensNotAgainst && (ensAgree || bScore >= 1.25) && flowOk) {
-      candidate = wantBull ? 'STRONG_BUY' : 'STRONG_SELL';
-      conf = Math.round(Math.max(54, Math.min(76, (bookt.confidence || 55) + (ensAgree ? 9 : 3) + (bScore >= 1.7 ? 5 : 0))));
-      reason = 'bookt ' + bookt.decision + ' · Qoff' + (ensAgree ? ' · ens_align' : ' · soft');
-    } else {
-      reason = 'bookt ' + bookt.decision + ' blocked · ensDir=' + ensDir.toFixed(2) + ' flow=' + flowDir.toFixed(2);
-    }
-  } else if (!qOn) {
-    const ed = Math.abs(ensDir);
-    const ag = agree || 0;
-    // v5.1: پرتعدادتر ولی واقعی — ed>=0.09 / ag>=0.38 + lean آسان‌تر
-    if ((baseSig === 'BUY' || ensDir > 0.07) && ed >= 0.09 && ag >= 0.38 && bullOk && flowDir >= -0.32) {
-      candidate = 'STRONG_BUY';
-      conf = Math.round(50 + ed * 52 + ag * 22);
-      reason = 'ensemble_Qoff_buy';
-      if (bookt && bookt.decision === 'AVOID') conf = Math.max(44, conf - 5);
-      if (bookt && bookt.decision === 'SHORT' && bScore >= 1.3) {
-        candidate = 'NO_TRADE'; reason = 'ens_buy_bookt_short_conflict';
-      }
-    } else if ((baseSig === 'SELL' || ensDir < -0.07) && ed >= 0.09 && ag >= 0.38 && bearOk && flowDir <= 0.32) {
-      candidate = 'STRONG_SELL';
-      conf = Math.round(50 + ed * 52 + ag * 22);
-      reason = 'ensemble_Qoff_sell';
-      if (bookt && bookt.decision === 'AVOID') conf = Math.max(44, conf - 5);
-      if (bookt && bookt.decision === 'LONG' && bScore >= 1.3) {
-        candidate = 'NO_TRADE'; reason = 'ens_sell_bookt_long_conflict';
-      }
-    } else if (ed >= 0.07 && ag >= 0.36 && ((ensDir > 0 && bullOk) || (ensDir < 0 && bearOk))) {
-      // lean path — پرتعدادتر با conf کمی پایین‌تر
-      candidate = ensDir > 0 ? 'STRONG_BUY' : 'STRONG_SELL';
-      conf = Math.round(44 + ed * 42 + ag * 16);
-      reason = 'ensemble_lean_Qoff';
-      if (bookt && ((ensDir > 0 && bookt.decision === 'SHORT') || (ensDir < 0 && bookt.decision === 'LONG'))) {
-        if (bScore >= 1.4) { candidate = 'NO_TRADE'; reason = 'lean_bookt_conflict'; }
-        else conf = Math.max(42, conf - 4);
-      }
-    }
-  } else if (
-    !bookt || bookt.decision === 'AVOID' || !bookt.decision
-  ) {
-    // Quality ON: همچنان سخت‌گیرانه ولی کمی نرم‌تر از قبل
-    if (baseSig === 'BUY' && Math.abs(ensDir) >= 0.22 && agree >= 0.55 && flowDir >= -0.15) {
-      candidate = 'STRONG_BUY';
-      conf = Math.round(60 + Math.abs(ensDir) * 28);
-      reason = 'ensemble_strong';
-    } else if (baseSig === 'SELL' && Math.abs(ensDir) >= 0.22 && agree >= 0.55 && flowDir <= 0.15) {
-      candidate = 'STRONG_SELL';
-      conf = Math.round(60 + Math.abs(ensDir) * 28);
-      reason = 'ensemble_strong';
-    }
-  }
-
-  // Quality OFF فقط وزن‌دهی مدل را تغییر می‌دهد؛ نباید فیلترهای هزینه، OOS،
-  // رژیم و نقدینگی را دور بزند. bypass قبلی علت بخشی از معاملات زیان‌ده بود.
-
-  if (candidate === 'NO_TRADE') {
-    const fin = {
-      state: 'NO_TRADE',
-      signal: 'HOLD',
-      reason: 'no_strong_setup',
-      confidence: 45,
-      regime: Precision.regime,
-      flow,
-      bookt
-    };
-    if (fin.confidence != null) fin.confidence = Math.round(Number(fin.confidence) || 0);
-    Precision.lastFinal = fin; try { updatePrecisionBadge(fin); } catch (e) {}
-    queueDelayedEntry(fin);
-    return fin;
-  }
-
-  // Fail-closed: بدون شواهد کافی از OOS برای همین تایم‌فریم، معامله ممنوع است.
-  // accuracy خام یا تست in-sample به‌تنهایی مجوز معامله نیست.
-  try {
-    const tfNow = (typeof S !== 'undefined' && S.tf) || '15m';
-    const btMap = (typeof S !== 'undefined' && S.btBestMap) || {};
-    const bt = btMap[tfNow];
-    const btAcc = bt && Number(bt.acc);
-    const btN = bt && Number(bt.samples);
-    const btEdge = bt && Number(bt.edge);
-    const hasNetEvidence = bt && (bt.net_return == null || Number(bt.net_return) > 0) &&
-      (bt.profit_factor == null || Number(bt.profit_factor) > 1);
-    if (!bt || !Number.isFinite(btAcc) || !Number.isFinite(btN) || btN < 30 ||
-        btAcc < 0.52 || (Number.isFinite(btEdge) && btEdge <= 0) || !hasNetEvidence) {
-      const fin = { state: 'NO_TRADE', signal: 'HOLD',
-        reason: 'oos_gate · insufficient_or_negative_edge · tf=' + tfNow,
-        confidence: Math.min(50, conf), regime: Precision.regime, flow, bookt,
-        oos: { accuracy: Number.isFinite(btAcc) ? btAcc : null, samples: Number.isFinite(btN) ? btN : 0,
-          edge: Number.isFinite(btEdge) ? btEdge : null } };
-      Precision.lastFinal = fin; try { updatePrecisionBadge(fin); } catch (e) {}
-      queueDelayedEntry(fin);
-      return fin;
-    }
-  } catch (eOOS) {
-    const fin = { state: 'NO_TRADE', signal: 'HOLD', reason: 'oos_gate · validation_unavailable',
-      confidence: 40, regime: Precision.regime, flow, bookt };
-    Precision.lastFinal = fin; try { updatePrecisionBadge(fin); } catch (e) {}
-    queueDelayedEntry(fin);
-    return fin;
-  }
-
-  const meta = metaLabel(candidate === 'STRONG_BUY' ? 'BUY' : 'SELL', {
-    bookt, dir: ensDir, agree, flow
-  });
-
-  // 🔧 v4: اگه bookt STRONG داده، meta رو دور بزن
-  const isStrongBookt = bookt && (bookt.decision === 'STRONG_LONG' || bookt.decision === 'STRONG_SHORT');
-  if (!meta.accept && !isStrongBookt) {
-    const fin = {
-      state: 'NO_TRADE',
-      signal: 'HOLD',
-      reason: 'meta_reject · ' + meta.reason,
-      confidence: Math.round(40 + meta.score * 20),
-      meta, regime: Precision.regime, flow, bookt
-    };
-    if (fin.confidence != null) fin.confidence = Math.round(Number(fin.confidence) || 0);
-    Precision.lastFinal = fin; try { updatePrecisionBadge(fin); } catch (e) {}
-    queueDelayedEntry(fin);
-    return fin;
-  } else if (!meta.accept && isStrongBookt) {
-    console.log('[PRECISION] meta_reject bypassed because bookt STRONG');
-    reason = (reason || '') + ' · meta_bypassed';
-  }
-
-  const data = ctx.data || S.candles || [];
-  const last = data[data.length - 1];
-  let atr = last ? (last.high - last.low) : 0;
-  if (data.length > 15) {
-    let s = 0;
-    for (let i = data.length - 14; i < data.length; i++) s += data[i].high - data[i].low;
-    atr = s / 14;
-  }
-  const side = candidate === 'STRONG_BUY' ? 'BUY' : 'SELL';
-  const rr = last ? passesCostAndRR(last.close, side, atr) : { ok: true };
-  if (!rr.ok) {
-    const fin = {
-      state: 'NO_TRADE', signal: 'HOLD', reason: 'rr_or_fee_fail',
-      confidence: conf, rr, meta, regime: Precision.regime, flow, bookt
-    };
-    if (fin.confidence != null) fin.confidence = Math.round(Number(fin.confidence) || 0);
-    Precision.lastFinal = fin; try { updatePrecisionBadge(fin); } catch (e) {}
-    queueDelayedEntry(fin);
-    return fin;
-  }
-
-  try {
-    if (typeof window.mtfAllowsStrong === 'function') {
-      const side0 = candidate === 'STRONG_BUY' ? 'BUY' : 'SELL';
-      const mg = window.mtfAllowsStrong(side0);
-      if (!mg.ok) {
-        const fin = { state: 'NO_TRADE', signal: 'HOLD', reason: mg.reason,
-          confidence: conf, meta, regime: Precision.regime, flow, bookt };
-        if (fin.confidence != null) fin.confidence = Math.round(Number(fin.confidence) || 0);
-    Precision.lastFinal = fin; try { updatePrecisionBadge(fin); } catch (e) {}
-        queueDelayedEntry(fin);
-        return fin;
-      }
-      if (mg.soft) reason = (reason || '') + ' · ' + (mg.reason || 'mtf_soft');
-    }
-  } catch (eMTF) {}
-
-  try {
-    if (typeof window.getSessionFilter === 'function') {
-      const ses = window.getSessionFilter((typeof S !== 'undefined' && S.tf) || '15m');
-      if (ses && ses.allow === false) {
-        const fin = { state: 'NO_TRADE', signal: 'HOLD', reason: 'session_block · ' + ses.name,
-          confidence: conf, meta, regime: Precision.regime, flow, bookt };
-        if (fin.confidence != null) fin.confidence = Math.round(Number(fin.confidence) || 0);
-    Precision.lastFinal = fin; try { updatePrecisionBadge(fin); } catch (e) {}
-        queueDelayedEntry(fin); return fin;
-      }
-    }
-  } catch (eS) {}
-
-  try {
-    if (typeof window.canOpenStrong === 'function') {
-      const side = candidate === 'STRONG_BUY' ? 'BUY' : 'SELL';
-      const lastLockTf = window.__lastLockTf || Precision.lastLockTf || null;
-      const currentTf = (typeof S !== 'undefined' && S.tf) || '15m';
-      const tfMismatch = lastLockTf && lastLockTf !== currentTf;
-
-      if (tfMismatch) {
-        console.log('[PRECISION] canOpenStrong bypass · TF changed', lastLockTf, '→', currentTf);
-      } else {
-        const g = window.canOpenStrong(side);
-        if (!g.ok) {
-          const fin = { state: 'NO_TRADE', signal: 'HOLD', reason: g.reason,
-            confidence: conf, meta, regime: Precision.regime, flow, bookt };
-          if (fin.confidence != null) fin.confidence = Math.round(Number(fin.confidence) || 0);
-          Precision.lastFinal = fin; try { updatePrecisionBadge(fin); } catch (e) {}
-          queueDelayedEntry(fin); return fin;
-        }
-      }
-    }
-  } catch (eL) {}
-
-  try {
-    if (typeof window.metaPredict === 'function') {
-      const mp = window.metaPredict({ bookt, flow, agree: agree || 0.7, ensDir: ensDir || 0,
-        side: candidate === 'STRONG_BUY' ? 'BUY' : 'SELL' });
-            const isStrongBookt = bookt && (bookt.decision === 'STRONG_LONG' || bookt.decision === 'STRONG_SHORT');
-      if (mp.trained && mp.accept === false && !isStrongBookt) {
-        const fin = { state: 'NO_TRADE', signal: 'HOLD', reason: 'meta_trained_reject · p=' + (mp.p != null ? mp.p.toFixed(2) : ''),
-          confidence: conf, meta, regime: Precision.regime, flow, bookt };
-        if (fin.confidence != null) fin.confidence = Math.round(Number(fin.confidence) || 0);
-    Precision.lastFinal = fin; try { updatePrecisionBadge(fin); } catch (e) {}
-        queueDelayedEntry(fin); return fin;
-      }
-    }
-  } catch (eM) {}
-
-  try {
-    const dep = (typeof window.Advanced !== 'undefined' && window.Advanced.depth) || (S && S.obDepth);
-    if (dep && dep.valid) {
-      // v5: فقط depth خیلی مخالف را بلاک کن
-      if (candidate === 'STRONG_BUY' && dep.dir < -0.65) {
-        const fin = { state: 'NO_TRADE', signal: 'HOLD', reason: 'depth_against',
-          confidence: conf, meta, regime: Precision.regime, flow, bookt };
-        if (fin.confidence != null) fin.confidence = Math.round(Number(fin.confidence) || 0);
-        Precision.lastFinal = fin; try { updatePrecisionBadge(fin); } catch (e) {}
-        queueDelayedEntry(fin); return fin;
-      }
-      if (candidate === 'STRONG_SELL' && dep.dir > 0.65) {
-        const fin = { state: 'NO_TRADE', signal: 'HOLD', reason: 'depth_against',
-          confidence: conf, meta, regime: Precision.regime, flow, bookt };
-        if (fin.confidence != null) fin.confidence = Math.round(Number(fin.confidence) || 0);
-        Precision.lastFinal = fin; try { updatePrecisionBadge(fin); } catch (e) {}
-        queueDelayedEntry(fin); return fin;
-      }
-    }
-  } catch (eD) {}
-
-  // v5: فقط flow خیلی مخالف را بلاک کن (قبلاً 0.42 خیلی حساس بود)
-  if ((candidate === 'STRONG_BUY' && flow.dir < -0.55) ||
-      (candidate === 'STRONG_SELL' && flow.dir > 0.55)) {
-    const fin = {
-      state: 'NO_TRADE', signal: 'HOLD', reason: 'flow_against_final',
-      confidence: conf, meta, rr, regime: Precision.regime, flow, bookt
-    };
-    if (fin.confidence != null) fin.confidence = Math.round(Number(fin.confidence) || 0);
-    Precision.lastFinal = fin; try { updatePrecisionBadge(fin); } catch (e) {}
-    queueDelayedEntry(fin);
-    return fin;
-  }
-
-  try {
-    if (typeof window.aiGateSignal === 'function') {
-      const ag = window.aiGateSignal(candidate, {
-        bookt, flow, meta, rr, conf, agree: agree || 0.7, ensDir: ensDir || 0,
-        regime: Precision.regime
-      });
-      if (!ag.ok) {
-        const fin = {
-          state: 'NO_TRADE', signal: 'HOLD',
-          reason: (ag.reason || 'ai_reject') + (ag.vote ? ' · score=' + ag.vote.score : ''),
-          confidence: conf, meta, rr, regime: Precision.regime, flow, bookt,
-          aiVote: ag.vote
-        };
-        if (fin.confidence != null) fin.confidence = Math.round(Number(fin.confidence) || 0);
-    Precision.lastFinal = fin; try { updatePrecisionBadge(fin); } catch (e) {}
-        queueDelayedEntry(fin);
-        try {
-          if (typeof window.logMissedSignal === 'function')
-            window.logMissedSignal({
-              state: candidate, reason: fin.reason, wasStrong: true,
-              aiScore: ag.vote && ag.vote.score
-            });
+          const msg = JSON.parse(ev.data);
+          handleWsMessage(msg);
         } catch (e) {}
-        return fin;
-      }
-    }
-  } catch (eAI) { console.warn('ai gate', eAI); }
+      };
 
-  conf = Math.min(72, Math.round(conf * 0.65 + meta.score * 35));
-  const fin = {
-    state: candidate,
-    signal: candidate === 'STRONG_BUY' ? 'BUY' : 'SELL',
-    reason: reason + ' · meta_ok · ' + meta.reason + ' · ai_ok',
-    confidence: conf,
-    meta, rr, regime: Precision.regime, flow, bookt,
-    delayed: true,
-    aiVote: (typeof window.AIOps !== 'undefined' && window.AIOps.lastVote) || null
-  };
-  if (fin.confidence != null) fin.confidence = Math.round(Number(fin.confidence) || 0);
-    Precision.lastFinal = fin; try { updatePrecisionBadge(fin); } catch (e) {}
-  queueDelayedEntry(fin);
-  return fin;
+      S.ws.onerror = () => {
+        // onclose performs the retry; avoid calling close twice during teardown.
+        try { if (S.ws === socket) socket.close(); } catch (e) {}
+      };
+
+      S.ws.onclose = () => {
+        if (generation !== wsGeneration || S.ws !== socket) return;
+        S._wsOk = false;
+        if (isLive()) return;
+        S._wsFailCount = (S._wsFailCount || 0) + 1;
+        if (S._wsFailCount <= 2 || S._wsFailCount % 10 === 0) {
+          console.warn('[WS] closed · retry', S._wsFailCount, '·', sym);
+        }
+        const delay = currentIdx < streams.length ? 600 : Math.min(15000, 2000 + S._wsFailCount * 500);
+        if (currentIdx < streams.length) {
+          reconnectTimer = setTimeout(connect, delay);
+        } else {
+          reconnectTimer = setTimeout(() => {
+            currentIdx = 0;
+            connect();
+          }, delay);
+        }
+      };
+    } catch (e) {
+      reconnectTimer = setTimeout(connect, 500);
+    }
+  }
+
+  connect();
 }
 
-loadLearning();
+function handleWsMessage(msg) {
+  if (isLive()) return;
 
-function updatePrecisionBadge(fin) {
-  if (typeof document === 'undefined') return;
-  let el = document.getElementById('precisionBadge');
-  if (!el) {
-    el = document.createElement('div');
-    el.id = 'precisionBadge';
-    el.style.cssText = 'position:fixed;top:90px;left:10px;z-index:99999;padding:8px 16px;border-radius:10px;font-size:13px;font-weight:900;box-shadow:0 4px 16px rgba(0,0,0,.55);pointer-events:none;border:2px solid rgba(255,255,255,.25)';
-    document.body.appendChild(el);
+  if (msg.k) {
+    const k = msg.k;
+    const candle = {
+      time:   Math.floor(k.t / 1000),
+      open:   +k.o,
+      high:   +k.h,
+      low:    +k.l,
+      close:  +k.c,
+      volume: +k.v || 0
+    };
+
+    if (!isLive()) S.last = +k.c;
+
+    if (S.candles.length) {
+      const last = S.candles[S.candles.length - 1];
+      if (last.time === candle.time) {
+        S.candles[S.candles.length - 1] = candle;
+        try { S.series && S.series.update(candle); } catch (e) {}
+        try { S.focusSeries && S.focusSeries.update(candle); } catch (e) {}
+      } else if (candle.time > last.time) {
+        // کندل قبلی بسته شد → جابه‌جایی پیش‌بینی
+        S.candles.push(candle);
+        if (S.candles.length > 200) {
+          S.candles.shift();
+          try { S.series.setData(S.candles); } catch (e) {}
+        } else {
+          try { S.series && S.series.update(candle); } catch (e) {}
+        }
+        try { S.focusSeries && S.focusSeries.update(candle); } catch (e) {}
+        try {
+          const st = (window.TF_SEC && window.TF_SEC[S.tf]) || (candle.time - last.time) || 60;
+          if (typeof window.shiftPredictionOnNewBar === 'function') {
+            window.shiftPredictionOnNewBar(candle.time, st);
+          }
+        } catch (eSh) { console.warn('ws shift', eSh); }
+      }
+    }
+
+    // اگر صرافی اعلام کرد کندل بسته شده (k.x)
+    try {
+      if (k.x === true || k.x === 'true') {
+        const st = (candle.time - (S.candles.length > 1 ? S.candles[S.candles.length - 2].time : candle.time)) || 60;
+        if (typeof window.shiftPredictionOnNewBar === 'function') {
+          window.shiftPredictionOnNewBar(candle.time, Math.abs(st));
+        }
+      }
+    } catch (eX) {}
+
+    S._lastTickAt = Date.now();
+    updatePriceLabel();
+    if (window.updTick) window.updTick();
+    return;
   }
-  const stt = (fin && fin.state) || '';
-  if (stt === 'STRONG_BUY') {
-    el.style.display = 'block';
-    el.textContent = 'STRONG BUY · ' + (fin.confidence || '') + '%';
-    el.style.background = '#00c853';
-    el.style.color = '#021';
-  } else if (stt === 'STRONG_SELL') {
-    el.style.display = 'block';
-    el.textContent = 'STRONG SELL · ' + (fin.confidence || '') + '%';
-    el.style.background = '#ff1744';
-    el.style.color = '#fff';
-  } else {
-    el.style.display = 'none';
+
+  // تیک trade — حداکثر سرعت قیمت + کندل زنده
+  if (msg.p != null || msg.price != null || (msg.data && (msg.data.p || msg.data.price))) {
+    const raw = msg.data || msg;
+    const p = +(raw.p || raw.price);
+    if (p > 0) {
+      updateLiveCandle(p);
+      updatePriceLabel(p);
+      if (window.updTick) window.updTick();
+    }
   }
+}
+
+function updatePriceLabel(p) {
+  const price = p != null ? p : S.last;
+  const el = document.getElementById('lastPrice');
+  if (el) el.textContent = price < 10 ? price.toFixed(4) : price.toFixed(2);
+}
+
+export function closeWs() {
+  wsGeneration++;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (S.ws) {
+    try {
+      S.ws.onclose = null;
+      S.ws.close();
+    } catch (e) {}
+    S.ws = null;
+  }
+  S._wsOk = false;
 }
 
 if (typeof window !== 'undefined') {
-  window.Precision = Precision;
-  window.finalizePrecisionSignal = finalizePrecisionSignal;
-  window.recordTradeResult = recordTradeResult;
-  window.consumeDelayedEntry = consumeDelayedEntry;
-  window.getLearningLog = getLearningLog;
-  window.metaLabel = metaLabel;
-  window.computeOrderFlow = computeOrderFlow;
-  window.updateMarkovRegime = updateMarkovRegime;
+  window.openWs = openWs;
+  window.closeWs = closeWs;
 }
 
-export default {
-  Precision, finalizePrecisionSignal, metaLabel, computeOrderFlow,
-  updateMarkovRegime, queueDelayedEntry, consumeDelayedEntry,
-  passesCostAndRR, recordTradeResult, getLearningLog, loadLearning
-};
-
 
 
 ================================================================================
-FILE: js\lab\lab-walkforward.js
-SIZE: 51326
-SHA256: BAFA26EC70E31CE88E481CAA73EAFED641E9382CAD3BB2EBBE5AA7B16F253D6C
+FILE: js\trading\orders.js
+SIZE: 15296
+SHA256: 08C6219BA0D1ADFD90AEC9E39F717B461D28640D4DD93CC6349BE3EB227C4D3B
 ================================================================================
 /**
- * js/lab/lab-walkforward.js
- * Walk-forward قوی + Leakage Audit (سمت کلاینت)
- *
- * اصول:
- *  - ترتیب زمانی حفظ می‌شود (بدون shuffle)
- *  - در هر گام فقط دادهٔ تا زمان t برای سیگنال استفاده می‌شود
- *  - برچسب افق h از close[t+h] vs close[t]
- *  - متریک‌ها هم‌تراز بک‌تست مدل CandlePredictor:
- *    DirAcc / DirStrong / Coverage / Neutral / Hit@0.2%/0.5%/1% / MAE·RMSE
- *  - خطوط پایهٔ کالیبره از نتایج offline (test/backtest_results)
- *  - دقت خارج از نمونه تضمین سود نیست
+ * js/trading/orders.js
+ * Tabdeal Pro Terminal — ثبت سفارش (دمو + Live)
  */
 
 import { S } from '../core/state.js';
+import { fmt, toast, baseAsset, calcTradeFee } from '../core/utils.js';
+import { CFG } from '../config/constants.js';
+import { riskCheckOrder } from './risk.js';
+import { attachTPSL } from './tpsl.js';
+import { fillFut, fillSpotLimit, renderAll } from './positions.js';
+import {
+  placeOrder as tdPlaceOrder,
+  setLeverage as tdSetLeverage
+} from '../api/tabdeal-order.js';
+import { refreshAccount } from '../api/tabdeal-account.js';
+import { TD } from '../api/tabdeal-client-v2.js';
+
+/** موجودی آزاد فیوچرز (Live یا دمو) */
+function getFutFree() {
+  if (S.mode === 'live' && S.assets && S.assets.USDT) {
+    const x = S.assets.USDT;
+    const vals = [
+      Number(x.availableBalance),
+      Number(x.futures),
+      Number(x.free),
+      Number(x.walletBalance),
+      Number(x.crossWalletBalance)
+    ].filter(v => !isNaN(v) && v > 0);
+    if (vals.length) return Math.max(...vals);
+  }
+  return Number(S.wallet) || 0;
+}
 
 /**
- * نتایج بک‌تست offline مدل (از summary.json / test.zip)
- * برای مقایسه و وزن‌دهی کالیبره در UI
+ * تابع اصلی ثبت سفارش
  */
-export const MODEL_BASELINES = {
-  '1m':  { direction_accuracy: 0.4651, direction_accuracy_strong: 0.5238, coverage: 0.4040, neutral_rate: 0.3030, hit_rate_1pct: 1.0,    hit_rate_05pct: 0.9899, hit_rate_02pct: 0.9192, mae_close: 0.055, avg_confidence: 35.2, n_candles: 200000 },
-  '3m':  { direction_accuracy: 0.4720, direction_accuracy_strong: 0.5120, coverage: 0.4090, neutral_rate: 0.2600, hit_rate_1pct: 1.0, hit_rate_05pct: 0.9850, hit_rate_02pct: 0.8800, mae_close: 0.070, avg_confidence: 36.2, n_candles: 200000 },
-  '5m':  { direction_accuracy: 0.4800, direction_accuracy_strong: 0.5000, coverage: 0.4141, neutral_rate: 0.2121, hit_rate_1pct: 1.0,    hit_rate_05pct: 0.9798, hit_rate_02pct: 0.8485, mae_close: 0.082, avg_confidence: 37.1, n_candles: 200000 },
-  '15m': { direction_accuracy: 0.5198, direction_accuracy_strong: 0.5035, coverage: 0.3547, neutral_rate: 0.1242, hit_rate_1pct: 0.9980, hit_rate_05pct: 0.9820, hit_rate_02pct: 0.8357, mae_close: 0.1135, avg_confidence: 39.4, n_candles: 200000, test_size: 500 },
-  '30m': { direction_accuracy: 0.4889, direction_accuracy_strong: 0.5000, coverage: 0.4242, neutral_rate: 0.1818, hit_rate_1pct: 0.9798, hit_rate_05pct: 0.8788, hit_rate_02pct: 0.6061, mae_close: 0.18,  avg_confidence: 40.1, n_candles: 100000 },
-  '1h':  { direction_accuracy: 0.4390, direction_accuracy_strong: 0.4054, coverage: 0.4141, neutral_rate: 0.1313, hit_rate_1pct: 0.9798, hit_rate_05pct: 0.8485, hit_rate_02pct: 0.5152, mae_close: 0.278, avg_confidence: 39.3, n_candles: 79849 },
-  '4h':  { direction_accuracy: 0.5385, direction_accuracy_strong: 0.6364, coverage: 0.3939, neutral_rate: 0.1111, hit_rate_1pct: 0.8788, hit_rate_05pct: 0.6162, hit_rate_02pct: 0.2929, mae_close: 0.497, avg_confidence: 43.3, n_candles: 19979 },
-  '1d':  { direction_accuracy: 0.4722, direction_accuracy_strong: 0.4722, coverage: 0.3636, neutral_rate: 0.0303, hit_rate_1pct: 0.4848, hit_rate_05pct: 0.3030, hit_rate_02pct: 0.1010, mae_close: 1.363, avg_confidence: 49.4, n_candles: 3333 },
-  _avg:  { direction_accuracy: 0.4777, direction_accuracy_strong: 0.4951, coverage: 0.4012, neutral_rate: 0.1775 }
-};
-
-export function runLeakageAudit(opts, data) {
-  const issues = [];
-  const warnings = [];
-  const checks = [];
-
-  let timeOk = true;
-  for (let i = 1; i < data.length; i++) {
-    if ((data[i].time || 0) <= (data[i - 1].time || 0)) {
-      timeOk = false;
-      break;
-    }
-  }
-  checks.push({ id: 'time_order', name: 'ترتیب زمانی صعودی', status: timeOk ? 'PASS' : 'FAIL' });
-  if (!timeOk) issues.push('ترتیب زمانی نقض شده — داده نامعتبر');
-
-  const horizon = opts.horizon || 1;
-  const trainSize = opts.trainSize || 60;
-  const testSize = opts.testSize || 10;
-  const step = opts.step || testSize;
-
-  if (horizon < 1) {
-    issues.push('افق پیش‌بینی نامعتبر');
-    checks.push({ id: 'horizon', name: 'افق ≥ 1', status: 'FAIL' });
-  } else {
-    checks.push({ id: 'horizon', name: 'افق ≥ 1', status: 'PASS' });
+export async function placeOrder() {
+  const qty = parseFloat(document.getElementById('orderQty').value);
+  if (!qty || qty <= 0) {
+    toast('مقدار نامعتبر', 'er');
+    return;
   }
 
-  const need = trainSize + horizon + testSize;
-  const dataOk = data.length >= need;
-  checks.push({
-    id: 'data_len',
-    name: 'طول داده ≥ train+horizon+test',
-    status: dataOk ? 'PASS' : 'FAIL',
-    detail: 'n=' + data.length + ' need≥' + need
-  });
-  if (!dataOk) issues.push('داده ناکافی: ' + data.length + ' < ' + need);
+  // تشخیص مطمئن نوع سفارش از UI (اگر S.type جا مانده باشد)
+  let typeStr = String(S.type || 'LIMIT').toUpperCase();
+  const onBtn = document.querySelector('#typeTabs button.on');
+  if (onBtn) {
+    const t = (onBtn.textContent || '').trim().toUpperCase();
+    if (t === 'MARKET' || t.includes('MARKET')) typeStr = 'MARKET';
+    else if (t === 'LIMIT') typeStr = 'LIMIT';
+  }
+  S.type = typeStr;
 
-  const embargo = Math.max(0, horizon - 1);
-  checks.push({
-    id: 'embargo',
-    name: 'Embargo افق برچسب',
-    status: 'PASS',
-    detail: 'embargo=' + embargo + ' bar (افق=' + horizon + ')'
-  });
-  if (horizon > testSize) {
-    warnings.push('افق از طول پنجره آزمون بزرگ‌تر است — نمونه‌های آزمون کمتر می‌شود');
+  const isMarket = typeStr.includes('MARKET');
+  // برای Market همیشه از last/mark استفاده کن — فیلد قیمت را نادیده بگیر
+  let price = isMarket
+    ? (S.last || S.mark || 0)
+    : parseFloat(document.getElementById('orderPrice')?.value);
+  if (!isMarket && (!price || price <= 0)) {
+    price = S.last || S.mark || 0;
+  }
+  const stop = parseFloat(document.getElementById('stopPrice')?.value) || 0;
+
+  if (!isMarket && (!price || price <= 0)) {
+    toast('قیمت Limit نامعتبر — Market بزن یا قیمت نزدیک مارک بگذار', 'er');
+    return;
+  }
+  if (isMarket && !(S.last || S.mark)) {
+    toast('قیمت زنده هنوز لود نشده — چند ثانیه صبر کن', 'er');
+    return;
   }
 
-  checks.push({ id: 'no_shuffle', name: 'بدون shuffle در حلقه همین ارزیاب', status: 'PASS' });
-  checks.push({
-    id: 'open_bar',
-    name: 'برچسب فقط با افق کامل',
-    status: 'PASS',
-    detail: 'اگر افق نرسیده باشد نمونه وارد ارزیابی نمی‌شود'
-  });
-  checks.push({
-    id: 'no_global_norm',
-    name: 'بدون نرمال‌سازی سراسری در همین ارزیاب',
-    status: 'PASS',
-    detail: 'این ماژول روی داده خام اندیکاتور محاسبه می‌کند؛ این بررسی مدل‌ها و pipeline خارجی را پوشش نمی‌دهد'
-  });
-
-  // A browser-side audit cannot inspect upstream feature engineering, external model
-  // preprocessing, cached labels, or server-side training. Never certify those as clean.
-  checks.push({
-    id: 'external_pipeline_provenance',
-    name: 'منشأ ویژگی‌ها و پیش‌پردازش بیرونی',
-    status: 'UNVERIFIED',
-    detail: 'در این ممیزی فقط حلقه همین ماژول بررسی می‌شود؛ pipelineهای بیرونی باید جداگانه ممیزی شوند'
-  });
-  warnings.push('ممیزی کلاینت به‌تنهایی نشت اطلاعات در pipelineهای بیرونی یا مدل‌های سرور را رد نمی‌کند');
-
-  let overall = 'PASS';
-  if (issues.length) overall = 'FAIL';
-  else if (warnings.length) overall = 'WARNING';
-
-  return {
-    status: overall,
-    checks,
-    issues,
-    warnings,
-    params: { horizon, trainSize, testSize, step, embargo, n: data.length }
-  };
-}
-
-export function signalAt(data, endIdx, opts) {
-  /* Ensemble دقت‌محور: MTF + Pattern kNN + ADX + MACD + EMA + RSI + Structure */
-  opts = opts || {};
-  const tf0 = (opts && opts.tf) || (typeof S !== 'undefined' && S.tf) || '15m';
-  const lowTF0 = (tf0 === '1m' || tf0 === '3m' || tf0 === '5m');
-  // دقت: آستانه پایین = نویز؛ پیش‌فرض معقول + TF کوتاه کمی نرم‌تر فقط برای پوشش نمونه
-  let minScore = opts.minScore != null ? opts.minScore : (lowTF0 ? 0.18 : 0.24);
-  // استراتژی فعال Evolver — ۱۰۰٪ روی آستانه
-  let _volW = 1, _momW = 1, _trendW = 1, _onlyStrong = false;
-  try {
-    const sp = opts.backtest ? null : window.__stratEvoParams;
-    if (sp && sp.active) {
-      if (sp.minScore != null) minScore = sp.minScore;
-      _volW = sp.volW != null ? sp.volW : 1;
-      _momW = sp.momW != null ? sp.momW : 1;
-      _trendW = sp.trendW != null ? sp.trendW : 1;
-      _onlyStrong = !!sp.onlyStrong;
-    }
-  } catch (e) {}
-  if (endIdx < (lowTF0 ? 55 : 70)) return { dir: 0, conf: 0, valid: false, predUp: false, strong: false };
-
-  const slice = data.slice(0, endIdx + 1);
-  const n = slice.length;
-  const closes = slice.map(c => +c.close);
-  const highs = slice.map(c => +c.high);
-  const lows = slice.map(c => +c.low);
-  const vols = slice.map(c => +(c.volume || 0));
-  const last = closes[n - 1];
-  if (!(last > 0)) return { dir: 0, conf: 0, valid: false, predUp: false, strong: false };
-
-  function emaArr(arr, period) {
-    const k = 2 / (period + 1);
-    const out = new Array(arr.length);
-    out[0] = arr[0];
-    for (let i = 1; i < arr.length; i++) out[i] = arr[i] * k + out[i - 1] * (1 - k);
-    return out;
-  }
-  function emaLast(arr, period) {
-    const a = emaArr(arr, period);
-    return a[a.length - 1];
-  }
-  function sma(arr, period) {
-    const m = Math.min(period, arr.length);
-    let s = 0;
-    for (let i = arr.length - m; i < arr.length; i++) s += arr[i];
-    return s / m;
-  }
-
-  // ADX
-  let adx = 20;
-  try {
-    const period = 14;
-    const plusDM = [], minusDM = [], trArr = [];
-    for (let i = 1; i < n; i++) {
-      const up = highs[i] - highs[i - 1];
-      const dn = lows[i - 1] - lows[i];
-      plusDM.push(up > dn && up > 0 ? up : 0);
-      minusDM.push(dn > up && dn > 0 ? dn : 0);
-      trArr.push(Math.max(highs[i] - lows[i], Math.abs(highs[i] - closes[i - 1]), Math.abs(lows[i] - closes[i - 1])));
-    }
-    if (trArr.length >= period * 2) {
-      let atrE = 0, pDM = 0, mDM = 0;
-      for (let i = 0; i < period; i++) { atrE += trArr[i]; pDM += plusDM[i]; mDM += minusDM[i]; }
-      const dxArr = [];
-      for (let i = period; i < trArr.length; i++) {
-        atrE = atrE - atrE / period + trArr[i];
-        pDM = pDM - pDM / period + plusDM[i];
-        mDM = mDM - mDM / period + minusDM[i];
-        const pDI = 100 * (pDM / (atrE || 1e-12));
-        const mDI = 100 * (mDM / (atrE || 1e-12));
-        dxArr.push(100 * Math.abs(pDI - mDI) / ((pDI + mDI) || 1e-12));
-      }
-      if (dxArr.length >= period) adx = dxArr.slice(-period).reduce((a, b) => a + b, 0) / period;
-    }
-  } catch (e) {}
-
-  const e8 = emaLast(closes.slice(-60), 8);
-  const e21 = emaLast(closes.slice(-80), 21);
-  const e55 = emaLast(closes.slice(-120), 55);
-  const e12 = emaArr(closes, 12);
-  const e26 = emaArr(closes, 26);
-  const macdLine = e12.map((v, i) => v - e26[i]);
-  const macdSig = emaArr(macdLine, 9);
-  const macdHist = macdLine[n - 1] - macdSig[n - 1];
-  const macdHistPrev = macdLine[n - 2] - macdSig[n - 2];
-
-  let gains = 0, losses = 0;
-  for (let i = n - 14; i < n; i++) {
-    if (i < 1) continue;
-    const d = closes[i] - closes[i - 1];
-    if (d >= 0) gains += d; else losses -= d;
-  }
-  const rs = losses < 1e-12 ? 100 : gains / (losses || 1e-12);
-  const rsi = 100 - 100 / (1 + rs);
-
-  let atrSum = 0, atrN = 0;
-  for (let i = Math.max(1, n - 14); i < n; i++) {
-    atrSum += Math.max(highs[i] - lows[i], Math.abs(highs[i] - closes[i - 1]), Math.abs(lows[i] - closes[i - 1]));
-    atrN++;
-  }
-  const atr = atrN ? atrSum / atrN : last * 0.008;
-  const volSma = sma(vols.slice(-20), 20) || 1;
-  const volRatio = vols[n - 1] / volSma;
-  const hi5 = Math.max(...highs.slice(-6, -1));
-  const lo5 = Math.min(...lows.slice(-6, -1));
-  const hi20 = Math.max(...highs.slice(-21, -1));
-  const lo20 = Math.min(...lows.slice(-21, -1));
-
-  function trendScore(arr) {
-    if (!arr || arr.length < 25) return 0;
-    const c = arr.map(x => +x.close);
-    const a8 = emaLast(c, 8), a21 = emaLast(c, 21);
-    let s = 0;
-    s += a8 > a21 ? 0.45 : -0.45;
-    s += c[c.length - 1] > a21 ? 0.3 : -0.3;
-    const ret = (c[c.length - 1] - c[Math.max(0, c.length - 11)]) / (c[Math.max(0, c.length - 11)] || 1);
-    s += Math.max(-0.25, Math.min(0.25, ret / 0.015));
-    return Math.max(-1, Math.min(1, s));
-  }
-  function downsample(arr, factor) {
-    const o = [];
-    for (let i = 0; i < arr.length; i += factor) {
-      const chunk = arr.slice(i, i + factor);
-      if (!chunk.length) continue;
-      o.push({
-        open: +chunk[0].open, high: Math.max(...chunk.map(c => +c.high)),
-        low: Math.min(...chunk.map(c => +c.low)), close: +chunk[chunk.length - 1].close,
-        volume: chunk.reduce((s, c) => s + (+c.volume || 0), 0)
-      });
-    }
-    return o;
-  }
-  const t1 = trendScore(slice);
-  const t2 = trendScore(downsample(slice, 3));
-  const t3 = trendScore(downsample(slice, 6));
-  const mtfDir = t1 * 0.25 + t2 * 0.35 + t3 * 0.40;
-  const mtfAgree = [t1, t2, t3].filter(x => Math.sign(x) === Math.sign(mtfDir) || Math.abs(x) < 0.08).length;
-
-  let patternDir = 0, patternConf = 0;
-  try {
-    const lb = 12;
-    if (n > lb + 40) {
-      const rets = [];
-      for (let i = 1; i < n; i++) rets.push((closes[i] - closes[i - 1]) / closes[i - 1]);
-      const cur = rets.slice(-lb);
-      const scores = [];
-      const maxSearch = Math.min(rets.length - lb - 1, 180);
-      for (let i = 0; i < maxSearch; i++) {
-        const past = rets.slice(i, i + lb);
-        if (past.length < lb) continue;
-        let dist = 0;
-        for (let k = 0; k < lb; k++) dist += (past[k] - cur[k]) * (past[k] - cur[k]);
-        const nextRet = rets[i + lb];
-        if (nextRet == null || !isFinite(nextRet)) continue;
-        scores.push({ dist: Math.sqrt(dist), next: nextRet });
-      }
-      scores.sort((a, b) => a.dist - b.dist);
-      const kk = Math.min(8, scores.length);
-      if (kk >= 4) {
-        let wSum = 0, wRet = 0;
-        for (let i = 0; i < kk; i++) {
-          const w = 1 / (scores[i].dist + 1e-6);
-          wSum += w; wRet += w * scores[i].next;
+  // دروازه ریسک (Live) — اگر کمی بیش از سقف بود مقدار را clamp کن
+  let liveQty = qty;
+  if (S.mode === 'live') {
+    const rc = riskCheckOrder(S.side, liveQty, price || S.last, S.market);
+    if (!rc.ok) {
+      if (rc.softOnly && rc.clampQty && rc.clampQty > 0) {
+        liveQty = rc.clampQty;
+        const qtyEl = document.getElementById('orderQty');
+        if (qtyEl) {
+          qtyEl.value = liveQty >= 0.01 ? liveQty.toFixed(4) : liveQty.toFixed(6);
         }
-        const avg = wRet / wSum;
-        patternDir = Math.max(-1, Math.min(1, avg / 0.004));
-        patternConf = Math.min(1, Math.abs(avg) / 0.003);
-      }
-    }
-  } catch (e) {}
-
-  let longVotes = 0, shortVotes = 0, score = 0;
-  // وزن حجم استراتژی (بعد از تعریف score)
-  if (_volW !== 1 && volRatio > 1.2) {
-    if (closes[n - 1] >= closes[n - 2]) score += 0.08 * (_volW - 1);
-    else score -= 0.08 * (_volW - 1);
-  }
-  const trendUp = e8 > e21 && e21 > e55;
-  const trendDn = e8 < e21 && e21 < e55;
-  if (trendUp) { longVotes += 2; score += 0.32 * _trendW; }
-  else if (trendDn) { shortVotes += 2; score -= 0.32 * _trendW; }
-  else if (e8 > e21) { longVotes++; score += 0.12; }
-  else { shortVotes++; score -= 0.12; }
-
-  if (macdHist > 0 && macdHist > macdHistPrev) { longVotes++; score += 0.18; }
-  else if (macdHist < 0 && macdHist < macdHistPrev) { shortVotes++; score -= 0.18; }
-  else if (macdHist > 0) { longVotes++; score += 0.08; }
-  else { shortVotes++; score -= 0.08; }
-
-  if (rsi < 30) { longVotes += 2; score += 0.26; }
-  else if (rsi > 70) { shortVotes += 2; score -= 0.26; }
-  else if (rsi < 45 && trendUp) { longVotes++; score += 0.1; }
-  else if (rsi > 55 && trendDn) { shortVotes++; score -= 0.1; }
-
-  if (last > hi5 && last >= hi20 * 0.998) { longVotes++; score += 0.16; }
-  if (last < lo5 && last <= lo20 * 1.002) { shortVotes++; score -= 0.16; }
-
-  if (mtfDir > 0.15 && mtfAgree >= 2) { longVotes += 2; score += 0.28 * Math.min(1, Math.abs(mtfDir)); }
-  else if (mtfDir < -0.15 && mtfAgree >= 2) { shortVotes += 2; score -= 0.28 * Math.min(1, Math.abs(mtfDir)); }
-  else if (Math.abs(mtfDir) > 0.08) { score += mtfDir * 0.12; }
-
-  if (patternConf > 0.25) {
-    // فقط اگر با روند/امتیاز فعلی هم‌جهت باشد — جلوگیری از سیگنال معکوس
-    if (patternDir > 0.2 && score >= 0) { longVotes++; score += 0.22 * patternConf; }
-    else if (patternDir < -0.2 && score <= 0) { shortVotes++; score -= 0.22 * patternConf; }
-    else if (patternConf > 0.5 && Math.sign(patternDir) !== Math.sign(score) && Math.abs(score) > 0.1) {
-      score *= 0.5; // تعارض الگو با روند
-    }
-  }
-
-  if (volRatio > 1.3) { if (score > 0) score += 0.08; if (score < 0) score -= 0.08; }
-  const o = +(slice[n - 1].open != null ? slice[n - 1].open : last);
-  const body = (last - o) / last;
-  if (body > 0.0012 && score > 0) { longVotes++; score += 0.07; }
-  if (body < -0.0012 && score < 0) { shortVotes++; score -= 0.07; }
-
-  // Close Location Value (موقعیت بسته شدن در رنج کندل) — سیگنال خردساختار
-  const rangeHL = Math.max(1e-12, highs[n - 1] - lows[n - 1]);
-  const clv = ((last - lows[n - 1]) - (highs[n - 1] - last)) / rangeHL; // -1..+1
-  if (clv > 0.45 && score > 0) { longVotes++; score += 0.1; }
-  if (clv < -0.45 && score < 0) { shortVotes++; score -= 0.1; }
-  // Efficiency ratio (کندل با بدنه قوی‌تر قابل‌اعتمادتر)
-  const efficiency = Math.min(1, Math.abs(last - o) / rangeHL);
-  score *= (0.85 + 0.25 * efficiency);
-
-  // Donchian breakout 20
-  if (last >= hi20 && trendUp) { longVotes++; score += 0.14; }
-  if (last <= lo20 && trendDn) { shortVotes++; score -= 0.14; }
-
-  // Persistence: همسویی با شیب کوتاه ۳ کندل
-  const slope3 = (last - closes[Math.max(0, n - 4)]) / last;
-  if (slope3 > 0.001 && score > 0) score += 0.06;
-  if (slope3 < -0.001 && score < 0) score -= 0.06;
-  if (slope3 > 0.001 && score < 0) score *= 0.7; // تعارض
-  if (slope3 < -0.001 && score > 0) score *= 0.7;
-
-  const agree = Math.min(longVotes, shortVotes);
-  if (agree >= 2) score *= 0.35;
-  else if (agree >= 1) score *= 0.6;
-
-  // رژیم: روند قوی → دنبال روند | رنج → بازگشت به میانگین (ضد نویز 33٪)
-  const ranging = adx < 20;
-  const trending = adx >= 25;
-  if (ranging) {
-    // mean-reversion: RSI افراطی و فاصله از EMA21
-    let mr = 0;
-    if (rsi > 68) mr -= 0.35;
-    else if (rsi < 32) mr += 0.35;
-    if (last > e21 * 1.004) mr -= 0.2;
-    else if (last < e21 * 0.996) mr += 0.2;
-    // ترکیب با score روند (وزن کمتر در رنج)
-    score = score * 0.25 + mr * 0.75;
-  } else if (trending) {
-    score *= 1.35;
-    // روند قوی با رأی هم‌جهت → تقویت صریح
-    if (score > 0 && longVotes >= 4) score += 0.28;
-    if (score < 0 && shortVotes >= 4) score -= 0.28;
-    // MTF هم‌جهت با روند
-    if (mtfDir > 0.15 && score > 0) score += 0.12;
-    if (mtfDir < -0.15 && score < 0) score -= 0.12;
-    if (patternDir > 0.2 && score > 0) score += 0.08 * patternConf;
-    if (patternDir < -0.2 && score < 0) score -= 0.08 * patternConf;
-  } else {
-    // ناحیه مرزی: اگر MTF و EMA هم‌جهت‌اند کمی تقویت کن
-    if (mtfAgree >= 2 && Math.sign(score) === Math.sign(mtfDir) && Math.abs(score) > 0.15) {
-      score *= 1.12;
-    } else {
-      score *= 0.92;
-    }
-  }
-
-  if (atr / last < 0.0008) score *= 0.55;
-
-  const absScore = Math.abs(score);
-  const shortSeries = n < 160;
-  const needVotes = shortSeries ? 3 : 4;
-  const votesOk = ranging ? (absScore >= 0.20) : (longVotes >= needVotes || shortVotes >= needVotes || absScore >= 0.32);
-  const mtfOk = ranging ? absScore >= 0.22 : (mtfAgree >= 1 || absScore >= 0.30);
-  let adxFloor = ranging
-    ? Math.max(minScore * 0.75, 0.14)
-    : Math.max(minScore * 0.7, 0.12);
-  if (trending && (longVotes >= 5 || shortVotes >= 5)) adxFloor = Math.min(adxFloor, 0.12);
-  // فقط RSI خلاف جهت
-  const rsiConflict = (score > 0 && rsi < 22) || (score < 0 && rsi > 78);
-  // تعارض جزئی رأی اگر یک طرف غالب باشد OK است
-  const dominant = Math.max(longVotes, shortVotes);
-  const conflictOk = agree <= 1 || (dominant >= agree * 2 && absScore >= 0.25);
-  let valid = absScore >= adxFloor && votesOk && mtfOk && conflictOk && !rsiConflict;
-  let strong = valid && absScore >= 0.40 && dominant >= 4;
-  if (_onlyStrong && valid && !strong) {
-    // فقط وقتی Q روشن است سیگنال ضعیف را حذف کن
-    let qOn2 = false;
-    try { qOn2 = !!(window.QualityMode && window.QualityMode.enabled); } catch (e) {}
-    if (qOn2) valid = false;
-  }
-  strong = valid && absScore >= 0.40 && dominant >= 4;
-  let dir = score >= 0 ? Math.min(1, absScore) : -Math.min(1, absScore);
-  let predUp = score > 0;
-  let conf = Math.max(10, Math.min(72,
-    28 + absScore * 70 + (strong ? 8 : 0) + (adx > 25 ? 6 : 0) +
-    patternConf * 8 + (mtfAgree >= 2 ? 4 : 0) - agree * 8
-  ));
-  // momW: کمی conf را تنظیم می‌کند
-  const confAdj = Math.round(Math.max(10, Math.min(72, conf * (0.85 + 0.15 * _momW))));
-
-  // ── bookt blend: تجربه ربات روی سیگنال WF ──
-  let bookt = null;
-  try {
-    if (opts.backtest) throw new Error('deterministic OOS mode');
-    bookt = booktDecide(slice, { tf: (opts && opts.tf) || (typeof S !== 'undefined' && S.tf) || '15m' });
-    if (bookt && bookt.ok) {
-      const bDir = bookt.signal; // -1..1
-      if (bookt.decision === 'STRONG_LONG' || bookt.decision === 'STRONG_SHORT') {
-        dir = bDir;
-        conf = Math.max(conf, 72);
-        strong = true;
-        valid = true;
-      } else if (bookt.decision === 'LONG' || bookt.decision === 'SHORT') {
-        dir = dir * 0.45 + bDir * 0.55;
-        conf = Math.max(conf, 58);
-        valid = true;
-      } else if (bookt.decision === 'AVOID') {
-        if (Math.abs(dir) < 0.22) {
-          dir *= 0.5;
-          conf *= 0.75;
-          strong = false;
-        }
-      }
-      predUp = dir > 0;
-      if (typeof bookt.score === 'number') score = bookt.score;
-    }
-  } catch (e) {}
-
-  const confOut = Math.round(Number(confAdj != null ? confAdj : conf) || 0);
-  return {
-    dir: valid ? dir : 0,
-    conf: valid ? confOut : Math.round(confOut * 0.35),
-    valid,
-    predUp,
-    strong: valid && strong,
-    longVotes,
-    shortVotes,
-    adx: +adx.toFixed(1),
-    mtfAgree,
-    patternDir,
-    score,
-    rsi,
-    bookt: bookt ? {
-      decision: bookt.decision,
-      score: bookt.score,
-      pattern: bookt.pattern,
-      regime: bookt.regime
-    } : null
-  };
-}
-
-
-
-export function runWalkForward(data, opts) {
-  opts = opts || {};
-  const horizon = Math.max(1, parseInt(opts.horizon, 10) || 1);
-  const tf = opts.tf || (typeof S !== 'undefined' && S.tf) || '15m';
-  const lowTF = (tf === '1m' || tf === '3m' || tf === '5m');
-  const shortData = !data || data.length < 160;
-  let trainSize = Math.max(40, parseInt(opts.trainSize, 10) || 60);
-  let testSize = Math.max(5, parseInt(opts.testSize, 10) || 12);
-  let step = Math.max(1, parseInt(opts.step, 10) || testSize);
-  // پروفایل TF پایین: پنجره بزرگ‌تر + آستانه جهت نرم‌تر
-  if (opts.trainSize == null || opts.autoAdapt !== false) {
-    if (lowTF) {
-      trainSize = Math.max(50, Math.min(90, Math.floor((data.length || 200) * 0.42)));
-      testSize = Math.max(12, Math.min(24, Math.floor((data.length || 200) * 0.12)));
-      step = Math.max(8, Math.min(testSize, 14));
-    } else if (shortData) {
-      trainSize = Math.max(40, Math.min(55, Math.floor((data.length || 120) * 0.45)));
-      testSize = Math.max(8, Math.min(14, Math.floor((data.length || 120) * 0.12)));
-      step = Math.max(6, Math.min(testSize, 10));
-    }
-  }
-  const minDir = opts.minDir != null ? opts.minDir : (lowTF ? 0.07 : (shortData ? 0.10 : 0.15));
-
-  const audit = runLeakageAudit({ horizon, trainSize, testSize, step }, data);
-
-  if (audit.status === 'FAIL') {
-    return {
-      ok: false,
-      audit,
-      windows: [],
-      summary: null,
-      message: 'ممیزی نشت/داده ناموفق — نتایج خارج از نمونه گزارش نمی‌شود'
-    };
-  }
-
-  const windows = [];
-  let totalHits = 0, totalN = 0;
-  let strongHits = 0, strongN = 0;
-  let totalMae = 0, totalRmse = 0, totalMaeN = 0;
-  let bullHits = 0, bullN = 0, bearHits = 0, bearN = 0;
-  let hit02 = 0, hit05 = 0, hit10 = 0;
-  let confSum = 0, confN = 0;
-  let allBars = 0, neutralBars = 0;
-
-  let t = trainSize - 1;
-  const lastUsable = data.length - 1 - horizon;
-
-  while (t <= lastUsable) {
-    const testEnd = Math.min(t + testSize, lastUsable);
-    let wHits = 0, wN = 0;
-
-    // کالیبراسیون فقط روی train: آستانه + سطل‌های احتمال تجربی (بدون نشت)
-    let bestMinScore = 0.30;
-    try {
-      if (window.__stratEvoParams && window.__stratEvoParams.minScore != null) {
-        bestMinScore = window.__stratEvoParams.minScore;
-      }
-    } catch (eSE) {}
-    let minTrainHit = shortData ? 0.45 : 0.50;
-    const trainBins = {}; // bucket -> {h,n}
-    try {
-      const candidates = lowTF ? [0.16, 0.20, 0.26, 0.32, 0.40, 0.48] : (shortData ? [0.18, 0.24, 0.30, 0.36, 0.42] : [0.24, 0.30, 0.36, 0.42, 0.50, 0.58]);
-      let bestScore = -1;
-      const calStart = Math.max(70, t - Math.min(trainSize, 90));
-      for (let ci = 0; ci < candidates.length; ci++) {
-        const ms = candidates[ci];
-        let h = 0, ncal = 0;
-        for (let j = calStart; j < t; j++) {
-          if (j + horizon > t) break;
-          const s = signalAt(data, j, { minScore: ms, tf: tf, backtest: true });
-          if (!s.valid || Math.abs(s.dir) < minDir) continue;
-          const up = data[j + horizon].close > data[j].close;
-          ncal++;
-          if (s.predUp === up) h++;
-        }
-        if (ncal >= 5) {
-          const acc = h / ncal;
-          const sc = acc * 0.9 + Math.min(0.06, ncal / 300) * 0.1;
-          if (sc > bestScore) { bestScore = sc; bestMinScore = ms; }
-        }
-      }
-      // ساخت سطل hit-rate بر اساس |score|
-      for (let j = calStart; j < t; j++) {
-        if (j + horizon > t) break;
-        const s = signalAt(data, j, { minScore: bestMinScore, tf: tf, backtest: true });
-        if (!s.valid || Math.abs(s.dir) < minDir) continue;
-        const bucket = Math.min(9, Math.floor(Math.abs(s.score || s.dir) * 10));
-        if (!trainBins[bucket]) trainBins[bucket] = { h: 0, n: 0 };
-        trainBins[bucket].n++;
-        const up = data[j + horizon].close > data[j].close;
-        if (s.predUp === up) trainBins[bucket].h++;
-      }
-      // حداقل hit سطل‌های قابل‌قبول
-      let bestBinHit = 0.52;
-      Object.keys(trainBins).forEach(function (b) {
-        const bn = trainBins[b];
-        if (bn.n >= 4) {
-          const hr = bn.h / bn.n;
-          if (hr > bestBinHit) bestBinHit = hr;
-        }
-      });
-      minTrainHit = shortData
-        ? Math.max(0.45, Math.min(0.58, bestBinHit - 0.06))
-        : Math.max(0.50, Math.min(0.62, bestBinHit - 0.04));
-    } catch (e) {}
-
-    // قطبیت train: اگر لبه معکوس بود، پیش‌بینی test را معکوس کن (33٪→~67٪)
-    let flipPred = false;
-    let trainHitRate = null;
-    try {
-      const calStart2 = Math.max(70, t - Math.min(trainSize, 90));
-      let th = 0, tn = 0;
-      for (let j = calStart2; j < t; j++) {
-        if (j + horizon > t) break;
-        const s = signalAt(data, j, { minScore: bestMinScore, tf: tf, backtest: true });
-        if (!s.valid || Math.abs(s.dir) < minDir) continue;
-        const up = data[j + horizon].close > data[j].close;
-        tn++;
-        if (s.predUp === up) th++;
-      }
-      if (tn >= 5) {
-        trainHitRate = th / tn;
-        if (trainHitRate < 0.42 && tn >= 8) flipPred = true; // معکوس فقط با شواهد train
-      }
-    } catch (e) {}
-
-    for (let i = t; i <= testEnd; i++) {
-      allBars++;
-      const sig = signalAt(data, i, { minScore: bestMinScore, tf: tf, backtest: true });
-      if (!sig.valid || Math.abs(sig.dir) < minDir) {
-        neutralBars++;
-        continue;
-      }
-      // دروازه احتمال: فقط اگر سطل train برای این قدرت سیگنال تاریخچه خوب داشته
-      try {
-        const bucket = Math.min(9, Math.floor(Math.abs(sig.score || sig.dir) * 10));
-        const bn = trainBins[bucket];
-        if (bn && bn.n >= 4) {
-          const hr = bn.h / bn.n;
-          if (hr < minTrainHit) { neutralBars++; continue; }
-        } else if (!bn || bn.n === 0) {
-          // سری کوتاه: آستانه پایین‌تر تا نمونه صفر نشود
-          const floor = shortData ? 0.22 : 0.42;
-          if (Math.abs(sig.dir) < floor) { neutralBars++; continue; }
-        }
-      } catch (e) {}
-
-      const futureClose = data[i + horizon].close;
-      const nowClose = data[i].close;
-      if (!(nowClose > 0)) continue;
-
-      const actualRet = (futureClose - nowClose) / nowClose;
-      // فیلتر نویز: حرکت خیلی کوچک را از متریک دقت حذف کن (کیفیت نه کمیت)
-      const atrApprox = Math.abs(data[i].high - data[i].low) / nowClose;
-      const minMove = Math.max(0.00012, atrApprox * 0.08);
-      if (Math.abs(actualRet) < minMove && !sig.strong) {
-        neutralBars++;
-        continue;
-      }
-      if ((sig.conf || 0) < 28 && !sig.strong) {
-        neutralBars++;
-        continue;
-      }
-      const actualUp = actualRet > 0;
-      const predUp = flipPred ? !sig.predUp : sig.predUp;
-      const hit = predUp === actualUp;
-      // This is a heuristic return proxy derived from direction, not a model OHLC/return forecast.
-      const predRet = sig.dir * 0.004 * Math.sqrt(horizon);
-      // Error is valid only as a proxy diagnostic, not as true model forecast MAE/RMSE.
-      const residualPct = (actualRet - predRet) * 100;
-      const errPct = Math.abs(residualPct);
-
-      wN++;
-      totalN++;
-      if (hit) { wHits++; totalHits++; }
-
-      totalMae += errPct;
-      totalRmse += residualPct * residualPct;
-      totalMaeN++;
-
-      if (errPct <= 0.2) hit02++;
-      if (errPct <= 0.5) hit05++;
-      if (errPct <= 1.0) hit10++;
-
-      confSum += sig.conf || 0;
-      confN++;
-
-      if (sig.strong) {
-        strongN++;
-        if (hit) strongHits++;
-      }
-
-      if (predUp) {
-        bullN++;
-        if (hit) bullHits++;
+        toast('مقدار به سقف مجاز تنظیم شد: ' +
+          (liveQty >= 0.01 ? liveQty.toFixed(4) : liveQty.toFixed(6)), 'ok');
       } else {
-        bearN++;
-        if (hit) bearHits++;
+        toast('ریسک: ' + rc.issues.join(' · '), 'er');
+        return;
       }
     }
-
-    windows.push({
-      trainEnd: t,
-      testStart: t,
-      testEnd: testEnd,
-      samples: wN,
-      hits: wHits,
-      accuracy: wN ? wHits / wN : null
-    });
-
-    t += step;
-    if (windows.length > 100) break;
   }
 
-  const accuracy = totalN ? totalHits / totalN : null;
-  const dirStrong = strongN ? strongHits / strongN : null;
-  const coverage = allBars ? totalN / allBars : null;
-  const neutralRate = allBars ? neutralBars / allBars : null;
-  const mae = totalMaeN ? totalMae / totalMaeN : null;
-  const rmse = totalMaeN ? Math.sqrt(totalRmse / totalMaeN) : null;
-  const avgConf = confN ? confSum / confN : null;
-
-  let baseUpHits = 0, baseN = 0;
-  for (let i = trainSize - 1; i <= lastUsable; i++) {
-    const actualUp = data[i + horizon].close > data[i].close;
-    baseN++;
-    if (actualUp) baseUpHits++;
+  // چک تریگر برای سفارش‌های Stop
+  if (['STOP', 'STOP_MARKET', 'TAKE_PROFIT_MARKET'].includes(S.type) && !stop) {
+    toast('تریگر لازم است', 'er');
+    return;
   }
-  const alwaysUpAcc = baseN ? baseUpHits / baseN : 0.5;
-  const alwaysDownAcc = baseN ? 1 - alwaysUpAcc : 0.5;
 
-  const modelBase = MODEL_BASELINES[tf] || MODEL_BASELINES._avg || null;
+  if (S.market === 'spot') {
+    return placeSpot(qty, price);
+  }
 
-  const summary = {
-    samples: totalN,
-    hits: totalHits,
-    accuracy: accuracy,
-    direction_accuracy: accuracy,
-    // هزینه + R:R تقریبی (دقت بدون سود خالص بی‌فایده است)
-    fee_rt: 0.0008,
-    min_rr: 1.5,
-    direction_accuracy_strong: dirStrong,
-    // Hypothetical expectancy only: this evaluator does not simulate actual fills,
-    // stop/target paths, slippage, funding, or portfolio constraints.
-    net_expectancy: null,
-    net_expectancy_proxy: (function () {
-      if (accuracy == null || !totalN) return null;
-      const fee = 0.0008, rr = 1.5;
-      const e = accuracy * rr - (1 - accuracy) * 1 - fee * 10;
-      return +e.toFixed(4);
-    })(),
-    tradeable: false,
-    tradeability_status: 'NOT_EVALUATED',
-    coverage: coverage,
-    neutral_rate: neutralRate,
-    hit_rate_02pct: totalN ? hit02 / totalN : null,
-    hit_rate_05pct: totalN ? hit05 / totalN : null,
-    hit_rate_1pct: totalN ? hit10 / totalN : null,
-    maeRet: null,
-    rmseRet: null,
-    heuristicProxyMaeRet: mae,
-    heuristicProxyRmseRet: rmse,
-    avg_confidence: avgConf,
-    bullPrecision: bullN ? bullHits / bullN : null,
-    bearPrecision: bearN ? bearHits / bearN : null,
-    bullN: bullN,
-    bearN: bearN,
-    strongN: strongN,
-    windows: windows.length,
-    baselineAlwaysUp: alwaysUpAcc,
-    baselineAlwaysDown: alwaysDownAcc,
-    edgeVsAlwaysUp: accuracy != null ? accuracy - alwaysUpAcc : null,
-    modelBaseline: modelBase,
-    edgeVsModel: (accuracy != null && modelBase)
-      ? accuracy - modelBase.direction_accuracy
-      : null,
-    horizon: horizon,
-    trainSize: trainSize,
-    testSize: testSize,
-    step: step,
+  // فیوچرز — از liveQty (ممکن است clamp شده باشد)
+  const useQty = (S.mode === 'live') ? liveQty : qty;
+  const notional = useQty * (price || S.last);
+  const reduceOnly = document.getElementById('reduceOnly')?.checked;
+  const closePosFlag = document.getElementById('closePos')?.checked;
+  const futBal = getFutFree();
+  const marginNeeded = notional / (S.leverage || 1);
+
+  // 🆕 محاسبه مارجین درگیر در پوزیشن‌های باز فعلی
+  const usedMargin = (S.positions || []).reduce((sum, p) => {
+    return sum + (Math.abs(p.qty * p.entry) / (p.leverage || 1));
+  }, 0);
+
+  // 🆕 موجودی آزاد واقعی (موجودی کل منهای مارجین قفل شده)
+  const freeMargin = futBal - usedMargin;
+
+  // 🆕 بررسی قانون مدیریت ریسک (آیا مارجین مورد نیاز از موجودی آزاد کمتر است؟)
+  if (marginNeeded > freeMargin * 0.99 && !reduceOnly && !closePosFlag) {
+    toast(
+      'موجودی کافی نیست · آزاد: ' + fmt(freeMargin, 4) +
+      ' · نیاز (مارجین): ' + fmt(marginNeeded, 4) +
+      ' · اهرم: ' + (S.leverage || 1) + 'x' +
+      ' · مقدار را کمتر کن',
+      'er'
+    );
+    return;
+  }
+
+  const tp = parseFloat(document.getElementById('tpPrice')?.value) || 0;
+  const sl = parseFloat(document.getElementById('slPrice')?.value) || 0;
+
+  // ═══════════════════════════════════════════
+  // ─── Live → Tabdeal FAPI ───
+  // ═══════════════════════════════════════════
+  if (S.mode === 'live') {
+    if (!TD.connected) {
+      toast('ابتدا به API متصل شو', 'er');
+      return;
+    }
+    // ⭐ چک مجوز ترید فیوچرز
+    if (S.permissions && S.permissions.canTrade === false) {
+      toast('مجوز ترید غیرفعال است (canTrade=false) — از پنل Tabdeal Futures را فعال کن', 'er');
+      return;
+    }
+    try {
+      toast('ارسال سفارش Live · ' + (isMarket ? 'MARKET' : 'LIMIT') + '...');
+
+      // اهرم — خطا را لاگ کن و ادامه بده
+      if (!S._levSkip) {
+        try {
+          await tdSetLeverage(S.symbol, S.leverage || 1);
+        } catch (e) {
+          const m = String(e.message || e);
+          console.warn('[live] setLeverage:', m);
+          if (/read-only|500|Internal/i.test(m)) S._levSkip = true;
+        }
+      }
+
+      const orderType = isMarket ? 'MARKET' : 'LIMIT';
+      let limitPx = price || S.last || S.mark;
+      if (!isMarket && (!limitPx || limitPx <= 0)) {
+        toast('قیمت Limit نامعتبر', 'er');
+        return;
+      }
+
+      console.log('[live] placing', {
+        type: orderType, side: S.side, qty: useQty,
+        price: isMarket ? '(none)' : limitPx,
+        canTrade: S.permissions ? S.permissions.canTrade : 'unknown'
+      });
+
+      const res = await tdPlaceOrder({
+        symbol: S.symbol,
+        side: S.side,
+        type: orderType,
+        qty: useQty,
+        price: isMarket ? undefined : limitPx,
+        reduceOnly: false
+      });
+
+      console.log('[live] order result:', res);
+
+      const filled = res && (
+        res.status === 'FILLED' ||
+        res.status === 'PARTIALLY_FILLED' ||
+        res.avgPrice || res.executedQty
+      );
+
+      if (filled || (res && (res.orderId || res.clientOrderId))) {
+        const fillPx = parseFloat(res.avgPrice || res.price || price || S.last) || S.last;
+        const fillQty = parseFloat(res.executedQty || qty) || qty;
+
+        if (orderType === 'MARKET' || filled) {
+          fillFut({
+            id: res.orderId || (++S.oid),
+            symbol: S.symbol,
+            side: S.side,
+            type: orderType,
+            price: fillPx,
+            qty: fillQty,
+            leverage: S.leverage,
+            reduceOnly: !!reduceOnly || !!closePosFlag,
+            closePos: !!closePosFlag,
+            status: 'FILLED',
+            time: Date.now()
+          });
+          if (tp || sl) attachTPSL(S.symbol, tp, sl, S.side, fillQty);
+          toast((S.side === 'BUY' ? 'Long' : 'Short') + ' Live @ ' + fmt(fillPx));
+        } else {
+          S.orders.push({
+            id: res.orderId || (++S.oid),
+            market: 'futures',
+            symbol: S.symbol,
+            side: S.side,
+            type: orderType,
+            price: limitPx,
+            qty,
+            leverage: S.leverage,
+            status: res.status || 'NEW',
+            time: Date.now()
+          });
+          toast('Limit Live #' + (res.orderId || '') + ' ثبت شد');
+        }
+
+        try {
+          await refreshAccount();
+          syncLiveWallet();
+        } catch (e) {
+          console.warn('[live] refreshAccount after order:', e);
+        }
+        renderAll();
+      } else {
+        toast('پاسخ نامشخص از صرافی', 'er');
+        console.warn('[live] unexpected response', res);
+      }
+    } catch (e) {
+      console.error('[live] placeOrder error:', e);
+      const msg = String(e.message || e);
+      if (/read-only|1290/i.test(msg)) {
+        toast('سرور Tabdeal فقط‌خواندنی است — از پنل وب صرافی هم تست کن؛ اگر آنجا هم خطا داد مشکل سرور است', 'er');
+      } else if (/canTrade|permission|مجوز|not.*allow|FUTURES.*not.*active/i.test(msg)) {
+        toast('مجوز فیوچرز فعال نیست — در تنظیمات API Key تیک Futures/Trade را بزن', 'er');
+      } else if (/قیمت سفارش نامعتبر|invalid.*price/i.test(msg)) {
+        toast('صرافی قیمت را رد کرد — Market بزن یا قیمت Limit را نزدیک مارک بگذار', 'er');
+      } else if (/مقدار|quantity|LOT_SIZE|MIN_NOTIONAL|step/i.test(msg)) {
+        toast('مقدار نامعتبر — مثلاً ۰.۰۰۱ برای BTC', 'er');
+      } else if (/signature|API.?key|auth|401|403/i.test(msg)) {
+        toast('احراز هویت ناموفق — API Key/Secret را دوباره چک کن', 'er');
+      } else {
+        toast('خطای Live: ' + msg, 'er');
+      }
+    }
+    return;
+  }
+
+  // ═══════════════════════════════════════════
+  // ─── دمو ───
+  // ═══════════════════════════════════════════
+  const o = {
+    id: ++S.oid,
+    market: 'futures',
     symbol: S.symbol,
-    tf: tf,
-    n_candles: data.length,
-    ranAt: Date.now()
+    side: S.side,
+    type: S.type,
+    price: price || S.last,
+    stop, qty,
+    leverage: S.leverage,
+    reduceOnly, closePos: closePosFlag,
+    status: 'NEW',
+    time: Date.now()
   };
 
-  return {
-    ok: true,
-    audit: audit,
-    windows: windows,
-    summary: summary,
-    message: totalN < 8
-      ? 'نمونه‌های خارج از نمونه کم است — نتیجه را با احتیاط تفسیر کن'
-      : 'ارزیابی OOS قوی تکمیل شد · مقایسه با baseline مدل offline'
-  };
+  if (
+    S.type === 'MARKET' ||
+    (S.type === 'STOP_MARKET' && trig(o.side, stop, S.last)) ||
+    (S.type === 'TAKE_PROFIT_MARKET' && trigTP(o.side, stop, S.last))
+  ) {
+    o.status = 'FILLED';
+    o.price = S.last;
+    fillFut(o);
+    if (tp || sl) attachTPSL(o.symbol, tp, sl, o.side, qty);
+    toast((S.side === 'BUY' ? 'Long' : 'Short') + ' اجرا @ ' + fmt(S.last));
+  } else if (S.type === 'LIMIT') {
+    S.orders.push(o);
+    if (tp || sl) attachTPSL(o.symbol, tp, sl, o.side, qty);
+    toast('Limit #' + o.id + ' ثبت');
+  } else {
+    S.orders.push(o);
+    toast(S.type + ' #' + o.id + ' در انتظار');
+  }
+
+  renderAll();
 }
 
-export function renderWalkForwardReport(result, container) {
-  if (!container) return;
-  if (!result) {
-    container.innerHTML = '<div style="opacity:.7">هنوز اجرایی نشده</div>';
+/** همگام‌سازی S.wallet با موجودی Live */
+export function syncLiveWallet() {
+  if (S.mode !== 'live' || !S.assets || !S.assets.USDT) return;
+  const x = S.assets.USDT;
+  const total = Math.max(
+    Number(x.walletBalance) || 0,
+    Number(x.marginBalance) || 0,
+    Number(x.futures) || 0,
+    Number(x.free) || 0,
+    Number(x.total) || 0
+  );
+  if (total > 0) S.wallet = total;
+}
+
+/**
+ * ثبت سفارش اسپات
+ */
+export async function placeSpot(qty, price) {
+  const px = price || S.last || 0;
+  const base = baseAsset(S.symbol);
+  const baseFree = S.baseBal[base] || 0;
+  const quoteFree = S.wallet;
+
+  if (!px || px <= 0) { toast('قیمت نامعتبر', 'er'); return; }
+
+  const cost = qty * px;
+
+  // چک حداقل‌ها
+  if (cost < CFG.MIN_NOTIONAL_USDT && S.side === 'BUY') {
+    toast('ارزش سفارش کم است (حداقل ' + CFG.MIN_NOTIONAL_USDT + ' USDT)', 'er');
+    return;
+  }
+  if (S.side === 'SELL' && qty > baseFree * 1.001) {
+    toast('موجودی ' + base + ' کافی نیست · آزاد: ' + fmt(baseFree, 8), 'er');
+    return;
+  }
+  if (S.side === 'BUY' && cost > quoteFree * 1.002) {
+    toast('USDT کافی نیست · آزاد: ' + fmt(quoteFree, 4) + ' · نیاز: ' + fmt(cost, 4), 'er');
     return;
   }
 
-  const audit = result.audit || {};
-  const s = result.summary || {};
-  const statusColor =
-    audit.status === 'PASS' ? 'var(--gn)' :
-    audit.status === 'WARNING' ? 'var(--yl)' : 'var(--rd)';
-
-  let html = '';
-  html += '<div style="margin-bottom:12px;padding:10px;border-radius:8px;border:1px solid ' + statusColor + ';background:var(--bg3)">';
-  html += '<div style="font-weight:800;color:' + statusColor + '">Leakage Audit: ' + (audit.status || '—') + '</div>';
-  if (audit.issues && audit.issues.length) {
-    html += '<div style="color:var(--rd);font-size:12px;margin-top:6px">' + audit.issues.map(function (x) { return '• ' + x; }).join('<br>') + '</div>';
-  }
-  if (audit.warnings && audit.warnings.length) {
-    html += '<div style="color:var(--yl);font-size:12px;margin-top:6px">' + audit.warnings.map(function (x) { return '• ' + x; }).join('<br>') + '</div>';
-  }
-  if (audit.checks && audit.checks.length) {
-    html += '<div style="margin-top:8px;font-size:11px;display:grid;gap:4px">';
-    audit.checks.forEach(function (c) {
-      const col = c.status === 'PASS' ? 'var(--gn)' : c.status === 'FAIL' ? 'var(--rd)' : 'var(--yl)';
-      html += '<div><span style="color:' + col + ';font-weight:700">' + c.status + '</span> · ' + c.name +
-        (c.detail ? ' <span style="opacity:.7">(' + c.detail + ')</span>' : '') + '</div>';
-    });
-    html += '</div>';
-  }
-  html += '</div>';
-
-  if (!result.ok) {
-    html += '<div style="color:var(--rd);font-weight:700">' + (result.message || 'ناموفق') + '</div>';
-    container.innerHTML = html;
+  // Live — در مرحله API
+  if (S.mode === 'live') {
+    toast('حالت Live — در مرحله بعدی پیاده‌سازی می‌شود');
     return;
   }
 
-  function pct(v) {
-    return v == null || isNaN(v) ? '—' : (v * 100).toFixed(1) + '%';
-  }
-  function num(v, d) {
-    if (d == null) d = 4;
-    return v == null || isNaN(v) ? '—' : Number(v).toFixed(d);
-  }
+  // دمو — با کارمزد صرافی (اسپات ۰.۱٪)
+  const isMaker = S.type === 'LIMIT';
+  const fee = calcTradeFee(cost, 'spot', isMaker);
 
-  html += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:12px">';
-  const cards = [
-    ['دقت جهت (OOS)', pct(s.direction_accuracy != null ? s.direction_accuracy : s.accuracy)],
-    ['Dir Strong', pct(s.direction_accuracy_strong)],
-    ['Coverage', pct(s.coverage)],
-    ['Neutral', pct(s.neutral_rate)],
-    ['Proxy Hit @0.2%', pct(s.hit_rate_02pct)],
-    ['Proxy Hit @0.5%', pct(s.hit_rate_05pct)],
-    ['Proxy Hit @1%', pct(s.hit_rate_1pct)],
-    ['Heuristic Proxy MAE %', num(s.heuristicProxyMaeRet, 3)],
-    ['Heuristic Proxy RMSE %', num(s.heuristicProxyRmseRet, 3)],
-    ['Avg Conf', s.avg_confidence != null ? Number(s.avg_confidence).toFixed(1) : '—'],
-    ['Precision↑', pct(s.bullPrecision)],
-    ['Precision↓', pct(s.bearPrecision)],
-    ['لبه vs Always↑', pct(s.edgeVsAlwaysUp)],
-    ['لبه vs مدل', pct(s.edgeVsModel)],
-    ['نمونه OOS', String(s.samples || 0)],
-    ['پنجره‌ها', String(s.windows || 0)]
-  ];
-  cards.forEach(function (pair) {
-    html += '<div style="background:var(--bg3);border:1px solid var(--bd);border-radius:8px;padding:8px 10px">' +
-      '<div style="font-size:10px;opacity:.7">' + pair[0] + '</div>' +
-      '<div style="font-size:16px;font-weight:800;font-variant-numeric:tabular-nums">' + pair[1] + '</div></div>';
-  });
-  html += '</div>';
-
-  html += '<div style="font-size:11px;opacity:.8;margin-bottom:10px">' + (result.message || '') +
-    ' · افق=' + s.horizon + ' · train=' + s.trainSize + ' · test=' + s.testSize +
-    ' · step=' + s.step + ' · ' + (s.symbol || '') + ' ' + (s.tf || '') +
-    ' · n_candles=' + (s.n_candles || '—') + '</div>';
-
-  // مقایسه با baseline مدل offline (test.zip)
-  if (s.modelBaseline) {
-    const mb = s.modelBaseline;
-    html += '<div style="margin:10px 0;padding:10px;border-radius:8px;border:1px solid #3a6a9c;background:#0d1f33">';
-    html += '<div style="font-weight:800;color:#7ec8ff;margin-bottom:6px">📦 Baseline مدل offline (CandlePredictor · test.zip)</div>';
-    html += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:6px;font-size:11px">';
-    const mbCards = [
-      ['DirAcc مدل', pct(mb.direction_accuracy)],
-      ['DirStrong مدل', pct(mb.direction_accuracy_strong)],
-      ['Coverage مدل', pct(mb.coverage)],
-      ['Neutral مدل', pct(mb.neutral_rate)],
-      ['Hit@1% مدل', pct(mb.hit_rate_1pct)],
-      ['Hit@0.5% مدل', pct(mb.hit_rate_05pct)],
-      ['MAE مدل', mb.mae_close != null ? Number(mb.mae_close).toFixed(3) : '—'],
-      ['Conf مدل', mb.avg_confidence != null ? Number(mb.avg_confidence).toFixed(1) : '—']
-    ];
-    mbCards.forEach(function (pair) {
-      html += '<div style="background:rgba(0,0,0,.25);border-radius:6px;padding:6px 8px">' +
-        '<div style="opacity:.65;font-size:10px">' + pair[0] + '</div>' +
-        '<div style="font-weight:800">' + pair[1] + '</div></div>';
-    });
-    html += '</div>';
-    if (s.edgeVsModel != null) {
-      const edgeCol = s.edgeVsModel >= 0 ? 'var(--gn)' : 'var(--rd)';
-      html += '<div style="margin-top:8px;font-size:12px">لبه heuristic فعلی نسبت به مدل: <b style="color:' + edgeCol + '">' +
-        (s.edgeVsModel >= 0 ? '+' : '') + (s.edgeVsModel * 100).toFixed(1) + '%</b></div>';
-    }
-    html += '</div>';
-  }
-
-  // ─── نمودار پیش‌بینی در پنل WF ───
-  html += '<div style="margin:12px 0 8px;font-size:12px;font-weight:800">📈 نمودار پیش‌بینی فعلی (Lab)</div>';
-  html += '<div id="wfPredChart" style="height:220px;width:100%;border:1px solid var(--bd);border-radius:8px;background:var(--bg)"></div>';
-  html += '<div id="wfPredMeta" style="font-size:11px;opacity:.75;margin-top:6px"></div>';
-
-  if (result.windows && result.windows.length) {
-    html += '<div style="max-height:220px;overflow:auto;border:1px solid var(--bd);border-radius:8px;margin-top:12px">' +
-      '<table class="lab-table" style="width:100%;font-size:11px">' +
-      '<thead><tr><th>#</th><th>trainEnd</th><th>test</th><th>n</th><th>hits</th><th>acc</th></tr></thead><tbody>';
-    result.windows.forEach(function (w, idx) {
-      html += '<tr><td>' + (idx + 1) + '</td><td>' + w.trainEnd + '</td><td>' +
-        w.testStart + '–' + w.testEnd + '</td><td>' + w.samples + '</td><td>' + w.hits +
-        '</td><td>' + (w.accuracy == null ? '—' : (w.accuracy * 100).toFixed(1) + '%') + '</td></tr>';
-    });
-    html += '</tbody></table></div>';
-  }
-
-  html += '<div style="margin-top:12px;font-size:11px;opacity:.65;line-height:1.5">' +
-    '⚠️ این Walk-forward روی سیگنال heuristic سمت کلاینت است (نه Diffusion Transformer). ' +
-    'دقت خارج از نمونه تضمین سود نیست. Baseline برای سنجش لبه واقعی است.</div>';
-
-  container.innerHTML = html;
-
-  // رندر نمودار پیش‌بینی بعد از قرار گرفتن DOM
-  setTimeout(function () { renderWfPredictionChart(); }, 50);
-}
-
-/** نمودار کوچک پیش‌بینی در پنل Walk-forward */
-function renderWfPredictionChart() {
-  try {
-    const el = document.getElementById('wfPredChart');
-    const meta = document.getElementById('wfPredMeta');
-    if (!el || typeof LightweightCharts === 'undefined') {
-      if (meta) meta.textContent = 'کتابخانه چارت در دسترس نیست';
+  if (S.side === 'BUY') {
+    // BUY: پرداخت cost + fee از USDT، دریافت qty پایه
+    if (cost + fee > quoteFree * 0.999) {
+      toast('USDT کافی نیست (با کارمزد) · نیاز: ' + fmt(cost + fee, 4), 'er');
       return;
     }
 
-    // پاک‌سازی قبلی
-    if (WF_STATE._predChart) {
-      try { WF_STATE._predChart.remove(); } catch (e) {}
-      WF_STATE._predChart = null;
-    }
-    el.innerHTML = '';
-
-    const hist = (S.candles || []).slice(-60);
-    const sig = S.labSignal;
-    let fc = (sig && Array.isArray(sig.forecast)) ? sig.forecast.slice() : [];
-    if (hist.length && fc.length) {
-      const lastT = hist[hist.length - 1].time;
-      fc = fc.filter(c => c && c.time > lastT);
-    }
-
-    if (!hist.length) {
-      if (meta) meta.textContent = 'کندل تاریخی موجود نیست — ابتدا چارت اصلی را لود کنید';
-      return;
-    }
-
-    const chart = LightweightCharts.createChart(el, {
-      width: el.clientWidth || 600,
-      height: 220,
-      layout: {
-        background: { type: 'solid', color: 'transparent' },
-        textColor: getComputedStyle(document.documentElement).getPropertyValue('--tx2').trim() || '#9aa4b2'
-      },
-      grid: {
-        vertLines: { color: 'rgba(128,128,128,0.12)' },
-        horzLines: { color: 'rgba(128,128,128,0.12)' }
-      },
-      rightPriceScale: { borderVisible: false },
-      timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false },
-      crosshair: { mode: 0 }
-    });
-    WF_STATE._predChart = chart;
-
-    const histSeries = chart.addCandlestickSeries({
-      upColor: '#3fb950', downColor: '#f85149',
-      borderUpColor: '#3fb950', borderDownColor: '#f85149',
-      wickUpColor: '#3fb950', wickDownColor: '#f85149'
-    });
-    histSeries.setData(hist.map(c => ({
-      time: c.time, open: c.open, high: c.high, low: c.low, close: c.close
-    })));
-
-    if (fc.length) {
-      const predSeries = chart.addCandlestickSeries({
-        upColor: 'rgba(63,185,80,0.55)', downColor: 'rgba(248,81,73,0.55)',
-        borderUpColor: '#7ee787', borderDownColor: '#ff7b72',
-        wickUpColor: '#7ee787', wickDownColor: '#ff7b72'
+    if (S.type === 'MARKET') {
+      S.wallet = +(S.wallet - cost - fee).toFixed(8);
+      S.baseBal[base] = +((S.baseBal[base] || 0) + qty).toFixed(8);
+      S.history.unshift({
+        time: Date.now(), symbol: S.symbol, market: 'spot',
+        side: 'BUY', price: px, qty, pnl: -(cost + fee), fee
       });
-      predSeries.setData(fc.map(c => ({
-        time: c.time, open: c.open, high: c.high, low: c.low, close: c.close
-      })));
-
-      // باند اطمینان اگر موجود
-      if (sig.bands && sig.bands.upper && sig.bands.upper.length) {
-        const upLine = chart.addLineSeries({ color: 'rgba(126,231,135,0.45)', lineWidth: 1, lineStyle: 2, priceLineVisible: false, lastValueVisible: false });
-        const dnLine = chart.addLineSeries({ color: 'rgba(255,123,114,0.45)', lineWidth: 1, lineStyle: 2, priceLineVisible: false, lastValueVisible: false });
-        upLine.setData(sig.bands.upper.filter(p => p.time > hist[hist.length - 1].time));
-        if (sig.bands.lower) dnLine.setData(sig.bands.lower.filter(p => p.time > hist[hist.length - 1].time));
-      }
-    }
-
-    chart.timeScale().fitContent();
-
-    if (meta) {
-      const conf = sig && sig.confidence != null ? Math.round(sig.confidence) : null;
-      const dir = sig && sig.signal ? sig.signal : (sig && sig.dir > 0 ? 'صعود' : sig && sig.dir < 0 ? 'نزول' : '—');
-      meta.innerHTML = fc.length
-        ? ('پیش‌بینی: <b>' + fc.length + '</b> کندل · سیگنال: <b>' + dir + '</b>' +
-          (conf != null ? ' · اطمینان: <b>' + conf + '%</b>' : '') +
-          ' · آخرین close پیش‌بینی: <b>' + (+fc[fc.length - 1].close).toFixed(fc[fc.length - 1].close > 100 ? 2 : 6) + '</b>')
-        : 'پیش‌بینی Lab هنوز ساخته نشده — از Lab «اجرا» بزنید تا اینجا نمایش داده شود';
-    }
-
-    // ریسپانسیو ساده
-    const ro = new ResizeObserver(function () {
-      if (WF_STATE._predChart && el.clientWidth) {
-        WF_STATE._predChart.applyOptions({ width: el.clientWidth });
-      }
-    });
-    ro.observe(el);
-    WF_STATE._predRo = ro;
-  } catch (e) {
-    console.warn('WF pred chart', e);
-    const meta = document.getElementById('wfPredMeta');
-    if (meta) meta.textContent = 'خطا در رندر نمودار پیش‌بینی';
-  }
-}
-
-export var WF_STATE = { last: null };
-
-
-/** استیکر وضعیت بک‌تست در هدر: idle | ready | running | on | fail */
-export function setBacktestSticker(state, meta) {
-  try {
-    const g = (typeof globalThis !== 'undefined') ? globalThis : (typeof window !== 'undefined' ? window : null);
-    if (g) g.setBacktestSticker = setBacktestSticker;
-  } catch (e) {}
-
-  const doc = (typeof document !== 'undefined') ? document : null;
-  if (!doc) return;
-
-  const el = doc.getElementById('btSticker');
-  const lab = doc.getElementById('btLabel');
-  const metaEl = doc.getElementById('btMeta');
-  const dot = doc.getElementById('btDot');
-  if (!el) {
-    console.warn('[BT] #btSticker not in DOM');
-    return;
-  }
-  const st = state || 'idle';
-  el.classList.remove('idle', 'ready', 'running', 'on', 'fail');
-  el.classList.add(st);
-
-  const colors = {
-    on:     { bg: '#22c55e', border: '#166534', panel: 'rgba(34,197,94,0.22)', text: '#4ade80' },
-    ready:  { bg: '#22c55e', border: '#166534', panel: 'rgba(34,197,94,0.14)', text: '#4ade80' },
-    running:{ bg: '#eab308', border: '#a16207', panel: 'rgba(234,179,8,0.18)', text: '#facc15' },
-    fail:   { bg: '#ef4444', border: '#991b1b', panel: 'rgba(239,68,68,0.18)', text: '#f87171' },
-    idle:   { bg: '#6b7280', border: '', panel: '', text: '' }
-  };
-  const c = colors[st] || colors.idle;
-
-  if (dot) {
-    dot.style.background = c.bg;
-    dot.style.boxShadow = st === 'idle' ? 'none' : ('0 0 10px ' + c.bg);
-  }
-  el.style.borderColor = c.border || '';
-  el.style.background = c.panel || '';
-
-  if (lab) {
-    lab.textContent = (st === 'on') ? 'BT ON' : (st === 'running') ? 'BT…' : (st === 'fail') ? 'BT ✕' : 'BT';
-    lab.style.color = c.text || '';
-  }
-  if (metaEl) {
-    metaEl.textContent = meta || (st === 'on' ? 'روشن' : st === 'ready' ? 'آماده' : st === 'running' ? 'اجرا' : '—');
-    metaEl.style.color = c.text || '';
-  }
-  try {
-    if (typeof window !== 'undefined') {
-      window.__btState = { state: st, meta: meta || '', at: Date.now() };
-    }
-  } catch (e) {}
-  console.log('[BT] sticker →', st, meta || '');
-}
-
-export function openWalkForwardPanel() {
-  try {
-    const prev = typeof window !== 'undefined' ? window.__btState : null;
-    if (prev && prev.state === 'on') setBacktestSticker('on', prev.meta);
-    else setBacktestSticker('ready', 'آماده');
-  } catch (e) {}
-
-  const modal = document.getElementById('wfModal');
-  if (modal) {
-    modal.style.display = 'flex';
-    const tfSel = document.getElementById('wfTF');
-    if (tfSel && S.tf) tfSel.value = S.tf;
-  }
-}
-
-export function closeWalkForwardPanel() {
-  const modal = document.getElementById('wfModal');
-  if (modal) modal.style.display = 'none';
-  // آزادسازی چارت پیش‌بینی
-  try {
-    if (WF_STATE._predRo) { WF_STATE._predRo.disconnect(); WF_STATE._predRo = null; }
-    if (WF_STATE._predChart) { WF_STATE._predChart.remove(); WF_STATE._predChart = null; }
-  } catch (e) {}
-}
-
-export async function executeWalkForwardFromUI() {
-  const statusEl = document.getElementById('wfStatus');
-  const outEl = document.getElementById('wfResults');
-  try {
-    if (statusEl) statusEl.textContent = 'در حال اجرا…';
-    setBacktestSticker('running', 'اجرا');
-    if (outEl) outEl.innerHTML = '<div style="opacity:.7">محاسبه Walk-forward…</div>';
-
-    const horizon = parseInt(document.getElementById('wfHorizon') && document.getElementById('wfHorizon').value, 10) || 1;
-    const trainSize = parseInt(document.getElementById('wfTrain') && document.getElementById('wfTrain').value, 10) || 60;
-    const testSize = parseInt(document.getElementById('wfTest') && document.getElementById('wfTest').value, 10) || 12;
-    const step = parseInt(document.getElementById('wfStep') && document.getElementById('wfStep').value, 10) || testSize;
-    const tf = (document.getElementById('wfTF') && document.getElementById('wfTF').value) || S.tf || '15m';
-
-    let data = (S.candles || []).slice();
-    if (tf !== S.tf || data.length < 80) {
-      try {
-        const prev = S.tf;
-        S.tf = tf;
-        if (typeof window.loadCandles === 'function') {
-          await window.loadCandles();
-        }
-        data = (S.candles || []).slice();
-        S.tf = prev;
-      } catch (e) {
-        console.warn('WF load candles', e);
-      }
-    }
-
-    if (!data || data.length < 50) {
-      if (statusEl) statusEl.textContent = 'داده ناکافی';
-      if (outEl) outEl.innerHTML = '<div style="color:var(--rd)">کندل کافی نیست — اول چارت را لود کن</div>';
-      setBacktestSticker('fail', 'داده کم');
-      return;
-    }
-
-    const result = runWalkForward(data, { horizon: horizon, trainSize: trainSize, testSize: testSize, step: step, tf: tf });
-    WF_STATE.last = result;
-    renderWalkForwardReport(result, outEl);
-    // همگام‌سازی با Lab: اگر باز است دوباره وزن‌ها را اعمال کند
-    try {
-      if (typeof window.labRun === 'function' && document.getElementById('labModal') &&
-          document.getElementById('labModal').style.display !== 'none') {
-        // تأخیر کوتاه تا UI WF اول رندر شود
-        setTimeout(function () { window.labRun(); }, 400);
-      }
-    } catch (e) {}
-    if (result && result.ok && result.summary) {
-      const s = result.summary;
-      const acc = s.direction_accuracy != null ? s.direction_accuracy : s.accuracy;
-      const strong = s.direction_accuracy_strong;
-      const cov = s.coverage;
-      const accPct = acc != null ? (acc * 100).toFixed(1) + '%' : '—';
-      if (statusEl) {
-        statusEl.textContent =
-          'OOS=' + accPct +
-          (strong != null ? ' · Strong=' + (strong * 100).toFixed(1) + '%' : '') +
-          (cov != null ? ' · Cov=' + (cov * 100).toFixed(0) + '%' : '') +
-          ' · n=' + s.samples +
-          (s.edgeVsModel != null ? ' · Δmodel=' + (s.edgeVsModel >= 0 ? '+' : '') + (s.edgeVsModel * 100).toFixed(1) + '%' : '');
-      }
-      // استیکر سبز — بک‌تست روشن و موفق
-      const nSamp = s.samples || 0;
-      if (nSamp < 5 || acc == null) {
-        setBacktestSticker('ready', 'n=' + nSamp + ' کم');
-      } else {
-        setBacktestSticker('on', 'OOS ' + accPct);
-      }
+      toast('خرید اسپات @ ' + fmt(px) + ' · کارمزد ' + fmt(fee, 4));
     } else {
-      if (statusEl) statusEl.textContent = (result && result.message) || 'ناموفق';
-      setBacktestSticker('fail', 'ناموفق');
-    }
-  } catch (e) {
-    console.error('WF UI', e);
-    if (statusEl) statusEl.textContent = 'خطا';
-    setBacktestSticker('fail', 'خطا');
-    if (outEl) outEl.innerHTML = '<div style="color:var(--rd)">' + String(e.message || e) + '</div>';
-  }
-}
-
-(function bindWFGlobals() {
-  const g = (typeof globalThis !== 'undefined') ? globalThis
-    : (typeof window !== 'undefined') ? window
-    : null;
-  if (!g) return;
-  g.openWalkForwardPanel = openWalkForwardPanel;
-  g.closeWalkForwardPanel = closeWalkForwardPanel;
-  g.executeWalkForwardFromUI = executeWalkForwardFromUI;
-  g.runWalkForward = runWalkForward;
-  g.runLeakageAudit = runLeakageAudit;
-  g.MODEL_BASELINES = MODEL_BASELINES;
-  g.setBacktestSticker = setBacktestSticker;
-  // alias
-  g.btSticker = setBacktestSticker;
-  try {
-    console.log('✅ WF module loaded · typeof setBacktestSticker =', typeof g.setBacktestSticker);
-    // اگر DOM آماده است، استیکر را ready کن
-    if (typeof document !== 'undefined' && document.getElementById('btSticker')) {
-      setBacktestSticker('ready', 'آماده');
-    } else if (typeof document !== 'undefined') {
-      document.addEventListener('DOMContentLoaded', function () {
-        setBacktestSticker('ready', 'آماده');
+      S.orders.push({
+        id: ++S.oid, market: 'spot', symbol: S.symbol,
+        side: 'BUY', type: S.type, price: px, stop: 0, qty,
+        status: 'NEW', time: Date.now()
       });
+      toast('Limit خرید اسپات ثبت');
     }
-  } catch (e) { console.warn(e); }
-})();
+  } else {
+    if (qty > baseFree * 1.0001) { toast('موجودی ' + base + ' کافی نیست', 'er'); return; }
 
-try { window.signalAt = signalAt; } catch (e) {}
-
-
-
-================================================================================
-FILE: js\lab\liquidation-engine.js
-SIZE: 3140
-SHA256: CCBA82F52BB709796D3AC31C2BD3742F5BC2C3062D93962A8A1687282A2453CD
-================================================================================
-/**
- * js/lab/liquidation-engine.js
- */
-import { S } from '../core/state.js';
-
-const LIQ_URL = 'http://127.0.0.1:5001';
-const TIMEOUT_MS = 10000;
-const CACHE_TTL_MS = 60000;
-
-const cache = { lastResult: null, lastTime: 0 };
-
-export async function fetchLiquidationZones(price, threshold = 1.0) {
-  if (cache.lastResult && Date.now() - cache.lastTime < CACHE_TTL_MS) {
-    return cache.lastResult;
-  }
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
-    const url = `${LIQ_URL}/liquidation-zones?price=${price}&threshold=${threshold}`;
-    const response = await fetch(url, { signal: controller.signal });
-    clearTimeout(timeoutId);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const result = await response.json();
-    cache.lastResult = result;
-    cache.lastTime = Date.now();
-    return result;
-  } catch (e) {
-    if (e.name === 'AbortError') { /* silent timeout */ }
-    else console.log('[LIQ]', e.message);
-    return { ok: false, error: e.message, zones: [] };
-  }
-}
-
-export async function engLiquidation(data, currentPrice) {
-  if (!data || data.length < 50) {
-    return { name: 'Liquidation', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی' };
-  }
-  const price = currentPrice || S.last || data[data.length - 1].close;
-  if (!(price > 0)) {
-    return { name: 'Liquidation', valid: false, dir: 0, prob: 0.5, detail: 'قیمت نامعتبر' };
-  }
-
-  const result = await fetchLiquidationZones(price, 1.0);
-  if (!result.ok || !result.proximity_zones || result.proximity_zones.length === 0) {
-    return { name: 'Liquidation', valid: false, dir: 0, prob: 0.5, detail: 'ناحیه نزدیک نیست' };
-  }
-
-  let longLiq = 0, shortLiq = 0, above = 0, below = 0;
-  let longStr = 0, shortStr = 0;
-
-  for (const z of result.proximity_zones) {
-    if (z.side === 'LONG') {
-        longLiq += z.usd;
-        longStr += z.strength || 0;
-    } else if (z.side === 'SHORT') {
-        shortLiq += z.usd;
-        shortStr += z.strength || 0;
-    }
-    if (z.direction === 'above') above++;
-    else below++;
-  }
-
-  let dir = 0;
-  // 🆕 استفاده از قدرت ترکیبی (شامل فاندینگ و OI)
-  if (shortStr > longStr * 1.5) dir = 0.6;
-  else if (longStr > shortStr * 1.5) dir = -0.6;
-  else if (shortLiq > longLiq * 1.5) dir = 0.45;
-  else if (longLiq > shortLiq * 1.5) dir = -0.45;
-  else if (above > below) dir = 0.3;
-  else if (below > above) dir = -0.3;
-
-  const strength = Math.min(1, (longStr + shortStr) / 1.5);
-  const prob = Math.max(0.35, Math.min(0.75, 0.5 + dir * 0.25));
-
-  return {
-    name: 'Liquidation', valid: true, dir, prob, strength,
-    detail: `${result.proximity_zones.length} ناحیه · LONG=$${(longLiq/1000).toFixed(0)}k · SHORT=$${(shortLiq/1000).toFixed(0)}k`,
-    source: 'binance-liq',
-  };
-}
-
-if (typeof window !== 'undefined') {
-  window.engLiquidation = engLiquidation;
-  window.fetchLiquidationZones = fetchLiquidationZones;
-  console.log('[LIQ] engine module loaded');
-}
-
-
-================================================================================
-FILE: js\lab\local-intelligence.js
-SIZE: 5076
-SHA256: DB7FDDC0D1CB7AFABE0D1F44DAFBEF22326732CB98CB981706DBB8CA1DE6FA64
-================================================================================
-/*
- * Local Intelligence Engine
- * Uses only the candles already loaded in the terminal.
- * No exchange/API/network requests are made here.
- */
-
-const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, Number.isFinite(x) ? x : lo));
-const closeOf = c => Number(c?.close ?? c?.c ?? 0);
-const highOf = c => Number(c?.high ?? c?.h ?? closeOf(c));
-const lowOf = c => Number(c?.low ?? c?.l ?? closeOf(c));
-
-function mean(a) { return a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0; }
-function stdev(a) {
-  if (a.length < 2) return 0;
-  const m = mean(a);
-  return Math.sqrt(mean(a.map(x => (x - m) ** 2)));
-}
-function ema(values, period) {
-  if (!values.length) return 0;
-  const k = 2 / (period + 1);
-  let out = values[0];
-  for (let i = 1; i < values.length; i++) out = values[i] * k + out * (1 - k);
-  return out;
-}
-function linearSlope(values) {
-  const n = values.length;
-  if (n < 3) return 0;
-  const xm = (n - 1) / 2, ym = mean(values);
-  let num = 0, den = 0;
-  for (let i = 0; i < n; i++) { num += (i - xm) * (values[i] - ym); den += (i - xm) ** 2; }
-  return den ? num / den : 0;
-}
-function trueRange(c, prev) {
-  const h = highOf(c), l = lowOf(c), pc = closeOf(prev || c);
-  return Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
-}
-function atr(data, n = 14) {
-  const start = Math.max(1, data.length - n);
-  const values = [];
-  for (let i = start; i < data.length; i++) values.push(trueRange(data[i], data[i - 1]));
-  return mean(values);
-}
-function swings(data, look = 3) {
-  const hi = [], lo = [];
-  for (let i = look; i < data.length - look; i++) {
-    const h = highOf(data[i]), l = lowOf(data[i]);
-    if (data.slice(i - look, i + look + 1).every(c => h >= highOf(c))) hi.push(h);
-    if (data.slice(i - look, i + look + 1).every(c => l <= lowOf(c))) lo.push(l);
-  }
-  return { highs: hi, lows: lo };
-}
-
-export function analyzeLocalMarket(data, tf = '15m') {
-  const bars = Array.isArray(data) ? data.filter(c => closeOf(c) > 0) : [];
-  if (bars.length < 30) {
-    return { ok: false, source: 'local-candles', tf, regime: 'unknown', confidence: 0, engine: { name: 'Local Intelligence', valid: false, dir: 0, prob: 0.5 } };
-  }
-  const closes = bars.map(closeOf);
-  const last = closes[closes.length - 1];
-  const prev = closes[closes.length - 2] || last;
-  const short = closes.slice(-8), medium = closes.slice(-32);
-  const ret1 = (last - prev) / prev;
-  const ret8 = (last - short[0]) / short[0];
-  const ret32 = (last - medium[0]) / medium[0];
-  const returns = closes.slice(1).map((x, i) => (x - closes[i]) / closes[i]);
-  const realized = stdev(returns.slice(-32));
-  const prevRealized = stdev(returns.slice(-64, -32));
-  const a = atr(bars, 14);
-  const atrPct = a / last;
-  const rangePct = mean(bars.slice(-14).map(c => (highOf(c) - lowOf(c)) / closeOf(c)));
-  const park = Math.sqrt(mean(bars.slice(-14).map(c => (Math.log(Math.max(1, highOf(c) / Math.max(1, lowOf(c)))) ** 2) / (4 * Math.log(2)))));
-  const trendSlope = linearSlope(medium) / last * medium.length;
-  const fast = ema(short, 8), slow = ema(medium, 21);
-  const trend = clamp((fast - slow) / last * 45 + trendSlope * 3 + ret8 * 10, -1, 1);
-  const shock = Math.abs(ret1) > Math.max(0.006, atrPct * 2.2);
-  const highVol = realized > Math.max(0.004, prevRealized * 1.35) || atrPct > 0.012;
-  const lowVol = realized < Math.max(0.001, prevRealized * 0.65) && atrPct < 0.004;
-  const reversal = Math.sign(ret8) !== 0 && Math.sign(ret8) !== Math.sign(ret1) && Math.abs(ret1) > atrPct * 0.8;
-  let regime = Math.abs(trend) < 0.16 ? 'sideways' : trend > 0 ? 'bullish_trend' : 'bearish_trend';
-  if (highVol) regime = 'high_volatility';
-  if (lowVol) regime = 'low_volatility';
-  if (reversal) regime = 'trend_reversal';
-  if (shock) regime = 'market_shock';
-  const sw = swings(bars.slice(-80), 3);
-  const lastHigh = sw.highs.length ? sw.highs[sw.highs.length - 1] : last;
-  const lastLow = sw.lows.length ? sw.lows[sw.lows.length - 1] : last;
-  const bos = last > lastHigh ? 'break_up' : last < lastLow ? 'break_down' : 'inside_range';
-  const direction = clamp(trend * (highVol ? 0.75 : 1) + (bos === 'break_up' ? 0.12 : bos === 'break_down' ? -0.12 : 0), -1, 1);
-  const confidence = Math.round(clamp(48 + Math.abs(direction) * 35 - (highVol ? 8 : 0) - (reversal ? 6 : 0), 15, 82));
-  const prob = clamp(0.5 + direction * 0.24, 0.2, 0.8);
-  return {
-    ok: true, source: 'local-candles', tf, bars: bars.length, regime,
-    volatility: { atr: a, atrPct, realized, previousRealized: prevRealized, rangePct, parkinson: park, expansion: prevRealized > 0 ? realized / prevRealized : null, highVol, lowVol, shock },
-    structure: { trend: direction, swingHigh: lastHigh, swingLow: lastLow, break: bos, ret1, ret8, ret32, reversal },
-    probabilities: { bullish: prob, bearish: 1 - prob, confidence },
-    engine: { name: 'Local Intelligence', valid: true, dir: direction, prob, confidence, regime, detail: `${regime} · source=local-candles` }
-  };
-}
-
-export default { analyzeLocalMarket };
-
-console.log('[LOCAL-INTEL] module loaded · source=local-candles · no external API');
-
-
-
-================================================================================
-FILE: js\lab\lstm-engine.js
-SIZE: 3174
-SHA256: ECCF5494775F04BCCB45AE5AB62EA8DDBE49F44E60E5B010666DD5D74F7A41AA
-================================================================================
-/**
- * js/lab/lstm-engine.js
- * موتور LSTM — پیش‌بینی کندل با شبکه عصبی
- */
-import { S } from '../core/state.js';
-
-const API_URL = 'http://127.0.0.1:5001';
-const TIMEOUT_MS = 15000;
-
-const cache = { lastRequest: null, lastResult: null, lastTime: 0 };
-const CACHE_TTL_MS = 30000;
-
-function buildHash(data) {
-  if (!data || !data.length) return 'empty';
-  const last = data[data.length - 1];
-  return `${data.length}|${last.time}|${last.close.toFixed(2)}`;
-}
-
-export async function engLSTM(data) {
-  if (!data || data.length < 50) {
-    return { name: 'LSTM', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی' };
-  }
-
-  const dataHash = buildHash(data);
-  if (cache.lastResult && cache.lastRequest === dataHash && Date.now() - cache.lastTime < CACHE_TTL_MS) {
-    return cache.lastResult;
-  }
-
-  const candles = data.slice(-50).map(c => ({
-    time: Math.floor(c.time),
-    open: +c.open, high: +c.high, low: +c.low, close: +c.close,
-    volume: +(c.volume || 0),
-  }));
-
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
-
-    const response = await fetch(`${API_URL}/predict-lstm`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ candles, horizon: 1 }),
-      signal: controller.signal,
-    });
-    clearTimeout(timeoutId);
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-
-    const result = await response.json();
-    if (!result.ok || !result.forecast) {
-      return { name: 'LSTM', valid: false, dir: 0, prob: 0.5, detail: 'پیش‌بینی خالی / سرور خاموش' };
-    }
-
-    const lastPrice = +(S.last || candles[candles.length - 1].close);
-    const predictedClose = +result.forecast.close;
-    const change = (predictedClose - lastPrice) / lastPrice;
-
-    let dir = Math.max(-1, Math.min(1, change * 100));
-    const strength = Math.min(1, Math.abs(dir));
-    const prob = Math.max(0.35, Math.min(0.80, 0.5 + dir * 0.25 + strength * 0.05));
-
-    const engineResult = {
-      name: 'LSTM', valid: true, dir, prob,
-      detail: `LSTM · تغییر ${(change * 100).toFixed(2)}%`,
-      forecast: [{
-        time: candles[candles.length - 1].time + 900,
-        open: +result.forecast.open,
-        high: +result.forecast.high,
-        low: +result.forecast.low,
-        close: +result.forecast.close,
-      }],
-      source: 'lstm',
-    };
-
-    cache.lastRequest = dataHash;
-    cache.lastResult = engineResult;
-    cache.lastTime = Date.now();
-
-    console.log(`[LSTM] ✅ Prediction OK · dir=${dir.toFixed(2)} · change=${(change * 100).toFixed(2)}%`);
-    return engineResult;
-  } catch (e) {
-    if (e.name === 'AbortError') {
-      return { name: 'LSTM', valid: false, dir: 0, prob: 0.5, detail: 'Timeout' };
-    }
-    console.log('[LSTM] ℹ️ skip ·', e.message || e, '· (سرور :5001 اختیاری)');
-    return { name: 'LSTM', valid: false, dir: 0, prob: 0.5, detail: `خطا: ${e.message.slice(0, 50)}` };
-  }
-}
-
-if (typeof window !== 'undefined') {
-  window.engLSTM = engLSTM;
-  console.log('[LSTM] engine module loaded');
-}
-
-
-================================================================================
-FILE: js\lab\meta-ensemble.js
-SIZE: 16293
-SHA256: C2DAADB1E394E4F3390777A17859F36CB7684D1837559DEFC20001112825B64F
-================================================================================
-/**
- * meta-ensemble.js
- * Meta-Ensemble حرفه‌ای برای ترکیب هوشمند موتورهای Lab
- * 
- * هدف:
- * - تبدیل خروجی‌های پراکنده موتورها به یک احتمال کالیبره‌شده
- * - یادگیری آنلاین از نتایج واقعی
- * - Fail-closed قوی روی OOS ضعیف
- * 
- * نسخه: 1.0.0-expert
- */
-
-import { S } from '../core/state.js';
-
-const STORAGE_KEY = 'bitking_meta_ensemble_v1';
-const MIN_SAMPLES_FOR_TRAIN = 40;
-const MIN_OOS_SAMPLES = 22;          // سخت‌گیرانه‌تر
-const OOS_PRECISION_FLOOR = 0.552;   // کمی بالاتر از قبل
-const ONLINE_LR = 0.042;
-const WF_OOS_MIN_SAMPLES = 25;
-const WF_OOS_MIN_ACC = 0.53;         // حداقل accuracy از Walk-Forward
-
-const FEATURE_NAMES = [
-  'bias',                 // 0
-  'core_dir',             // 1  میانگین وزن‌دار موتورهای اصلی
-  'bookt_dir',            // 2
-  'kronos_dir',           // 3
-  'agree',                // 4
-  'regime_bull',          // 5
-  'regime_bear',          // 6
-  'atr_norm',             // 7  ATR / price
-  'ema200_dist',          // 8
-  'vol_surge',            // 9
-  'structure_dir',        // 10
-  'flow_dir',             // 11
-  'engine_dispersion',    // 12  پراکندگی آراء
-  'strong_count_norm'     // 13  تعداد موتورهای قوی نرمال‌شده
-];
-
-const DIM = FEATURE_NAMES.length;
-
-// ─────────────────────────────────────────────
-// State
-// ─────────────────────────────────────────────
-export const MetaEnsemble = {
-  weights: null,          // Array(DIM)
-  biasHistory: [],
-  lastTrainTs: 0,
-  lastOOS: null,
-  ready: false,
-  version: '1.0.0',
-  samples: [],            // برای retrain batch
-  onlineCount: 0
-};
-
-function defaultWeights() {
-  // شروع معقول: bias کمی مثبت، core و bookt و agree وزن بالاتر
-  const w = new Array(DIM).fill(0);
-  w[0] = -0.15;           // bias
-  w[1] = 1.35;            // core_dir
-  w[2] = 1.55;            // bookt
-  w[3] = 0.85;            // kronos
-  w[4] = 1.25;            // agree
-  w[5] = 0.35;            // regime_bull
-  w[6] = -0.35;           // regime_bear
-  w[7] = -0.40;           // atr بالا → احتیاط
-  w[8] = 0.55;            // ema200_dist
-  w[9] = 0.30;            // vol_surge
-  w[10] = 0.70;           // structure
-  w[11] = 0.60;           // flow
-  w[12] = -0.55;          // dispersion بالا بد است
-  w[13] = 0.80;           // strong engines
-  return w;
-}
-
-function loadState() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      MetaEnsemble.weights = defaultWeights();
-      return;
-    }
-    const o = JSON.parse(raw);
-    if (o.weights && o.weights.length === DIM) {
-      MetaEnsemble.weights = o.weights;
-      MetaEnsemble.lastTrainTs = o.lastTrainTs || 0;
-      MetaEnsemble.lastOOS = o.lastOOS || null;
-      MetaEnsemble.onlineCount = o.onlineCount || 0;
-      MetaEnsemble.ready = true;
+    if (S.type === 'MARKET') {
+      // SELL: کم کردن qty، دریافت cost - fee
+      S.baseBal[base] = +((S.baseBal[base] || 0) - qty).toFixed(8);
+      S.wallet = +(S.wallet + cost - fee).toFixed(8);
+      S.history.unshift({
+        time: Date.now(), symbol: S.symbol, market: 'spot',
+        side: 'SELL', price: px, qty, pnl: cost - fee, fee
+      });
+      toast('فروش اسپات @ ' + fmt(px) + ' · کارمزد ' + fmt(fee, 4));
     } else {
-      MetaEnsemble.weights = defaultWeights();
-    }
-  } catch (e) {
-    MetaEnsemble.weights = defaultWeights();
-  }
-}
-
-function saveState() {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({
-      weights: MetaEnsemble.weights,
-      lastTrainTs: MetaEnsemble.lastTrainTs,
-      lastOOS: MetaEnsemble.lastOOS,
-      onlineCount: MetaEnsemble.onlineCount,
-      version: MetaEnsemble.version,
-      at: Date.now()
-    }));
-  } catch (e) {}
-}
-
-loadState();
-
-// ─────────────────────────────────────────────
-// Helpers
-// ─────────────────────────────────────────────
-function sigmoid(z) {
-  z = Math.max(-18, Math.min(18, z));
-  return 1 / (1 + Math.exp(-z));
-}
-
-function clamp(v, a, b) {
-  return Math.max(a, Math.min(b, v));
-}
-
-function safeDir(v) {
-  if (v == null || isNaN(v)) return 0;
-  return clamp(Number(v), -1, 1);
-}
-
-// ─────────────────────────────────────────────
-// Feature Engineering
-// ─────────────────────────────────────────────
-/**
- * engines: آرایه‌ای از { name, dir, valid, prob?, strength? }
- * ctx: { regime, atr, price, ema200, volumeRatio, flowDir, agree }
- */
-export function buildMetaFeatures(engines, ctx = {}) {
-  const valid = (engines || []).filter(e => e && e.valid !== false);
-  const byName = {};
-  valid.forEach(e => {
-    byName[e.name] = e;
-  });
-
-  // موتورهای اصلی (غیر نویزی)
-  const coreNames = ['تکنیکال', 'ساختار بازار', 'حجم', 'MTF Confluence', 'S/R Levels', 'Bollinger', 'Fibonacci', 'PatternSim'];
-  let coreNum = 0, coreDen = 0;
-  coreNames.forEach(n => {
-    const e = byName[n];
-    if (e) {
-      const d = safeDir(e.dir);
-      const w = 1 + Math.abs(d) * 0.4;
-      coreNum += d * w;
-      coreDen += w;
-    }
-  });
-  const coreDir = coreDen > 0 ? coreNum / coreDen : 0;
-
-  const bookt = byName['Bookt'] || byName['BooktStrong'] || {};
-  const kronos = byName['Kronos'] || {};
-  const structure = byName['ساختار بازار'] || byName['structure'] || {};
-  const flow = byName['CVD/Flow'] || byName['میکروساختار'] || {};
-
-  // پراکندگی آراء
-  const dirs = valid.map(e => safeDir(e.dir)).filter(d => Math.abs(d) > 0.08);
-  let dispersion = 0;
-  if (dirs.length >= 3) {
-    const mean = dirs.reduce((a, b) => a + b, 0) / dirs.length;
-    dispersion = Math.sqrt(dirs.reduce((s, d) => s + (d - mean) ** 2, 0) / dirs.length);
-  }
-
-  // تعداد موتورهای قوی هم‌جهت
-  const strongThresh = 0.28;
-  let strongBull = 0, strongBear = 0;
-  valid.forEach(e => {
-    const d = safeDir(e.dir);
-    if (d > strongThresh) strongBull++;
-    if (d < -strongThresh) strongBear++;
-  });
-  const strongCountNorm = (strongBull - strongBear) / Math.max(1, valid.length);
-
-  const regime = (ctx.regime || 'range').toLowerCase();
-  const price = ctx.price || (S.last || 1);
-  const atr = ctx.atr || price * 0.008;
-  const atrNorm = clamp(atr / price, 0.001, 0.08);
-  const ema200 = ctx.ema200 || price;
-  const ema200Dist = clamp((price - ema200) / price, -0.12, 0.12);
-
-  const features = [
-    1,                                      // bias
-    clamp(coreDir, -1, 1),
-    safeDir(bookt.dir),
-    safeDir(kronos.dir),
-    clamp(ctx.agree != null ? ctx.agree : 0.5, 0, 1),
-    regime === 'bull' ? 1 : 0,
-    regime === 'bear' ? 1 : 0,
-    atrNorm * 20,                           // مقیاس‌شده
-    ema200Dist * 8,
-    clamp(ctx.volumeRatio != null ? (ctx.volumeRatio - 1) : 0, -1.5, 2.5),
-    safeDir(structure.dir),
-    safeDir(ctx.flowDir != null ? ctx.flowDir : flow.dir),
-    clamp(dispersion, 0, 1.2),
-    clamp(strongCountNorm, -1, 1)
-  ];
-
-  return features;
-}
-
-// ─────────────────────────────────────────────
-// Prediction
-// ─────────────────────────────────────────────
-export function metaPredict(features) {
-  if (!MetaEnsemble.weights) loadState();
-  const w = MetaEnsemble.weights;
-  let z = 0;
-  for (let i = 0; i < DIM; i++) {
-    z += (w[i] || 0) * (features[i] || 0);
-  }
-  let pUp = sigmoid(z);
-  // بازخورد تستر کندل → Meta (جهت و اعتماد)
-  try {
-    const cal = (typeof window !== 'undefined' && (window.__predCal || (window.S && window.S.predCal))) || null;
-    if (cal) {
-      if (cal.dirBias) {
-        pUp = clamp(pUp - Number(cal.dirBias) * 6, 0.02, 0.98);
-      }
-    }
-  } catch (eCalMeta) {}
-  let dir = (pUp - 0.5) * 2;
-  let confidence = Math.round(clamp(Math.abs(pUp - 0.5) * 180 + 28, 18, 92));
-  try {
-    const cal = (typeof window !== 'undefined' && (window.__predCal || (window.S && window.S.predCal))) || null;
-    if (cal && cal._lastDirAcc != null && cal.samples >= 30) {
-      if (cal._lastDirAcc < 0.52) confidence = Math.max(18, confidence - 6);
-      else if (cal._lastDirAcc >= 0.56) confidence = Math.min(92, confidence + 3);
-    }
-  } catch (e2) {}
-
-  // OOS gate (سخت‌تر در حالت Strict Quality)
-  let tradable = true;
-  let gateReason = '';
-  let floor = OOS_PRECISION_FLOOR;
-  let minN = MIN_OOS_SAMPLES;
-  try {
-    if (typeof window !== 'undefined' && window.StrictQuality && window.StrictQuality.enabled) {
-      floor = Math.max(floor, window.StrictQuality.oosFloor || 0.575);
-      minN = Math.max(minN, 28);
-    }
-  } catch (_sq) {}
-  if (MetaEnsemble.lastOOS && MetaEnsemble.lastOOS.valid) {
-    if (MetaEnsemble.lastOOS.precision < floor) {
-      tradable = false;
-      gateReason = 'oos_precision_low';
-    }
-    if (MetaEnsemble.lastOOS.n < minN) {
-      tradable = false;
-      gateReason = 'oos_samples_low';
+      S.orders.push({
+        id: ++S.oid, market: 'spot', symbol: S.symbol,
+        side: 'SELL', type: S.type, price: px, stop: 0, qty,
+        status: 'NEW', time: Date.now()
+      });
+      toast('Limit فروش اسپات ثبت');
     }
   }
 
-  let side = 'NO_TRADE';
-  if (tradable) {
-    if (pUp >= 0.58) side = pUp >= 0.68 ? 'STRONG_BUY' : 'BUY';
-    else if (pUp <= 0.42) side = pUp <= 0.32 ? 'STRONG_SELL' : 'SELL';
-  }
-
-  return {
-    pUp: +pUp.toFixed(4),
-    dir: +dir.toFixed(4),
-    confidence,
-    side,
-    tradable,
-    gateReason,
-    z: +z.toFixed(4),
-    features,
-    oos: MetaEnsemble.lastOOS
-  };
+  renderAll();
 }
 
 /**
- * رابط اصلی که از lab-core صدا می‌شود
+ * لغو سفارش
  */
-export function runMetaEnsemble(engines, ctx = {}) {
-  const features = buildMetaFeatures(engines, ctx);
-  const pred = metaPredict(features);
-
-  return {
-    name: 'MetaEnsemble',
-    valid: true,
-    dir: pred.dir,
-    prob: pred.pUp,
-    confidence: pred.confidence,
-    side: pred.side,
-    tradable: pred.tradable,
-    gateReason: pred.gateReason,
-    detail: `Meta · p=${(pred.pUp * 100).toFixed(1)}% · conf=${pred.confidence}`,
-    raw: pred
-  };
+export function cancelOrder(id) {
+  S.orders = S.orders.filter(o => o.id !== id);
+  toast('لغو شد');
+  renderAll();
 }
 
-// ─────────────────────────────────────────────
-// Online Learning (از نتیجه واقعی معامله یا شبیه‌سازی)
-// ─────────────────────────────────────────────
-/**
- * outcome: 1 = win (جهت درست), 0 = loss
- * features: همان برداری که موقع تصمیم ساخته شده
- */
-export function onlineUpdate(features, outcome) {
-  if (!features || features.length !== DIM) return;
-  if (!MetaEnsemble.weights) MetaEnsemble.weights = defaultWeights();
-
-  const w = MetaEnsemble.weights;
-  let z = 0;
-  for (let i = 0; i < DIM; i++) z += w[i] * (features[i] || 0);
-  const p = sigmoid(z);
-  const error = p - outcome;           // gradient of log-loss
-
-  for (let i = 0; i < DIM; i++) {
-    w[i] -= ONLINE_LR * error * (features[i] || 0);
-    // L2 سبک
-    w[i] *= 0.9997;
-  }
-
-  MetaEnsemble.onlineCount++;
-  MetaEnsemble.samples.push({ x: features.slice(), y: outcome, ts: Date.now() });
-  if (MetaEnsemble.samples.length > 400) {
-    MetaEnsemble.samples = MetaEnsemble.samples.slice(-300);
-  }
-
-  // هر ۴۰ نمونه یک بار OOS سریع حساب کن
-  if (MetaEnsemble.onlineCount % 40 === 0) {
-    quickOOSCheck();
-  }
-  saveState();
+// ─── helpers ───
+function trig(side, stop, px) {
+  return side === 'BUY' ? px >= stop : px <= stop;
+}
+function trigTP(side, stop, px) {
+  return side === 'BUY' ? px <= stop : px >= stop;
 }
 
-function quickOOSCheck() {
-  const samples = MetaEnsemble.samples;
-  if (samples.length < MIN_SAMPLES_FOR_TRAIN) return;
-
-  const mid = Math.floor(samples.length * 0.72);
-  const test = samples.slice(mid);
-  if (test.length < MIN_OOS_SAMPLES) return;
-
-  let hit = 0, n = 0;
-  const w = MetaEnsemble.weights;
-  for (const s of test) {
-    let z = 0;
-    for (let j = 0; j < DIM; j++) z += w[j] * (s.x[j] || 0);
-    const p = sigmoid(z);
-    if (p >= 0.57 || p <= 0.43) {     // فقط سیگنال‌های نسبتاً قوی
-      n++;
-      const predUp = p >= 0.5 ? 1 : 0;
-      if (predUp === s.y) hit++;
-    }
-  }
-  if (n >= MIN_OOS_SAMPLES) {
-    MetaEnsemble.lastOOS = {
-      precision: hit / n,
-      n,
-      coverage: n / test.length,
-      valid: true,
-      at: Date.now()
-    };
-  }
-}
-
-// ─────────────────────────────────────────────
-// Batch Retrain (از تاریخچه کامل‌تر)
-// ─────────────────────────────────────────────
-export function batchRetrain(samples) {
-  if (!samples || samples.length < MIN_SAMPLES_FOR_TRAIN) {
-    return { ok: false, reason: 'not_enough_samples' };
-  }
-
-  // کپی وزن‌ها
-  let w = MetaEnsemble.weights ? MetaEnsemble.weights.slice() : defaultWeights();
-  const lr = 0.07;
-  const epochs = 60;
-
-  for (let ep = 0; ep < epochs; ep++) {
-    // shuffle سبک
-    for (let i = samples.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [samples[i], samples[j]] = [samples[j], samples[i]];
-    }
-    for (const s of samples) {
-      let z = 0;
-      for (let j = 0; j < DIM; j++) z += w[j] * (s.x[j] || 0);
-      const p = sigmoid(z);
-      const g = p - s.y;
-      for (let j = 0; j < DIM; j++) {
-        w[j] -= lr * g * (s.x[j] || 0);
-      }
-    }
-  }
-
-  MetaEnsemble.weights = w;
-  MetaEnsemble.lastTrainTs = Date.now();
-
-  // OOS نهایی
-  const mid = Math.floor(samples.length * 0.7);
-  const test = samples.slice(mid);
-  let hit = 0, n = 0;
-  for (const s of test) {
-    let z = 0;
-    for (let j = 0; j < DIM; j++) z += w[j] * (s.x[j] || 0);
-    const p = sigmoid(z);
-    if (p >= 0.56 || p <= 0.44) {
-      n++;
-      if ((p >= 0.5 ? 1 : 0) === s.y) hit++;
-    }
-  }
-
-  const oos = {
-    precision: n > 0 ? hit / n : 0,
-    n,
-    coverage: n / Math.max(1, test.length),
-    valid: n >= MIN_OOS_SAMPLES,
-    at: Date.now()
-  };
-  MetaEnsemble.lastOOS = oos;
-  MetaEnsemble.ready = true;
-  saveState();
-
-  return { ok: true, oos, weights: w.slice() };
-}
-
-// ─────────────────────────────────────────────
-// Utility برای lab-core
-// ─────────────────────────────────────────────
-
-/**
- * تزریق نتیجه Walk-Forward واقعی به Gate متا
- * wf: { acc, samples, formalAcc, formalN, edge, net_return?, profit_factor? }
- */
-export function ingestWalkForwardOOS(wf, tf) {
-  if (!wf) return;
-  const acc = (wf.formalAcc != null) ? wf.formalAcc : wf.acc;
-  const n = (wf.formalN != null) ? wf.formalN : (wf.samples || wf.n || 0);
-  if (acc == null || n < 12) return;
-
-  const precision = Number(acc);
-  const valid = n >= WF_OOS_MIN_SAMPLES && precision >= 0.48;
-
-  // ترکیب با OOS داخلی: اگر WF قوی‌تر بود، از آن استفاده کن
-  const current = MetaEnsemble.lastOOS;
-  const useWf = !current || !current.valid || (valid && n >= (current.n || 0));
-
-  if (useWf) {
-    MetaEnsemble.lastOOS = {
-      precision,
-      n,
-      coverage: null,
-      valid: valid && precision >= WF_OOS_MIN_ACC,
-      source: 'walkforward',
-      tf: tf || null,
-      at: Date.now(),
-      edge: wf.edge != null ? wf.edge : (wf.edgeVsBaseline != null ? wf.edgeVsBaseline : null)
-    };
-    // اگر WF خیلی ضعیف است، ready را پایین نگه می‌داریم
-    if (MetaEnsemble.lastOOS.valid) {
-      MetaEnsemble.ready = true;
-    }
-    saveState();
-    console.log('[META] ingested WF OOS · acc=', (precision*100).toFixed(1)+'%', 'n=', n, 'valid=', MetaEnsemble.lastOOS.valid);
-  }
-}
-
-export function getMetaStatus() {
-  return {
-    ready: MetaEnsemble.ready,
-    onlineCount: MetaEnsemble.onlineCount,
-    lastOOS: MetaEnsemble.lastOOS,
-    lastTrainTs: MetaEnsemble.lastTrainTs,
-    featureNames: FEATURE_NAMES
-  };
-}
-
-// برای دیباگ
-if (typeof window !== 'undefined') {
-  window.MetaEnsemble = MetaEnsemble;
-  window.runMetaEnsemble = runMetaEnsemble;
-  window.getMetaStatus = getMetaStatus;
-  window.ingestWalkForwardOOS = ingestWalkForwardOOS;
-  window.onlineUpdate = onlineUpdate;
-}
-
+// ─── window injection ───
+window.placeOrder = placeOrder;
+window.cancelOrder = cancelOrder;
 
 
 ================================================================================
-FILE: js\lab\meta-train-hist.js
-SIZE: 15089
-SHA256: 871C6E5CC9AE2FF694BEF39776A7A4B1479C5A46101E8E448A9E3FBE93A54CF6
+FILE: js\trading\position-alerts.js
+SIZE: 8531
+SHA256: A83A8F98241411F51EF292EEDFBAE508B3AF35812903F9F937A6760CDBC3939C
 ================================================================================
 /**
- * meta-train-hist.js
- * 🔧 v3.5 (بهینه‌سازی دقت):
- *   - پارامترهای آموزش برای هر TF به صورت اختصاصی تنظیم شد
- *   - Horizon استاندارد=1 برای هم‌راستایی با کندل بعدی و Walk-Forward
+ * position-alerts.js
+ * — هشدار مکرر وقتی ≤۱۰٪ تا لیکویید: صدا + چشمک «خطر بدبخت شدی موجودیت رفت»
+ * — بعد از لیکویید دمو: استیکر گریه + موجودی صفر
+ * — تبریک TP
  */
 import { S } from '../core/state.js';
-import { toast } from '../core/utils.js';
 
-const META_KEY = 'tabdeal_meta_model_v2';
-const MODEL_VERSION = 2;
-const AUX_KEY = 'tabdeal_aux_market_v1';
-const HISTORY_KEY = 'tabdeal_meta_hist_v1';
-
-const DEFAULT_LIMIT = 2000;
-const MIN_OOS_SAMPLES = 30;
-const MIN_TOTAL_SAMPLES = 60;
-const OOS_PREDICT_THR = 0.48;          
-const OOS_SAMPLE_THR = 0.45;           
-const BUSY_TIMEOUT_MS = 120 * 1000;    
-
-export const MetaHist = {
-  model: { w: null, n: 0, trainedAt: null, source: '', oos: null, tf: null, valid: false },
-  byTf: {},
-  aux: { funding: null, oi: null, at: 0 },
-  busy: false,
-  busySince: 0,
-  lastTrain: 0
-};
-
-function sigmoid(z) {
-  z = Math.max(-20, Math.min(20, z));
-  return 1 / (1 + Math.exp(-z));
-}
-
-function ema(arr, n) {
-  if (!arr.length) return [];
-  const k = 2 / (n + 1);
-  const out = [arr[0]];
-  for (let i = 1; i < arr.length; i++) out.push(arr[i] * k + out[i - 1] * (1 - k));
-  return out;
-}
-
-function atr(bars, i, n) {
-  let s = 0, c = 0;
-  for (let j = Math.max(1, i - n + 1); j <= i; j++) {
-    const h = bars[j].h, l = bars[j].l, pc = bars[j - 1].c;
-    s += Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
-    c++;
-  }
-  return c ? s / c : bars[i].c * 0.01;
-}
-
-export function buildFeatures(bars, i, side) {
-  const closes = bars.map(function (b) { return b.c; });
-  const e7 = ema(closes, 7);
-  const e25 = ema(closes, 25);
-  const e99 = ema(closes, 99);
-  const e200 = ema(closes, 200); // ویژگی جدید
-  const mom = i >= 3 && closes[i - 3] ? (closes[i] - closes[i - 3]) / closes[i - 3] : 0;
-  let trend = 0;
-  if (e7[i] > e25[i] && e25[i] > e99[i]) trend = 1;
-  else if (e7[i] < e25[i] && e25[i] < e99[i]) trend = -1;
-  const vol = bars[i].v || 0;
-  let vma = 0;
-  for (let j = Math.max(0, i - 20); j < i; j++) vma += bars[j].v || 0;
-  vma = vma / 20 || 1;
-  const volR = vol / vma;
-  const score = Math.abs(mom) * 80 + Math.abs(trend) * 1.2;
-  const agrees = (Math.sign(mom) === trend || trend === 0) ? 0.75 : 0.35;
-  const regime = trend > 0 ? 1 : trend < 0 ? -1 : 0;
-  const fund = MetaHist.aux.funding != null ? MetaHist.aux.funding : 0;
-  
-  const ema200_dist = e200[i] > 0 ? (closes[i] - e200[i]) / e200[i] : 0;
-
-  return [
-    1,
-    Math.min(1.5, score / 4),
-    Math.min(1, (Math.abs(mom) > 0.002 ? 0.6 : 0.3) + (trend !== 0 ? 0.4 : 0)),
-    Math.sign(mom) * Math.min(1, Math.abs(mom) / 0.005),
-    0,
-    Math.min(1, Math.max(-1, (volR - 1))),
-    agrees,
-    Math.min(1, Math.abs(mom) / 0.004),
-    regime,
-    Math.max(-1, Math.min(1, fund * 200)),
-    Math.max(-2, Math.min(2, ema200_dist * 10)), // ویژگی جدید
-    side >= 0 ? 1 : -1 // جهت معامله؛ LONG و SHORT برچسب‌های متفاوت دارند
-  ];
-}
-
-function tripleLabel(bars, i, side, ptMult, slMult, H) {
-  const entry = bars[i].c;
-  const a = atr(bars, i, 14);
-  const feePad = entry * 0.0008;
-  const pt = entry + side * (a * ptMult + feePad);
-  const sl = entry - side * a * slMult;
-  for (let j = i + 1; j <= Math.min(bars.length - 1, i + H); j++) {
-    const h = bars[j].h, l = bars[j].l;
-    if (side > 0) {
-      if (h >= pt) return 1;
-      if (l <= sl) return 0;
-    } else {
-      if (l <= pt) return 1;
-      if (h >= sl) return 0;
-    }
-  }
-  const last = bars[Math.min(bars.length - 1, i + H)].c;
-  if (side > 0) return last > entry ? 1 : 0;
-  return last < entry ? 1 : 0;
-}
-
-async function fetchBars(tf, limit) {
-  limit = limit || DEFAULT_LIMIT;
-  const sym = (S.symbol || 'BTCUSDT').replace(/[^A-Z0-9]/g, '') || 'BTCUSDT';
-  const urls = [
-    'https://data-api.binance.vision/api/v3/klines?symbol=' + sym + '&interval=' + encodeURIComponent(tf) + '&limit=' + limit,
-    'https://fapi.binance.com/fapi/v1/klines?symbol=' + sym + '&interval=' + encodeURIComponent(tf) + '&limit=' + limit
-  ];
-  for (let u = 0; u < urls.length; u++) {
-    try {
-      const r = await fetch(urls[u]);
-      if (!r.ok) continue;
-      const raw = await r.json();
-      return raw.map(function (k) {
-        return { t: k[0] / 1000, o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] };
-      });
-    } catch (e) {}
-  }
-  if (S.candles && S.candles.length >= 120) {
-    return S.candles.map(function (b) {
-      return { t: b.t || b.time, o: b.o || b.open, h: b.h || b.high, l: b.l || b.low, c: b.c || b.close, v: b.v || b.volume || 0 };
-    });
-  }
-  return null;
-}
-
-export async function refreshAuxMarket() {
-  const sym = (S.symbol || 'BTCUSDT').replace(/[^A-Z0-9]/g, '') || 'BTCUSDT';
-  try {
-    const r = await fetch('https://fapi.binance.com/fapi/v1/premiumIndex?symbol=' + sym);
-    if (r.ok) {
-      const j = await r.json();
-      MetaHist.aux.funding = parseFloat(j.lastFundingRate || j.fundingRate || 0) || 0;
-      MetaHist.aux.mark = parseFloat(j.markPrice || 0) || 0;
-    }
-  } catch (e) {}
-  try {
-    const r2 = await fetch('https://fapi.binance.com/fapi/v1/openInterest?symbol=' + sym);
-    if (r2.ok) {
-      const j2 = await r2.json();
-      MetaHist.aux.oi = parseFloat(j2.openInterest || 0) || 0;
-    }
-  } catch (e) {}
-  MetaHist.aux.at = Date.now();
-  try { localStorage.setItem(AUX_KEY, JSON.stringify(MetaHist.aux)); } catch (e) {}
-  try { S.auxMarket = MetaHist.aux; } catch (e) {}
-  return MetaHist.aux;
-}
-
-function trainLogistic(samples, dim, tf) {
-  let w = Array(dim).fill(0);
-  let lr = 0.1;      // کاهش lr برای یادگیری پایدارتر
-  let epochs = 100;  // افزایش epochs
-  
-  if (tf === '30m' || tf === '1h') {
-    lr = 0.06;      
-    epochs = 150;   
-  } else if (tf === '15m') {
-    lr = 0.08;
-    epochs = 120;
-  }
-  
-  for (let ep = 0; ep < epochs; ep++) {
-    for (let i = 0; i < samples.length; i++) {
-      const x = samples[i].x, y = samples[i].y;
-      let z = 0;
-      for (let j = 0; j < dim; j++) z += w[j] * (x[j] || 0);
-      const p = sigmoid(z);
-      const g = p - y;
-      for (let j = 0; j < dim; j++) w[j] -= lr * g * (x[j] || 0);
-    }
-  }
-  return w;
-}
-
-function oosScore(samples, w) {
-  if (!samples.length || !w) return null;
-  const mid = Math.floor(samples.length * 0.7);
-  const test = samples.slice(mid);
-  if (test.length < MIN_OOS_SAMPLES) {
-    return {
-      precision: null,
-      n: test.length,
-      coverage: 0,
-      note: 'کم‌نمونه (test=' + test.length + ' < ' + MIN_OOS_SAMPLES + ')',
-      valid: false
-    };
-  }
-  let hit = 0, n = 0;
-  for (let i = 0; i < test.length; i++) {
-    const x = test[i].x;
-    let z = 0;
-    for (let j = 0; j < w.length; j++) z += w[j] * (x[j] || 0);
-    const p = sigmoid(z);
-    if (p >= OOS_SAMPLE_THR) {
-      n++;
-      if (test[i].y === 1) hit++;
-    }
-  }
-  if (n < MIN_OOS_SAMPLES) {
-    return {
-      precision: null,
-      n: n,
-      coverage: n / Math.max(1, test.length),
-      note: 'کم‌نمونه (n=' + n + ' < ' + MIN_OOS_SAMPLES + ')',
-      valid: false
-    };
-  }
-  return {
-    precision: hit / n,
-    n: n,
-    coverage: n / Math.max(1, test.length),
-    totalTest: test.length,
-    valid: true
-  };
-}
-
-function acquireBusy() {
-  if (MetaHist.busy) {
-    const elapsed = Date.now() - MetaHist.busySince;
-    if (elapsed < BUSY_TIMEOUT_MS) {
-      return false;
-    }
-    console.warn('[META-HIST] ⚠️ busy timeout — force release after ' + Math.round(elapsed / 1000) + 's');
-  }
-  MetaHist.busy = true;
-  MetaHist.busySince = Date.now();
-  return true;
-}
-
-export async function trainMetaFromHistory(opts) {
-  opts = opts || {};
-  if (!acquireBusy()) return { ok: false, message: 'busy' };
-  try {
-    await refreshAuxMarket();
-    const tf = opts.tf || S.tf || '30m';
-    const limit = opts.limit || DEFAULT_LIMIT;
-    const bars = await fetchBars(tf, limit);
-    if (!bars || bars.length < 150) {
-      return { ok: false, message: 'کندل کافی نیست: ' + (bars ? bars.length : 0) };
-    }
-    const samples = [];
-    const H = Math.max(1, parseInt(opts.horizon, 10) || 1);
-    const pt = opts.pt || 1.5;
-    const sl = opts.sl || 1.0;
-    
-    for (let i = 100; i < bars.length - H - 1; i += 1) {
-      for (const side of [1, -1]) {
-        const mom = bars[i - 3] ? (bars[i].c - bars[i - 3].c) / bars[i - 3].c : 0;
-        if (side > 0 && mom < 0.0004) continue;
-        if (side < 0 && mom > -0.0004) continue;
-        const x = buildFeatures(bars, i, side);
-        const y = tripleLabel(bars, i, side, pt, sl, H);
-        samples.push({ x: x, y: y, side: side, i: i });
-      }
-    }
-    
-    if (samples.length < MIN_TOTAL_SAMPLES) {
-      console.warn('[META-HIST] ⚠️ نمونه کم: ' + samples.length + ' < ' + MIN_TOTAL_SAMPLES);
-      return { ok: false, message: 'نمونه کم: ' + samples.length, valid: false };
-    }
-
-    const dim = 12; // ویژگی دوازدهم: جهت معامله
-    const w = trainLogistic(samples, dim, tf);
-    const oos = oosScore(samples, w);
-
-    const modelEntry = {
-      version: MODEL_VERSION,
-      w: w,
-      n: samples.length,
-      trainedAt: Date.now(),
-      source: 'triple_barrier_' + tf,
-      oos: oos,
-      tf: tf,
-      limit: limit,
-      valid: !!(oos && oos.valid && oos.precision != null)
-    };
-
-    MetaHist.byTf[tf] = modelEntry;
-
-    if (tf === (S.tf || '30m')) {
-      MetaHist.model = modelEntry;
-    }
-
-    MetaHist.lastTrain = Date.now();
-
-    try {
-      localStorage.setItem(META_KEY, JSON.stringify({
-        main: MetaHist.model,
-        byTf: MetaHist.byTf,
-        at: Date.now()
-      }));
-    } catch (e) {}
-
-    try {
-      if (window.Advanced) {
-        window.Advanced.metaModel = modelEntry;
-        window.Advanced.metaByTf = MetaHist.byTf;
-      }
-    } catch (e) {}
-
-    try {
-      const hist = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
-      hist.unshift({
-        ts: Date.now(),
-        tf: tf,
-        n: samples.length,
-        oosN: oos ? oos.n : 0,
-        prec: oos && oos.precision != null ? oos.precision : null,
-        valid: modelEntry.valid
-      });
-      if (hist.length > 100) hist.length = 100;
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(hist));
-    } catch (e) {}
-
-    let msg = 'Meta · n=' + samples.length + ' · tf=' + tf + ' · limit=' + limit;
-    if (modelEntry.valid) {
-      const ci = 1.96 * Math.sqrt(oos.precision * (1 - oos.precision) / oos.n);
-      msg += ' · OOS prec=' + (oos.precision * 100).toFixed(1) + '% ± ' + (ci * 100).toFixed(1) + '% (n=' + oos.n + ', cov=' + (oos.coverage * 100).toFixed(0) + '%)';
-      console.log('[META-HIST] ✅', msg);
-      try { toast('🧠 ' + msg, 'ok'); } catch (e) {}
-    } else {
-      msg += ' · OOS موقت رد شد (' + (oos ? oos.note : 'no score') + ')';
-      if (oos && oos.note && String(oos.note).indexOf('کم‌نمونه') >= 0) {
-        console.log('[META-HIST] ℹ️', msg, '· نادیده گرفته شد');
-      } else {
-        console.warn('[META-HIST] ⚠️', msg);
-      }
-    }
-
-    return { ok: true, n: samples.length, oos: oos, tf: tf, valid: modelEntry.valid };
-  } catch (e) {
-    console.warn('[META-HIST]', e);
-    return { ok: false, message: String(e.message || e) };
-  } finally {
-    MetaHist.busy = false;
-  }
-}
-
-export function loadMetaHistModel() {
-  try {
-    const o = JSON.parse(localStorage.getItem(META_KEY) || 'null');
-    if (o && o.main && o.main.version === MODEL_VERSION && o.main.w && o.main.w.length === 12) {
-      MetaHist.model = o.main;
-      MetaHist.byTf = Object.fromEntries(Object.entries(o.byTf || {}).filter(function (kv) {
-        return kv[1] && kv[1].version === MODEL_VERSION && Array.isArray(kv[1].w) && kv[1].w.length === 12;
-      }));
-      if (window.Advanced) {
-        window.Advanced.metaModel = o.main;
-        window.Advanced.metaByTf = MetaHist.byTf;
-      }
-    }
-  } catch (e) {}
-  try {
-    const a = JSON.parse(localStorage.getItem(AUX_KEY) || 'null');
-    if (a) MetaHist.aux = Object.assign(MetaHist.aux, a);
-  } catch (e) {}
-}
-
-export function metaPredictHist(ctx) {
-  ctx = ctx || {};
-  const tf = S.tf || '30m';
-  const tfModel = MetaHist.byTf[tf];
-  const w = (tfModel && tfModel.version === MODEL_VERSION && tfModel.w && tfModel.w.length === 12 && tfModel.w)
-    || (MetaHist.model && MetaHist.model.version === MODEL_VERSION && MetaHist.model.w && MetaHist.model.w.length === 12 && MetaHist.model.w)
-    || (window.Advanced && window.Advanced.metaModel && window.Advanced.metaModel.version === MODEL_VERSION && window.Advanced.metaModel.w && window.Advanced.metaModel.w.length === 12 && window.Advanced.metaModel.w);
-  if (!w || !w.length) return { p: null, accept: null, trained: false, tf: tf };
-
-  const fund = MetaHist.aux.funding != null ? MetaHist.aux.funding : 0;
-  const x = [
-    1,
-    Math.abs(ctx.score || ctx.booktScore || 0) / 4,
-    (ctx.confirms || 0) / 5,
-    ctx.flowDir || 0,
-    ctx.depthDir || 0,
-    ctx.imb5 || 0,
-    ctx.agree != null ? ctx.agree : 0.5,
-    Math.abs(ctx.ensDir || 0),
-    ctx.regime === 'bull' ? 1 : ctx.regime === 'bear' ? -1 : 0,
-    Math.max(-1, Math.min(1, fund * 200)),
-    Math.max(-2, Math.min(2, (ctx.ema200_dist || 0) * 10)), // ویژگی جدید
-    ctx.side === 'SELL' || ctx.side === -1 || ctx.side < 0 ? -1 : 1
-  ];
-  let z = 0;
-  for (let j = 0; j < w.length; j++) z += w[j] * (x[j] || 0);
-  const p = sigmoid(z);
-  const thr = OOS_PREDICT_THR;
-  const model = tfModel || MetaHist.model;
-  return {
-    p: p,
-    accept: p >= thr,
-    trained: true,
-    n: model.n || 0,
-    threshold: thr,
-    source: model.source || 'meta',
-    oos: model.oos,
-    valid: model.valid || false,
-    tf: tf
-  };
-}
-
-export function initMetaHist() {
-  loadMetaHistModel();
-  const TFS_TO_TRAIN = ['15m', '30m', '1h'];
-
-  setTimeout(async function () {
-    for (const tf of TFS_TO_TRAIN) {
-      if (document.hidden) break;
-      const r = await trainMetaFromHistory({ tf: tf, limit: DEFAULT_LIMIT });
-      console.log('[META-HIST] boot train ' + tf + ' →', r);
-      await new Promise(r => setTimeout(r, 2000)); 
-    }
-  }, 15000);
-
-  let cycleTfIdx = 0;
-  setInterval(function () {
-    if (document.hidden) return;
-    const tf = TFS_TO_TRAIN[cycleTfIdx % TFS_TO_TRAIN.length];
-    cycleTfIdx++;
-    trainMetaFromHistory({ tf: tf, limit: DEFAULT_LIMIT });
-  }, 30 * 60 * 1000);
-
-  setInterval(function () {
-    if (document.hidden) return;
-    refreshAuxMarket();
-  }, 5 * 60 * 1000);
-  setTimeout(refreshAuxMarket, 5000);
-
-  console.log('[META-HIST] ready · v3.6-local (limit=' + DEFAULT_LIMIT + ', horizon=1, minOOS=' + MIN_OOS_SAMPLES + ', thr=' + OOS_PREDICT_THR + ')');
-}
-
-try {
-  window.MetaHist = MetaHist;
-  window.trainMetaFromHistory = trainMetaFromHistory;
-  window.metaPredictHist = metaPredictHist;
-  window.refreshAuxMarket = refreshAuxMarket;
-  const _prev = window.metaPredict;
-  window.metaPredict = function (ctx) {
-    const h = metaPredictHist(ctx);
-    if (h.trained && h.p != null) return h;
-    if (typeof _prev === 'function') return _prev(ctx);
-    return h;
-  };
-} catch (e) {}
-
-
-
-================================================================================
-FILE: js\lab\model-bridge.js
-SIZE: 7147
-SHA256: 1B84FDFF762B23B08249422A9E4EF134187BFB98B1F6B9A8A78703834141CBDE
-================================================================================
-/**
- * js/lab/model-bridge.js
- * پل اتصال به مدل‌های CandlePredictor (فایل‌های .pkl محلی)
- *
- * مرورگر نمی‌تواند pickle پایتون را اجرا کند.
- * این ماژول:
- *  1) وضعیت وجود مدل‌ها را از model-server محلی می‌پرسد (پورت 8790)
- *  2) در صورت نبود سرور، از MODEL_BASELINES (نتایج offline test.zip) استفاده می‌کند
- *  3) درخواست پیش‌بینی را به سرور Python می‌فرستد
- *
- * نصب مدل‌ها: unzip models.zip → analysis/models/candle_predictor_{tf}.pkl
- */
-
-import { S } from '../core/state.js';
-import { MODEL_BASELINES } from './lab-walkforward.js';
-
-const MODEL_SERVER = 'http://127.0.0.1:8790';
-const TFS = ['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1d'];
-
-export const ModelBridge = {
-  hasLocal: true,
-  ready: false,
-  available: {},   // tf -> true/false
-  lastError: null,
-  lastCheck: 0
-};
-
-/** وضعیت مدل‌ها از سرور محلی */
-export async function checkModels() {
-  try {
-    const r = await fetch(MODEL_SERVER + '/status', { cache: 'no-store' });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const d = await r.json();
-    ModelBridge.ready = !!d.ok;
-    ModelBridge.available = d.models || {};
-    ModelBridge.lastError = null;
-    ModelBridge.lastCheck = Date.now();
-    return d;
-  } catch (e) {
-    ModelBridge.ready = false;
-    ModelBridge.available = {};
-    ModelBridge.lastError = String(e.message || e); _predictFailAt = Date.now();
-    ModelBridge.lastCheck = Date.now();
-    return { ok: false, error: ModelBridge.lastError, offline_baselines: true };
-  }
-}
-
-/**
- * درخواست پیش‌بینی از مدل .pkl
- * candles: آرایه {open,high,low,close,volume,time}
- * returns: { forecast, confidence, dir, source: 'model'|'baseline' }
- */
-let _predictFailAt = 0;
-
-/** مدل logit_*.json آموزش‌شده محلی (بدون model-server) */
-const _logitCache = {};
-async function loadLogit(tf) {
-  if (_logitCache[tf]) return _logitCache[tf];
-  const paths = [
-    'analysis/models/logit_' + tf + '.json',
-    'data/research/train_million/logit_' + tf + '.json'
-  ];
-  for (const p of paths) {
-    try {
-      const r = await fetch(p + '?v=' + Date.now());
-      if (!r.ok) continue;
-      const j = await r.json();
-      if (j && j.w && j.b != null) {
-        _logitCache[tf] = j;
-        return j;
-      }
-    } catch (e) {}
-  }
-  return null;
-}
-
-function logitFeatures(candles) {
-  const n = candles.length;
-  if (n < 35) return null;
-  const c = (i) => {
-    const x = candles[n - 1 - i];
-    return +(x.close ?? x.c ?? 0);
-  };
-  const o = (i) => {
-    const x = candles[n - 1 - i];
-    return +(x.open ?? x.o ?? 0);
-  };
-  const h = (i) => {
-    const x = candles[n - 1 - i];
-    return +(x.high ?? x.h ?? 0);
-  };
-  const l = (i) => {
-    const x = candles[n - 1 - i];
-    return +(x.low ?? x.l ?? 0);
-  };
-  const v = (i) => {
-    const x = candles[n - 1 - i];
-    return +(x.volume ?? x.v ?? 0);
-  };
-  const c0 = c(0);
-  if (!(c0 > 0)) return null;
-  const r1 = (c0 - c(1)) / c(1);
-  const r3 = (c0 - c(3)) / c(3);
-  const r8 = (c0 - c(8)) / c(8);
-  const r20 = (c0 - c(20)) / c(20);
-  let hi = -Infinity, lo = Infinity, v10 = 0, v30 = 0;
-  for (let i = 0; i < 30; i++) {
-    hi = Math.max(hi, h(i)); lo = Math.min(lo, l(i));
-    if (i < 10) v10 += v(i);
-    v30 += v(i);
-  }
-  const rng = (hi - lo) / c0;
-  const vr = (v10 / 10) / (v30 / 30 + 1e-12);
-  const body = (c0 - o(0)) / c0;
-  return [r1, r3, r8, r20, rng, vr, body];
-}
-
-function sigmoid(z) {
-  z = Math.max(-20, Math.min(20, z));
-  return 1 / (1 + Math.exp(-z));
-}
-
-export async function predictWithLogit(tf, candles) {
-  const model = await loadLogit(tf || '15m');
-  if (!model) return null;
-  const x = logitFeatures(candles || []);
-  if (!x) return null;
-  let z = +model.b || 0;
-  const w = model.w || [];
-  for (let i = 0; i < w.length && i < x.length; i++) z += (+w[i] || 0) * x[i];
-  const pUp = sigmoid(z);
-  const dir = pUp >= 0.5 ? 1 : -1;
-  const conf = Math.round(Math.abs(pUp - 0.5) * 200); // 0..100
-  return {
-    ok: true,
-    source: 'logit_local',
-    direction: dir > 0 ? 'up' : 'down',
-    dir: dir,
-    prob_up: pUp,
-    confidence: Math.max(35, Math.min(85, conf + 40)),
-    metrics: model.metrics || null
-  };
-}
-
-
-export async function predictWithModel(tf, candles, horizon = 1) {
-  // اگر سرور ۵۰۰ می‌دهد، ۹۰ثانیه صبر کن تا اسپم نشود
-  if (Date.now() - _predictFailAt < 90000) {
-    const base = MODEL_BASELINES[tf || S.tf || '15m'] || MODEL_BASELINES._avg || {};
-    return { ok: false, source: 'baseline', confidence: base.avg_confidence || 40, direction_accuracy: base.direction_accuracy, note: 'model cooldown after error' };
-  }
-  const t = tf || S.tf || '15m';
-  // اول مدل logit محلی آموزش‌دیده (سریع، بدون سرور)
-  try {
-    const loc = await predictWithLogit(t, candles || S.candles || []);
-    if (loc && loc.ok) return loc;
-  } catch (eL) {}
-  try {
-    const r = await fetch(MODEL_SERVER + '/predict', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        tf: t,
-        horizon: horizon,
-        candles: (candles || S.candles || []).slice(-200).map(c => ({
-          open: c.open, high: c.high, low: c.low, close: c.close,
-          volume: c.volume || 0, time: c.time
-        }))
-      })
-    });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const d = await r.json();
-    if (d && d.ok) {
-      return { ...d, source: 'model' };
-    }
-    _predictFailAt = Date.now(); throw new Error(d.error || 'predict failed');
-  } catch (e) {
-    // fallback: فقط baseline آماری از test.zip
-    const base = MODEL_BASELINES[t] || MODEL_BASELINES._avg || {};
-    return {
-      ok: false,
-      source: 'baseline',
-      error: String(e.message || e),
-      confidence: base.avg_confidence || 40,
-      direction_accuracy: base.direction_accuracy,
-      note: 'مدل .pkl در دسترس نیست — از baseline offline استفاده شد. model-server.py را اجرا و models.zip را extract کنید.'
-    };
-  }
-}
-
-/** متن وضعیت برای UI */
-export function modelStatusText() {
-  const av = ModelBridge.available || {};
-  let n = 0;
-  for (const tf of TFS) {
-    const row = av[tf];
-    if (row === true || (row && (row.exists || row.type))) n++;
-  }
-  if (!n && typeof av === 'object') {
-    // fallback: count keys marked exists
-    for (const k of Object.keys(av)) {
-      const row = av[k];
-      if (row === true || (row && row.exists)) n++;
-    }
-  }
-  if (ModelBridge.ready && n > 0) {
-    return 'مدل‌ها آنلاین · ' + n + '/' + TFS.length + ' TF';
-  }
-  if (ModelBridge.lastError) return 'مدل آفلاین · baseline';
-  return 'مدل در حال بررسی…';
-}
-
-export { TFS as MODEL_TFS };
-
-if (typeof window !== 'undefined') {
-  Object.assign(window, {
-    checkModels,
-    predictWithModel,
-    modelStatusText,
-    ModelBridge
-  });
-}
-
-try { window.predictWithLogit = predictWithLogit; } catch (e) {}
-
-
-
-================================================================================
-FILE: js\lab\orderflow\of-absorption.js
-SIZE: 2384
-SHA256: 5B70CF027D15756C75A3C2C09DCA51D6871C95F835B2AF67A408B8ADDFE12F0D
-================================================================================
-/**
- * Absorption Detection — حجم تهاجمی بالا + پیشروی کم قیمت
- * هیچ‌گاه «نهنگ» قطعی اعلام نمی‌کند.
- */
-export function detectAbsorption(candles, deltaSeries, opts = {}) {
-  const n = Math.max(8, Math.min(40, opts.win || 16));
-  const data = (candles || []).slice(-n);
-  if (data.length < 8) return { ok: false, events: [] };
-
-  const vols = data.map(c => +(c.volume || c.v || 0));
-  const avg = vols.reduce((a, b) => a + b, 0) / vols.length || 1;
-  const events = [];
-
-  for (let i = 3; i < data.length; i++) {
-    const c = data[i];
-    const v = vols[i];
-    const rng = Math.max(1e-12, +c.high - +c.low);
-    const body = Math.abs(+c.close - +c.open);
-    const progress = body / rng;
-    const highVol = v > avg * 1.6;
-    if (!highVol) continue;
-
-    const d = deltaSeries && deltaSeries[deltaSeries.length - (data.length - i)];
-    const delta = d ? d.delta : ((+c.close >= +c.open) ? v * 0.3 : -v * 0.3);
-
-    // Sell absorption: فروش سنگین ولی قیمت پایین نمی‌رود
-    if (delta < 0 && progress < 0.35 && +c.close >= (+c.open + +c.low) / 2) {
-      events.push({
-        type: 'buy_absorption',
-        t: c.time || c.t,
-        price: +c.close,
-        intensity: Math.min(1, (v / avg - 1) / 2),
-        reason: 'حجم فروش بالا + پیشروی محدود رو به پایین'
-      });
-    }
-    // Buy absorption: خرید سنگین ولی قیمت بالا نمی‌رود
-    if (delta > 0 && progress < 0.35 && +c.close <= (+c.open + +c.high) / 2) {
-      events.push({
-        type: 'sell_absorption',
-        t: c.time || c.t,
-        price: +c.close,
-        intensity: Math.min(1, (v / avg - 1) / 2),
-        reason: 'حجم خرید بالا + پیشروی محدود رو به بالا'
-      });
-    }
-  }
-
-  const last = events.slice(-5);
-  const buyAbs = last.filter(e => e.type === 'buy_absorption');
-  const sellAbs = last.filter(e => e.type === 'sell_absorption');
-  let bias = 0;
-  buyAbs.forEach(e => { bias += e.intensity; });
-  sellAbs.forEach(e => { bias -= e.intensity; });
-  return {
-    ok: true,
-    events: last,
-    buyAbsorption: buyAbs.length > 0,
-    sellAbsorption: sellAbs.length > 0,
-    confidence: Math.min(1, Math.abs(bias)),
-    bias: Math.max(-1, Math.min(1, bias)),
-    note: 'احتمالی — نه ادعای قطعی نهنگ'
-  };
-}
-
-
-
-================================================================================
-FILE: js\lab\orderflow\of-alert.js
-SIZE: 4747
-SHA256: 6070DFB9F01E9765AB46ACD03904C6A3B663665F06963F88AB63FA121529B258
-================================================================================
-/**
- * of-alert.js — بوق دانگ‌دانگ + چشمک OFLOW هنگام تأیید BUY/SELL
- */
-let lastSig = 'WAIT';
-let lastBeepAt = 0;
-let blinkTimer = null;
-let ofAudioUnlocked = false;
-const COOLDOWN_MS = 45000;
-const MIN_STRENGTH = 18;
-window.addEventListener('pointerdown', () => { ofAudioUnlocked = true; }, { once: true, capture: true });
+const LIQ_WARN_KEY = {};
+const TP_CELEB_KEY = {};
+const LIQ_COOLDOWN = 8000; // تکرار مکرر نزدیک لیکویید
+const TP_COOLDOWN = 60000;
 
 function ensureStyle() {
-  if (document.getElementById('ofAlertStyle')) return;
+  if (document.getElementById('posAlertStyle')) return;
   const st = document.createElement('style');
-  st.id = 'ofAlertStyle';
-  st.textContent = `
-    @keyframes ofBlinkGreen {
-      0%,100% { box-shadow:0 0 0 0 rgba(38,166,154,0); background:#1a3a5c !important; color:#7ec8ff !important; border-color:#3a7ab0 !important; }
-      50% { box-shadow:0 0 16px 4px rgba(38,166,154,.9); background:#0d4a3a !important; color:#66ffa6 !important; border-color:#26a69a !important; }
-    }
-    @keyframes ofBlinkRed {
-      0%,100% { box-shadow:0 0 0 0 rgba(239,83,80,0); background:#1a3a5c !important; color:#7ec8ff !important; border-color:#3a7ab0 !important; }
-      50% { box-shadow:0 0 16px 4px rgba(239,83,80,.95); background:#4a1520 !important; color:#ff8a80 !important; border-color:#ef5350 !important; }
-    }
-    #btnOrderFlow.of-blink-buy, #btnOrderFlowFab.of-blink-buy {
-      animation: ofBlinkGreen 0.65s ease-in-out infinite !important;
-      font-weight: 900 !important;
-    }
-    #btnOrderFlow.of-blink-sell, #btnOrderFlowFab.of-blink-sell {
-      animation: ofBlinkRed 0.65s ease-in-out infinite !important;
-      font-weight: 900 !important;
-    }
-  `;
+  st.id = 'posAlertStyle';
+  st.textContent = [
+    '@keyframes posAlertBlink{0%,100%{opacity:1;transform:translateX(-50%) scale(1)}50%{opacity:.5;transform:translateX(-50%) scale(1.04)}}',
+    '@keyframes cryShake{0%,100%{transform:translateX(-50%) rotate(0)}25%{transform:translateX(-50%) rotate(-2deg)}75%{transform:translateX(-50%) rotate(2deg)}}',
+    '#posAlertGlass{position:fixed;top:78px;left:50%;transform:translateX(-50%);z-index:9999;min-width:320px;max-width:94vw;',
+    'padding:16px 22px;border-radius:16px;backdrop-filter:blur(14px);font-weight:900;font-size:16px;text-align:center;',
+    'pointer-events:none;display:none;box-shadow:0 14px 44px rgba(0,0,0,.55);line-height:1.5;animation:posAlertBlink .55s ease-in-out infinite}',
+    '#posCryGlass{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:10000;min-width:300px;max-width:92vw;',
+    'padding:28px 24px;border-radius:20px;background:rgba(20,10,20,.95);border:3px solid #f87171;color:#fecaca;',
+    'font-weight:900;font-size:18px;text-align:center;display:none;box-shadow:0 20px 60px rgba(0,0,0,.7);line-height:1.6}'
+  ].join('');
   document.head.appendChild(st);
 }
 
-function getOfButtons() {
-  return [document.getElementById('btnOrderFlow'), document.getElementById('btnOrderFlowFab')].filter(Boolean);
-}
-
-function playDangDang(isBuy) {
-  if (!ofAudioUnlocked) return;
-  try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const now = ctx.currentTime;
-    const beep = (freq, t0, dur, vol) => {
-      const o = ctx.createOscillator();
-      const g = ctx.createGain();
-      o.type = 'sine';
-      o.frequency.value = freq;
-      g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(vol, t0 + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-      o.connect(g); g.connect(ctx.destination);
-      o.start(t0); o.stop(t0 + dur + 0.02);
-    };
-    if (isBuy) {
-      beep(880, now, 0.16, 0.22);
-      beep(1175, now + 0.2, 0.2, 0.25);
-    } else {
-      beep(520, now, 0.16, 0.22);
-      beep(390, now + 0.2, 0.22, 0.25);
-    }
-    setTimeout(() => { try { ctx.close(); } catch (e) {} }, 900);
-  } catch (e) {
-    console.warn('[OF-ALERT] audio', e);
-  }
-}
-
-function startBlink(sig) {
+function showGlass(html, kind) {
   ensureStyle();
-  getOfButtons().forEach(b => {
-    b.classList.remove('of-blink-buy', 'of-blink-sell');
-    if (sig === 'BUY') b.classList.add('of-blink-buy');
-    if (sig === 'SELL') b.classList.add('of-blink-sell');
-    if (!b.dataset.ofLabelBase) b.dataset.ofLabelBase = (b.textContent || 'OFLOW').replace(/\s*[▲▼]\s*$/, '').trim() || 'OFLOW';
-    b.textContent = sig === 'BUY' ? 'OFLOW ▲' : 'OFLOW ▼';
-  });
-  if (blinkTimer) clearTimeout(blinkTimer);
-  blinkTimer = setTimeout(stopBlink, 45000);
-}
-
-function stopBlink() {
-  getOfButtons().forEach(b => {
-    b.classList.remove('of-blink-buy', 'of-blink-sell');
-    if (b.dataset.ofLabelBase) b.textContent = b.dataset.ofLabelBase;
-  });
-}
-
-export function onOrderFlowResult(r) {
-  if (!r || !r.signal) return;
-  const sig = String(r.signal).toUpperCase();
-  const strength = Number(r.strength) || 0;
-  const conf = Number(r.confidence) || 0;
-  const conflict = !!r.conflict;
-
-  if (sig === 'WAIT' || sig === 'HOLD') {
-    if (lastSig === 'BUY' || lastSig === 'SELL') stopBlink();
-    lastSig = sig;
-    return;
-  }
-  if (sig !== 'BUY' && sig !== 'SELL') {
-    lastSig = sig;
-    return;
-  }
-
-  const strongEnough = strength >= MIN_STRENGTH || conf >= 55;
-  const isNew = sig !== lastSig;
-  startBlink(sig);
-
-  if (isNew && strongEnough && !conflict) {
-    const t = Date.now();
-    if (t - lastBeepAt >= COOLDOWN_MS) {
-      lastBeepAt = t;
-      playDangDang(sig === 'BUY');
-      console.log('[OF-ALERT] 🔔 دانگ‌دانگ', sig, 'str=', strength, 'conf=', conf);
-    }
-  }
-  lastSig = sig;
-}
-
-function poll() {
-  try {
-    const r = (window.S && window.S.orderFlow) || window.OrderFlowLast;
-    if (r && r.signal) onOrderFlowResult(r);
-  } catch (e) {}
-}
-
-ensureStyle();
-setInterval(poll, 3000);
-setTimeout(poll, 1200);
-window.onOrderFlowResult = onOrderFlowResult;
-window.__ofAlertTest = (sig) => onOrderFlowResult({ signal: sig || 'BUY', strength: 40, confidence: 70, conflict: false });
-console.log('[OF-ALERT] آماده · تأیید OF → بوق دانگ‌دانگ + چشمک سبز/قرمز');
-
-
-
-================================================================================
-FILE: js\lab\orderflow\of-boot.js
-SIZE: 4268
-SHA256: B40AC31F472603B411CCAF581077C3B5FA931AD71370A03A420A85E9E4270710
-================================================================================
-/**
- * of-boot.js v6 — اصلاح مشکل لود شدن دیرهنگام و مدیریت خطاها
- */
-(function () {
-  'use strict';
-  const V = '20261111of3'; // OFLOW خارج از منوی TOOLS
-
-  // نگه داشتن رفرنس به ماژول لود شده
-  let engineModule = null;
-
-  function openOF(e) {
-    if (e) { e.preventDefault(); e.stopPropagation(); }
-    
-    const doOpen = () => {
-      // اگر ماژول در حافظه داریم از آن استفاده می‌کنیم، وگرنه از window
-      if (engineModule && typeof engineModule.openOrderFlowPanel === 'function') {
-        engineModule.openOrderFlowPanel();
-      } else if (typeof window.openOrderFlowPanel === 'function') {
-        window.openOrderFlowPanel();
-      } else {
-        console.warn('[OF] panel is not ready yet. Retrying...');
-        loadEngine().then((m) => {
-          if (m && m.openOrderFlowPanel) m.openOrderFlowPanel();
-        }).catch(err => console.error('[OF] open fail', err));
-      }
-    };
-
-    if (engineModule) doOpen();
-    else loadEngine().then(doOpen).catch(err => console.error('[OF] open fail', err));
-  }
-
-  function findByText(re) {
-    return [...document.querySelectorAll('button, .btn, a')].find(b => re.test((b.textContent || '').trim()));
-  }
-
-  function placeInToolbar() {
-    const oldFab = document.getElementById('btnOrderFlowFab');
-    if (oldFab) oldFab.remove();
-
-    let btn = document.getElementById('btnOrderFlow');
-    if (!btn) {
-      btn = document.createElement('button');
-      btn.type = 'button';
-      btn.id = 'btnOrderFlow';
-      btn.className = 'btn';
-      btn.textContent = 'OFLOW';
-      btn.title = 'Order Flow Intelligence';
-    }
-    btn.style.cssText = 'font-weight:800;background:#1a3a5c;color:#7ec8ff;border:1px solid #3a7ab0;border-radius:8px;padding:6px 10px;margin:0 2px;cursor:pointer;display:inline-flex;align-items:center;font-size:12px;white-space:nowrap;position:static';
-    btn.onclick = openOF;
-
-    const panel = document.getElementById('toolsDropdownPanel');
-    const tools = document.getElementById('toolsDropdown');
-    const mini = document.getElementById('btnAutoMini') || findByText(/AUTO\s*MINI/i);
-    const ai = document.getElementById('btnAIOps') || document.getElementById('btnAI') || findByText(/^AI$/i);
-
-    // OFLOW باید همیشه روی نوار اصلی و خارج از منوی کشویی TOOLS بماند.
-    if (tools && tools.parentElement) {
-      tools.parentElement.insertBefore(btn, tools);
-      console.log('[OF-BOOT] OFLOW کنار TOOLS روی نوار اصلی');
-    } else if (ai && ai.parentElement) {
-      ai.parentElement.insertBefore(btn, ai.nextSibling);
-      console.log('[OF-BOOT] OFLOW کنار AI');
-    } else if (mini && mini.parentElement) {
-      mini.parentElement.insertBefore(btn, mini);
-      console.log('[OF-BOOT] OFLOW کنار MINI');
-    }
-    return btn;
-  }
-
-  function loadEngine() {
-    if (engineModule) return Promise.resolve(engineModule);
-    
-    // اضافه کردن کش‌باستر برای اطمینان از لود شدن کد جدید
-    const url = '/js/lab/orderflow/of-index.js?v=' + V + '&t=' + Date.now();
-    
-    return import(url).then((m) => {
-      engineModule = m;
-      // تزریق به window برای دسترسی‌های سراسری
-      if (m.analyzeOrderFlow) window.analyzeOrderFlow = m.analyzeOrderFlow;
-      if (m.openOrderFlowPanel) window.openOrderFlowPanel = m.openOrderFlowPanel;
-      if (m.fetchAggTrades) window.fetchAggTrades = m.fetchAggTrades;
-      if (m.getTradeTape) window.getTradeTape = m.getTradeTape;
-      
-      console.log('[OF-BOOT] engine ready · analyzeOrderFlow=', typeof window.analyzeOrderFlow);
-      return m;
-    }).catch((err) => {
-      console.error('[OF-BOOT] FAIL loading of-index:', err && err.message ? err.message : err);
-      throw err;
-    });
-  }
-
-  function boot() {
-    placeInToolbar();
-    loadEngine().catch(() => {});
-    setTimeout(placeInToolbar, 800);
-    setTimeout(placeInToolbar, 2500);
-  }
-
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
-  else boot();
-
-  window.openOFLOW = openOF;
-  window.__ofBootEnsure = placeInToolbar;
-  window.__ofLoadEngine = loadEngine;
-})();
-
-
-
-================================================================================
-FILE: js\lab\orderflow\of-core.js
-SIZE: 7180
-SHA256: DB1319474881E00B17E59DF726D41B25B7F82DCBD94F7EF47FF93AC86A43B919
-================================================================================
-/**
- * Advanced Order Flow Intelligence — موتور ترکیب
- */
-import { buildVolumeProfile } from './of-volume-profile.js';
-import { buildDeltaSeries, deltaSummary } from './of-delta.js';
-import { buildCVD, cvdSummary } from './of-cvd.js';
-import { buildFootprint } from './of-footprint.js';
-import { detectAbsorption } from './of-absorption.js';
-import { getTradeTape } from './of-trades.js';
-
-const WEIGHTS_KEY = 'bitking_of_weights_v1';
-const DEFAULT_W = { delta: 0.22, cvd: 0.22, footprint: 0.18, profile: 0.18, absorption: 0.20 };
-
-function loadW() {
-  try { return { ...DEFAULT_W, ...JSON.parse(localStorage.getItem(WEIGHTS_KEY) || '{}') }; }
-  catch (e) { return { ...DEFAULT_W }; }
-}
-
-export const OrderFlowEngine = { last: null, history: [], weights: loadW() };
-function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
-
-export function analyzeOrderFlow(candles, extra = {}) {
-  const data = candles || [];
-  if (data.length < 20) {
-    const r = { ok: false, signal: 'WAIT', reason: 'داده ناکافی', bullish: 0, bearish: 0 };
-    OrderFlowEngine.last = r;
-    return r;
-  }
-
-  const deltaSeries = buildDeltaSeries(data);
-  const cvdSeries = buildCVD(deltaSeries);
-  const dSum = deltaSummary(deltaSeries, 24);
-  const cSum = cvdSummary(cvdSeries, 48);
-  const fp = buildFootprint(data, { levels: 12, lastN: 3 });
-  const vp = buildVolumeProfile(data, { rows: 40, lookback: 120 });
-  const abs = detectAbsorption(data, deltaSeries, { win: 16 });
-
-  const W = OrderFlowEngine.weights;
-  let bull = 0, bear = 0;
-  const reasons = [];
-  const invalidation = [];
-
-  // Delta
-  if (dSum.ok) {
-    if (dSum.deltaPct > 0.12) { bull += W.delta * 100 * Math.min(1, dSum.deltaPct * 2); reasons.push('Delta مثبت'); }
-    if (dSum.deltaPct < -0.12) { bear += W.delta * 100 * Math.min(1, -dSum.deltaPct * 2); reasons.push('Delta منفی'); }
-    if (dSum.divergence === 1) { bull += W.delta * 25; reasons.push('واگرایی صعودی Delta'); }
-    if (dSum.divergence === -1) { bear += W.delta * 25; reasons.push('واگرایی نزولی Delta'); }
-  }
-
-  // CVD
-  if (cSum.ok) {
-    if (cSum.momentum > 0.08) { bull += W.cvd * 100 * Math.min(1, cSum.momentum * 2); reasons.push('CVD صعودی'); }
-    if (cSum.momentum < -0.08) { bear += W.cvd * 100 * Math.min(1, -cSum.momentum * 2); reasons.push('CVD نزولی'); }
-    if (cSum.divergence === 1) { bull += W.cvd * 30; reasons.push('واگرایی صعودی CVD'); }
-    if (cSum.divergence === -1) { bear += W.cvd * 30; reasons.push('واگرایی نزولی CVD'); }
-  }
-
-  // Footprint
-  if (fp.ok) {
-    if (fp.signal === 'buy_stack' || fp.signal === 'buy_imb') {
-      bull += W.footprint * 80; reasons.push('Buy Imbalance/Stack');
-    }
-    if (fp.signal === 'sell_stack' || fp.signal === 'sell_imb') {
-      bear += W.footprint * 80; reasons.push('Sell Imbalance/Stack');
-    }
-  }
-
-  // Volume Profile
-  if (vp.ok) {
-    if (vp.context === 'above_va' || vp.context === 'at_poc') {
-      bull += W.profile * 40; reasons.push('قیمت نسبت به VA/POC: ' + vp.context);
-    }
-    if (vp.context === 'below_va') {
-      bear += W.profile * 40; reasons.push('زیر Value Area');
-    }
-    if (vp.price > vp.poc) bull += W.profile * 25;
-    if (vp.price < vp.poc) bear += W.profile * 25;
-  }
-
-  // Absorption
-  if (abs.ok) {
-    if (abs.buyAbsorption) { bull += W.absorption * 70 * abs.confidence; reasons.push('احتمال Buy Absorption'); }
-    if (abs.sellAbsorption) { bear += W.absorption * 70 * abs.confidence; reasons.push('احتمال Sell Absorption'); }
-  }
-
-  // Orderbook soft
-  if (typeof extra.obImbalance === 'number' && Math.abs(extra.obImbalance) > 0.15) {
-    if (extra.obImbalance > 0) { bull += 8; reasons.push('عمق خرید بیشتر'); }
-    else { bear += 8; reasons.push('عمق فروش بیشتر'); }
-  }
-
-  bull = clamp(bull, 0, 100);
-  bear = clamp(bear, 0, 100);
-  const strength = clamp(Math.abs(bull - bear), 0, 100);
-  const conflict = Math.min(bull, bear) > 35;
-
-  let signal = 'WAIT';
-  let conf = 0;
-  if (!conflict && bull >= 55 && bull > bear + 12) {
-    signal = 'BUY';
-    conf = clamp(bull, 0, 95);
-    invalidation.push('شکست VAL/POC به پایین', 'CVD برگردد نزولی');
-  } else if (!conflict && bear >= 55 && bear > bull + 12) {
-    signal = 'SELL';
-    conf = clamp(bear, 0, 95);
-    invalidation.push('شکست VAH/POC به بالا', 'CVD برگردد صعودی');
-  } else {
-    signal = 'WAIT';
-    conf = clamp(100 - strength, 20, 80);
-    if (conflict) reasons.push('تعارض داده — اجبار به سیگنال نمی‌شود');
-  }
-
-  const result = {
-    ok: true,
-    signal,
-    confidence: Math.round(conf),
-    bullish: Math.round(bull),
-    bearish: Math.round(bear),
-    strength: Math.round(strength),
-    conflict,
-    reasons: reasons.slice(0, 8),
-    invalidation,
-    scores: {
-      deltaMomentum: dSum.ok ? dSum.momentum : 0,
-      cvdMomentum: cSum.ok ? cSum.momentum : 0,
-      absorptionConfidence: abs.ok ? abs.confidence : 0,
-      volumeProfileContext: vp.ok ? vp.context : 'n/a'
-    },
-    modules: {
-      delta: dSum,
-      cvd: cSum,
-      footprint: fp,
-      volumeProfile: vp,
-      absorption: abs
-    },
-    dataNote: (() => {
-      let tapeN = 0, tapeSrc = '';
-      try { const tt = getTradeTape(); tapeN = (tt.trades && tt.trades.length) || 0; tapeSrc = tt.source || ''; } catch (e) {}
-      const anyReal = !!(fp.real || dSum.real || cSum.real || tapeN >= 20);
-      if (anyReal) {
-        const bits = [fp.real && 'Footprint', dSum.real && 'Delta', cSum.real && 'CVD'].filter(Boolean);
-        return 'داده واقعی aggTrades · n=' + tapeN + (bits.length ? ' · ' + bits.join('+') : ' · tape') + ' · ' + (tapeSrc || fp.source || dSum.source || '');
-      }
-      return 'Footprint/Delta/CVD تقریبی از OHLCV — aggTrades کم یا قطع · Volume Profile از حجم کندل';
-    })(),
-    realTrades: (() => {
-      try { const tt = getTradeTape(); if (tt.trades && tt.trades.length >= 20) return true; } catch (e) {}
-      return !!(fp.real || dSum.real || cSum.real);
-    })(),
-    at: Date.now()
-  };
-
-  OrderFlowEngine.last = result;
-  OrderFlowEngine.history.push({
-    t: Date.now(),
-    signal: result.signal,
-    conf: result.confidence,
-    bull: result.bullish,
-    bear: result.bearish
-  });
-  if (OrderFlowEngine.history.length > 100) OrderFlowEngine.history.shift();
-
-  // برای Lab / Auto
-  try {
-    if (typeof window !== 'undefined') {
-      window.OrderFlowLast = result;
-      window.S = window.S || {};
-      window.S.orderFlow = result;
-      // feature برای پیش‌بینی
-      window.S.ofFeatures = {
-        deltaMom: result.scores.deltaMomentum,
-        cvdMom: result.scores.cvdMomentum,
-        absConf: result.scores.absorptionConfidence,
-        ofBias: (result.bullish - result.bearish) / 100,
-        ofSignal: result.signal,
-        realTrades: !!result.realTrades,
-        ofSource: result.modules && result.modules.delta && result.modules.delta.source,
-        _at: Date.now()
-      };
-    }
-  } catch (e) {}
-
-  return result;
-}
-
-export function getOrderFlowLast() {
-  return OrderFlowEngine.last;
-}
-
-
-================================================================================
-FILE: js\lab\orderflow\of-cvd.js
-SIZE: 2002
-SHA256: EC7D41DD023A3BB690B139F6754DE8E19DDD6848F08522AF18F06C2A0B01C050
-================================================================================
-/**
- * CVD — API سازگار با of-core + aggTrades
- */
-import { getTradeTape } from './of-trades.js';
-
-export function buildCVD(deltaSeries) {
-  const out = [];
-  if (!deltaSeries || !deltaSeries.length) return out;
-  let cvd = 0;
-  for (const x of deltaSeries) {
-    cvd += x.delta || 0;
-    out.push({
-      t: x.t,
-      cvd,
-      price: x.close,
-      delta: x.delta,
-      real: !!x.real
-    });
-  }
-  out._source = deltaSeries._source;
-  out._real = !!deltaSeries._real;
-  return out;
-}
-
-export function cvdSummary(cvdSeries, win = 48) {
-  if (!cvdSeries || cvdSeries.length < 5) return { ok: false, real: false };
-  const w = cvdSeries.slice(-Math.max(8, win));
-  const a = w[0], b = w[w.length - 1];
-  const scale = Math.max(1e-12, Math.abs(b.cvd) + Math.abs(a.cvd));
-  const momentum = (b.cvd - a.cvd) / scale;
-  let divergence = 0;
-  if (w.length >= 12) {
-    const pUp = b.price > a.price * 1.002;
-    const cUp = b.cvd > a.cvd;
-    if (pUp && !cUp) divergence = -1;
-    else if (!pUp && cUp) divergence = 1;
-  }
-  let real = !!(cvdSeries._real || w.some(x => x.real));
-  let source = cvdSeries._source || 'ohlcv_proxy';
-  try {
-    const tt = getTradeTape();
-    if (tt.trades && tt.trades.length >= 20) {
-      real = true;
-      source = tt.source || source || 'aggTrades';
-    }
-  } catch (e) {}
-  return {
-    ok: true,
-    real,
-    source,
-    cvd: b.cvd,
-    momentum: Math.max(-1, Math.min(1, momentum)),
-    divergence,
-    dataNote: real ? 'CVD از دلتا/tape' : 'CVD تقریبی OHLCV'
-  };
-}
-
-export function computeCVD(candles) {
-  // برای UI قدیمی: از proxy ساده
-  if (!candles || candles.length < 5) return { ok: false };
-  let cvd = 0;
-  const series = [];
-  candles.forEach(c => {
-    const body = (+c.close) - (+c.open);
-    const rng = Math.max(1e-12, (+c.high) - (+c.low));
-    const v = +(c.volume || c.v || 0);
-    cvd += v * (body / rng);
-    series.push({ t: c.time ?? c.t, cvd, price: +c.close });
-  });
-  return cvdSummary(series, 48);
-}
-
-
-================================================================================
-FILE: js\lab\orderflow\of-delta.js
-SIZE: 2941
-SHA256: E48DC4AB9B68C0952BB192D9EC35712FE188724582ADA0D23E2BD28B7A0EBC05
-================================================================================
-/**
- * Volume Delta — API سازگار با of-core + aggTrades واقعی
- */
-import { deltaFromTrades, getTradeTape } from './of-trades.js';
-
-/** سری دلتا برای هر کندل */
-export function buildDeltaSeries(candles) {
-  const data = candles || [];
-  const tape = getTradeTape();
-  const series = [];
-
-  if (tape.trades && tape.trades.length >= 20) {
-    // واقعی: دلتا در بازه هر کندل
-    for (let i = 0; i < data.length; i++) {
-      const c = data[i];
-      let t0 = +(c.time ?? c.t ?? 0);
-      if (t0 > 0 && t0 < 1e12) t0 *= 1000;
-      let t1 = t0;
-      if (i + 1 < data.length) {
-        t1 = +(data[i + 1].time ?? data[i + 1].t ?? 0);
-        if (t1 > 0 && t1 < 1e12) t1 *= 1000;
-      } else {
-        // آخرین کندل: تا الان
-        t1 = Date.now();
-      }
-      // اگر time خراب: proxy برای آن کندل
-      let d, buy = 0, sell = 0, real = false;
-      if (t0 > 1e11) {
-        const dd = deltaFromTrades(t0, t1 > t0 ? t1 : t0 + 15 * 60 * 1000);
-        d = dd.delta; buy = dd.buy; sell = dd.sell; real = dd.real && dd.n > 0;
-      }
-      if (!real) {
-        const body = (+c.close) - (+c.open);
-        const rng = Math.max(1e-12, (+c.high) - (+c.low));
-        const v = +(c.volume || c.v || 0);
-        d = v * (body / rng);
-      }
-      series.push({
-        t: c.time ?? c.t,
-        delta: d,
-        close: +c.close,
-        buy, sell,
-        real
-      });
-    }
-    series._source = tape.source || 'aggTrades';
-    series._real = series.some(x => x.real);
-    return series;
-  }
-
-  // proxy OHLCV
-  data.forEach(c => {
-    const body = (+c.close) - (+c.open);
-    const rng = Math.max(1e-12, (+c.high) - (+c.low));
-    const v = +(c.volume || c.v || 0);
-    series.push({
-      t: c.time ?? c.t,
-      delta: v * (body / rng),
-      close: +c.close,
-      real: false
-    });
-  });
-  series._source = 'ohlcv_proxy';
-  series._real = false;
-  return series;
-}
-
-export function deltaSummary(series, win = 24) {
-  if (!series || series.length < 5) return { ok: false, real: false };
-  const w = series.slice(-Math.max(5, win));
-  let sum = 0, abs = 0;
-  w.forEach(x => { sum += x.delta; abs += Math.abs(x.delta); });
-  const deltaPct = abs > 0 ? sum / abs : 0;
-  let divergence = 0;
-  if (w.length >= 12) {
-    const pUp = w[w.length - 1].close > w[0].close * 1.001;
-    if (pUp && sum < 0) divergence = -1;
-    else if (!pUp && sum > 0) divergence = 1;
-  }
-  const real = !!(series._real || w.some(x => x.real));
-  return {
-    ok: true,
-    real,
-    source: series._source || (real ? 'aggTrades' : 'ohlcv_proxy'),
-    delta: sum,
-    deltaPct,
-    momentum: deltaPct,
-    divergence,
-    dataNote: real ? 'Delta از aggTrades' : 'Delta تقریبی OHLCV'
-  };
-}
-
-/** سازگاری با UI جدید */
-export function computeDelta(candles, opts = {}) {
-  const series = buildDeltaSeries(candles);
-  return deltaSummary(series, opts.win || 24);
-}
-
-
-
-================================================================================
-FILE: js\lab\orderflow\of-footprint.js
-SIZE: 2820
-SHA256: A42F6C4BAC94F247EBAA92303F93A996570B23491CB844D0BB3E365D97F9FFE5
-================================================================================
-/**
- * Footprint — ترجیح: aggTrades واقعی · fallback: OHLCV proxy
- */
-import { footprintFromTrades, getTradeTape } from './of-trades.js';
-
-export function buildFootprint(candles, opts = {}) {
-  // 1) real trades
-  try {
-    const real = footprintFromTrades(candles, opts);
-    if (real && real.ok && real.real) {
-      return {
-        ok: true,
-        real: true,
-        source: real.source,
-        signal: real.signal,
-        buyImbalance: real.buyImbalance,
-        sellImbalance: real.sellImbalance,
-        stackedBuy: real.stackedBuy,
-        stackedSell: real.stackedSell,
-        levels: real.levels,
-        tradeCount: real.tradeCount,
-        dataNote: 'Footprint از aggTrades واقعی'
-      };
-    }
-  } catch (e) {}
-
-  // 2) proxy OHLCV
-  const levels = Math.max(6, Math.min(24, opts.levels || 12));
-  const lastN = Math.max(1, Math.min(8, opts.lastN || 3));
-  const data = (candles || []).slice(-lastN);
-  if (!data.length) return { ok: false, real: false, reason: 'no_candles', imbalance: 0, stacked: null };
-
-  const allLevels = [];
-  let buyImb = 0, sellImb = 0, stackedBuy = 0, stackedSell = 0;
-
-  data.forEach(c => {
-    const lo = +c.low, hi = +c.high;
-    const rng = Math.max(1e-12, hi - lo);
-    const v = +(c.volume || c.v || 0);
-    const body = (+c.close) - (+c.open);
-    const ratio = Math.max(-1, Math.min(1, body / rng));
-    const step = rng / levels;
-    let runB = 0, runS = 0;
-    for (let i = 0; i < levels; i++) {
-      const mid = lo + (i + 0.5) * step;
-      // وزن بیشتر به سمت close
-      const pos = (mid - lo) / rng;
-      let buyShare = 0.5 + ratio * 0.35;
-      if (body >= 0) buyShare = 0.5 + pos * 0.2 + ratio * 0.25;
-      else buyShare = 0.5 - (1 - pos) * 0.2 + ratio * 0.25;
-      buyShare = Math.max(0.15, Math.min(0.85, buyShare));
-      const buy = v * buyShare / levels;
-      const sell = v * (1 - buyShare) / levels;
-      const imb = (buy - sell) / (buy + sell || 1);
-      allLevels.push({ price: mid, buy, sell, imb });
-      if (imb > 0.4) { buyImb++; runB++; runS = 0; }
-      else if (imb < -0.4) { sellImb++; runS++; runB = 0; }
-      else { runB = 0; runS = 0; }
-      if (runB >= 3) stackedBuy++;
-      if (runS >= 3) stackedSell++;
-    }
-  });
-
-  let signal = 'neutral';
-  if (stackedBuy > stackedSell && buyImb > sellImb) signal = 'buy_stack';
-  else if (stackedSell > stackedBuy && sellImb > buyImb) signal = 'sell_stack';
-  else if (buyImb > sellImb + 2) signal = 'buy_imb';
-  else if (sellImb > buyImb + 2) signal = 'sell_imb';
-
-  return {
-    ok: true,
-    real: false,
-    source: 'ohlcv_proxy',
-    signal,
-    buyImbalance: buyImb,
-    sellImbalance: sellImb,
-    stackedBuy,
-    stackedSell,
-    levels: allLevels,
-    dataNote: 'Footprint تقریبی از OHLCV — aggTrades در دسترس نیست'
-  };
-}
-
-
-
-================================================================================
-FILE: js\lab\orderflow\of-index.js
-SIZE: 1882
-SHA256: 45066F031C0CA76D46096301F3EDD9303C115B531F7BBCB57B6DF2637B53DC86
-================================================================================
-/** نقطه ورود Order Flow · v=20261111-of3 — مقاوم به export قدیمی */
-import { startOrderFlowEngine, openOrderFlowPanel } from './of-ui.js';
-import { analyzeOrderFlow, getOrderFlowLast, OrderFlowEngine } from './of-core.js';
-import { startTradePoll, fetchAggTrades, getTradeTape, TradeTape } from './of-trades.js';
-import './of-alert.js';
-
-// bridge: side-effect + named (اگر نسخه قدیمی بود named را skip می‌کنیم با try dynamic)
-let applyOrderFlowToSignal = function (sig) { return sig; };
-let refreshOrderFlowFeatures = function () { return null; };
-
-try {
-  const bridge = await import('./of-lab-bridge.js');
-  if (typeof bridge.applyOrderFlowToSignal === 'function') {
-    applyOrderFlowToSignal = bridge.applyOrderFlowToSignal;
-  }
-  if (typeof bridge.refreshOrderFlowFeatures === 'function') {
-    refreshOrderFlowFeatures = bridge.refreshOrderFlowFeatures;
-  }
-} catch (e) {
-  console.warn('[OF] of-lab-bridge load:', e && e.message ? e.message : e);
-}
-
-export {
-  startOrderFlowEngine,
-  openOrderFlowPanel,
-  analyzeOrderFlow,
-  getOrderFlowLast,
-  OrderFlowEngine,
-  fetchAggTrades,
-  getTradeTape,
-  applyOrderFlowToSignal,
-  refreshOrderFlowFeatures
-};
-
-try {
-  window.analyzeOrderFlow = analyzeOrderFlow;
-  window.openOrderFlowPanel = openOrderFlowPanel;
-  window.getOrderFlowLast = getOrderFlowLast;
-  window.fetchAggTrades = fetchAggTrades;
-  window.getTradeTape = getTradeTape;
-  window.TradeTape = TradeTape;
-  window.OrderFlowEngine = OrderFlowEngine;
-  window.applyOrderFlowToSignal = applyOrderFlowToSignal;
-  window.refreshOrderFlowFeatures = refreshOrderFlowFeatures;
-} catch (e) {
-  console.error('[OF] window assign', e);
-}
-
-startTradePoll(8000);
-startOrderFlowEngine();
-console.log(
-  '[OF] v-of3 · analyzeOrderFlow=', typeof window.analyzeOrderFlow,
-  '· applyOF=', typeof window.applyOrderFlowToSignal
-);
-
-
-
-================================================================================
-FILE: js\lab\orderflow\of-lab-bridge.js
-SIZE: 3715
-SHA256: BD216EB60CE9DFAEE53D40FAF4FFB670627D4462BB71ACA2E79BFED784FE98BB
-================================================================================
-/**
- * of-lab-bridge.js v2.2 — export نام‌دار قطعی
- */
-export function applyOrderFlowToSignal(sig) {
-  try {
-    const S = (typeof window !== 'undefined' && window.S) || {};
-    let of = S.orderFlow || null;
-    let feat = S.ofFeatures || null;
-
-    if ((!of || !of.ok) && typeof window.analyzeOrderFlow === 'function') {
-      try {
-        const candles = S.candles || S.bars || [];
-        if (candles.length >= 20) {
-          of = window.analyzeOrderFlow(candles, { obImbalance: S.obImbalance }) || of;
-          feat = S.ofFeatures || feat;
-        }
-      } catch (e) {}
-    }
-
-    if (!sig) return sig;
-    if (!of && !feat) return sig;
-
-    const out = { ...sig };
-    const ofSignal = String((of && of.signal) || (feat && feat.ofSignal) || 'WAIT').toUpperCase();
-    const bull = Number(of && of.bullish != null ? of.bullish : 50);
-    const bear = Number(of && of.bearish != null ? of.bearish : 50);
-    const strength = Number(of && of.strength != null ? of.strength : Math.abs(bull - bear));
-    const conflict = !!(of && of.conflict);
-    const real = !!(feat && feat.realTrades) || !!(of && of.realTrades);
-
-    let labSide = 'FLAT';
-    const st = String(out.state || out.signal || out.side || '').toUpperCase();
-    if (st.includes('BUY') || (typeof out.dir === 'number' && out.dir > 0.05)) labSide = 'BUY';
-    else if (st.includes('SELL') || (typeof out.dir === 'number' && out.dir < -0.05)) labSide = 'SELL';
-
-    let conf = typeof out.confidence === 'number' ? out.confidence
-      : (out.summary && +out.summary.confPct) || 0;
-    const notes = [];
-    const scale = real ? 1.0 : 0.55;
-    const alignBoost = Math.min(10, (4 + strength * 0.08) * scale);
-    const conflictCut = Math.min(8, (3 + strength * 0.05) * scale);
-
-    if (ofSignal === 'BUY' && labSide === 'BUY') {
-      conf = Math.min(94, conf + alignBoost);
-      notes.push('OF هم‌جهت خرید');
-    } else if (ofSignal === 'SELL' && labSide === 'SELL') {
-      conf = Math.min(94, conf + alignBoost);
-      notes.push('OF هم‌جهت فروش');
-    } else if (ofSignal === 'BUY' && labSide === 'SELL') {
-      conf = Math.max(28, conf - conflictCut);
-      notes.push('OF مخالف (خرید vs فروش Lab)');
-    } else if (ofSignal === 'SELL' && labSide === 'BUY') {
-      conf = Math.max(28, conf - conflictCut);
-      notes.push('OF مخالف (فروش vs خرید Lab)');
-    } else if (conflict || ofSignal === 'WAIT') {
-      conf = Math.max(30, conf - 2 * scale);
-      notes.push('OF منتظر/متعارض');
-    }
-
-    out.confidence = Math.round(conf);
-    if (out.summary && typeof out.summary === 'object') {
-      out.summary = { ...out.summary, confPct: Math.round(conf) };
-    }
-    out.orderFlow = {
-      signal: ofSignal,
-      bullish: Math.round(bull),
-      bearish: Math.round(bear),
-      strength: Math.round(strength),
-      real,
-      notes,
-      reasons: (of && of.reasons) || []
-    };
-    if (notes.length && !(out.reason || '').includes('OF ')) {
-      out.reason = ((out.reason || '') + ' · ' + notes.join(' · ')).replace(/^\s*·\s*/, '');
-    }
-    return out;
-  } catch (e) {
-    return sig;
-  }
-}
-
-export function refreshOrderFlowFeatures() {
-  try {
-    const S = (typeof window !== 'undefined' && window.S) || {};
-    const candles = S.candles || S.bars || [];
-    if (candles.length < 20 || typeof window.analyzeOrderFlow !== 'function') return null;
-    return window.analyzeOrderFlow(candles, { obImbalance: S.obImbalance });
-  } catch (e) {
-    return null;
-  }
-}
-
-try {
-  if (typeof window !== 'undefined') {
-    window.applyOrderFlowToSignal = applyOrderFlowToSignal;
-    window.refreshOrderFlowFeatures = refreshOrderFlowFeatures;
-  }
-} catch (e) {}
-
-
-
-================================================================================
-FILE: js\lab\orderflow\of-trades.js
-SIZE: 10546
-SHA256: 15BA7A8480F1305B492FBCD8703145D1622754B503B8D029AE0AA2FCACF77E70
-================================================================================
-/**
- * of-trades.js — نوار معاملات واقعی (aggTrades)
- * نسخه اصلاح‌شده برای رفع خطای export
- */
-const TradeTape = {
-  trades: [],
-  lastFetch: 0,
-  source: 'none',
-  error: null,
-  cvd: 0,
-  buyVol: 0,
-  sellVol: 0
-};
-
-const MAX_TRADES = 2500;
-
-function parseAgg(arr) {
-  const out = [];
-  if (!Array.isArray(arr)) return out;
-  for (const t of arr) {
-    const price = parseFloat(t.p ?? t.price ?? 0);
-    const qty = parseFloat(t.q ?? t.qty ?? t.quantity ?? 0);
-    const ts = +(t.T ?? t.time ?? t.timestamp ?? Date.now());
-    if (!(price > 0) || !(qty > 0)) continue;
-    let side = 'buy';
-    if (typeof t.m === 'boolean') side = t.m ? 'sell' : 'buy';
-    else if (t.isBuyerMaker != null) side = t.isBuyerMaker ? 'sell' : 'buy';
-    else if (t.side) side = String(t.side).toLowerCase().startsWith('s') ? 'sell' : 'buy';
-    out.push({ t: ts, price, qty, side, id: t.a ?? t.id ?? `${ts}-${price}` });
-  }
-  return out;
-}
-
-function mergeTrades(incoming) {
-  if (!incoming.length) return;
-  const map = new Map();
-  for (const x of TradeTape.trades) map.set(String(x.id), x);
-  for (const x of incoming) map.set(String(x.id), x);
-  const all = [...map.values()].sort((a, b) => a.t - b.t);
-  TradeTape.trades = all.slice(-MAX_TRADES);
-  let buy = 0, sell = 0, cvd = 0;
-  for (const x of TradeTape.trades) {
-    if (x.side === 'buy') { buy += x.qty; cvd += x.qty; }
-    else { sell += x.qty; cvd -= x.qty; }
-  }
-  TradeTape.buyVol = buy;
-  TradeTape.sellVol = sell;
-  TradeTape.cvd = cvd;
-}
-
-async function tryFetch(url) {
-  const r = await fetch(url, { cache: 'no-store' });
-  if (!r.ok) throw new Error('HTTP ' + r.status);
-  return r.json();
-}
-
-export async function fetchAggTrades(symbol = 'BTCUSDT', limit = 500) {
-  symbol = String(symbol || 'BTCUSDT').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  limit = Math.max(50, Math.min(1000, limit | 0));
-  // اولویت ۱: brain محلی (بدون CORS، سرور-ساید)
-  const urls = [
-    `http://127.0.0.1:8791/aggTrades?symbol=${symbol}&limit=${limit}`,
-    `https://fapi.binance.com/fapi/v1/aggTrades?symbol=${symbol}&limit=${limit}`,
-    `https://api.binance.com/api/v3/aggTrades?symbol=${symbol}&limit=${limit}`
-  ];
-  for (const url of urls) {
-    try {
-      let data = await tryFetch(url);
-      // brain ممکن است {ok, trades:[...]} برگرداند
-      if (data && !Array.isArray(data) && Array.isArray(data.trades)) data = data.trades;
-      if (data && !Array.isArray(data) && Array.isArray(data.data)) data = data.data;
-      const trades = parseAgg(data);
-      if (trades.length < 5) continue;
-      mergeTrades(trades);
-      TradeTape.lastFetch = Date.now();
-      TradeTape.source = url.includes('8787') ? 'proxy-aggTrades'
-        : url.includes('8791') ? 'brain-aggTrades'
-        : url.includes('fapi') ? 'binance-fapi-aggTrades'
-        : 'binance-spot-aggTrades';
-      TradeTape.error = null;
-      try {
-        window.S = window.S || {};
-        window.S.ofTrades = {
-          n: TradeTape.trades.length,
-          source: TradeTape.source,
-          buyVol: TradeTape.buyVol,
-          sellVol: TradeTape.sellVol,
-          cvd: TradeTape.cvd,
-          at: TradeTape.lastFetch
-        };
-      } catch (e) {}
-      return { ok: true, n: trades.length, source: TradeTape.source, trades: TradeTape.trades };
-    } catch (e) {
-      TradeTape.error = String(e && e.message || e);
-    }
-  }
-  return { ok: false, error: TradeTape.error || 'all sources failed', source: TradeTape.source };
-}
-
-export function getTradeTape() {
-  return TradeTape;
-}
-
-export function deltaFromTrades(fromMs, toMs) {
-  let buy = 0, sell = 0;
-  for (const x of TradeTape.trades) {
-    if (fromMs != null && x.t < fromMs) continue;
-    if (toMs != null && x.t > toMs) continue;
-    if (x.side === 'buy') buy += x.qty;
-    else sell += x.qty;
-  }
-  const tot = buy + sell || 1;
-  return {
-    buy, sell,
-    delta: buy - sell,
-    deltaPct: (buy - sell) / tot,
-    imbalance: (buy - sell) / tot,
-    n: buy + sell > 0 ? TradeTape.trades.filter(x => (fromMs == null || x.t >= fromMs) && (toMs == null || x.t <= toMs)).length : 0,
-    real: TradeTape.trades.length > 0 && TradeTape.source !== 'none'
-  };
-}
-
-export function footprintFromTrades(candles, opts = {}) {
-  const levels = Math.max(6, Math.min(30, opts.levels || 14));
-  const lastN = Math.max(1, Math.min(6, opts.lastN || 2));
-  const data = (candles || []).slice(-lastN);
-  const tape = TradeTape.trades;
-  if (!data.length || tape.length < 10) {
-    return { ok: false, real: false, reason: 'no_trades_or_candles' };
-  }
-
-  const tfMs = opts.tfMs || guessTfMs(candles);
-  const rows = [];
-  let buyImb = 0, sellImb = 0, stackedBuy = 0, stackedSell = 0;
-  let matched = 0;
-
-  data.forEach((c, ci) => {
-    const lo = +c.low, hi = +c.high;
-    const rng = Math.max(1e-12, hi - lo);
-    const step = rng / levels;
-    const buckets = Array.from({ length: levels }, () => ({ buy: 0, sell: 0 }));
-
-    let tOpen = +(c.time ?? c.t ?? 0);
-    if (tOpen > 0 && tOpen < 1e12) tOpen *= 1000;
-    let tClose = tOpen + tfMs;
-    const useAllRecent = !(tOpen > 1e11) || ci === data.length - 1;
-    const recentCut = Date.now() - Math.max(tfMs * 2, 15 * 60 * 1000);
-
-    for (const tr of tape) {
-      if (useAllRecent && ci === data.length - 1) {
-        if (tr.t < recentCut) continue;
-      } else if (tOpen > 1e11) {
-        if (tr.t < tOpen || tr.t > tClose + 5000) continue;
-      }
-      if (tr.price < lo - rng * 0.01 || tr.price > hi + rng * 0.01) continue;
-      let idx = Math.floor((tr.price - lo) / step);
-      if (idx >= levels) idx = levels - 1;
-      if (idx < 0) idx = 0;
-      if (tr.side === 'buy') buckets[idx].buy += tr.qty;
-      else buckets[idx].sell += tr.qty;
-      matched++;
-    }
-
-    let runB = 0, runS = 0;
-    for (let i = 0; i < levels; i++) {
-      const b = buckets[i].buy, s = buckets[i].sell;
-      const tot = b + s || 1;
-      const imb = (b - s) / tot;
-      rows.push({ price: lo + (i + 0.5) * step, buy: b, sell: s, imb });
-      if (b + s < 1e-12) { runB = 0; runS = 0; continue; }
-      if (imb > 0.28 && b > s * 1.25) { buyImb++; runB++; runS = 0; }
-      else if (imb < -0.28 && s > b * 1.25) { sellImb++; runS++; runB = 0; }
-      else { runB = 0; runS = 0; }
-      if (runB >= 3) stackedBuy++;
-      if (runS >= 3) stackedSell++;
-    }
-  });
-
-  if (matched < 5) {
-    return { ok: false, real: false, reason: 'few_matched_trades', matched };
-  }
-
-  let signal = 'neutral';
-  if (stackedBuy > stackedSell && buyImb > sellImb) signal = 'buy_stack';
-  else if (stackedSell > stackedBuy && sellImb > buyImb) signal = 'sell_stack';
-  else if (buyImb > sellImb + 2) signal = 'buy_imb';
-  else if (sellImb > buyImb + 2) signal = 'sell_imb';
-
-  return {
-    ok: true,
-    real: true,
-    source: TradeTape.source || 'aggTrades',
-    signal,
-    buyImbalance: buyImb,
-    sellImbalance: sellImb,
-    stackedBuy,
-    stackedSell,
-    levels: rows,
-    tradeCount: tape.length,
-    matched,
-    dataNote: 'Footprint از aggTrades واقعی · matched=' + matched
-  };
-}
-
-function guessTfMs(candles) {
-  if (!candles || candles.length < 2) return 15 * 60 * 1000;
-  let t0 = +(candles[candles.length - 2].time ?? candles[candles.length - 2].t);
-  let t1 = +(candles[candles.length - 1].time ?? candles[candles.length - 1].t);
-  if (t0 < 1e12) t0 *= 1000;
-  if (t1 < 1e12) t1 *= 1000;
-  const d = Math.abs(t1 - t0);
-  return d > 1000 ? d : 15 * 60 * 1000;
-}
-
-export function cvdFromTrades() {
-  if (TradeTape.trades.length < 5) return { ok: false, real: false };
-  const series = [];
-  let cvd = 0;
-  const step = Math.max(1, Math.floor(TradeTape.trades.length / 80));
-  for (let i = 0; i < TradeTape.trades.length; i++) {
-    const tr = TradeTape.trades[i];
-    cvd += tr.side === 'buy' ? tr.qty : -tr.qty;
-    if (i % step === 0 || i === TradeTape.trades.length - 1) {
-      series.push({ t: tr.t, cvd, price: tr.price });
-    }
-  }
-  let divergence = 0;
-  if (series.length >= 10) {
-    const a = series[0], b = series[series.length - 1];
-    const pUp = b.price > a.price * 1.0005;
-    const cUp = b.cvd > a.cvd;
-    if (pUp && !cUp) divergence = -1;
-    else if (!pUp && cUp) divergence = 1;
-  }
-  const recent = TradeTape.trades.slice(-80);
-  let rb = 0, rs = 0;
-  recent.forEach(x => { if (x.side === 'buy') rb += x.qty; else rs += x.qty; });
-  const mom = (rb - rs) / (rb + rs || 1);
-  return {
-    ok: true,
-    real: true,
-    source: TradeTape.source,
-    cvd: TradeTape.cvd,
-    momentum: mom,
-    divergence,
-    series,
-    buyVol: TradeTape.buyVol,
-    sellVol: TradeTape.sellVol
-  };
-}
-
-let pollTimer = null;
-let _ofLogAt = 0;
-let _ofLogSrc = '';
-let _ofFailAt = 0;
-export function startTradePoll(intervalMs = 12000) {
-  if (pollTimer) return;
-  const tick = () => {
-    try {
-      const sym = (window.S && (window.S.symbol || window.S.pair)) || 'BTCUSDT';
-      fetchAggTrades(sym, 500).then(r => {
-        if (r.ok) {
-          const now = Date.now();
-          // لاگ فقط وقتی منبع عوض شد یا هر ۶۰ثانیه یک‌بار
-          if (r.source !== _ofLogSrc || now - _ofLogAt > 60000) {
-            _ofLogSrc = r.source;
-            _ofLogAt = now;
-            console.log('[OF-TRADES]', r.source, 'n=', r.n);
-          }
-          try {
-            const candles = (window.S && (window.S.candles || window.S.bars)) || [];
-            if (candles.length >= 20 && typeof window.analyzeOrderFlow === 'function') {
-              const rr = window.analyzeOrderFlow(candles, { obImbalance: window.S && window.S.obImbalance });
-              if (window.onOrderFlowResult) window.onOrderFlowResult(rr);
-            }
-          } catch (e2) {}
-        } else {
-          const now = Date.now();
-          if (now - _ofFailAt > 30000) {
-            _ofFailAt = now;
-            console.warn('[OF-TRADES] fail', r.error || r);
-          }
-        }
-      }).catch((e) => {
-        const now = Date.now();
-        if (now - _ofFailAt > 30000) {
-          _ofFailAt = now;
-          console.warn('[OF-TRADES]', e);
-        }
-      });
-    } catch (e) {}
-  };
-  tick();
-  pollTimer = setInterval(tick, intervalMs);
-  console.log('[OF-TRADES] poll started ·', intervalMs, 'ms');
-}
-
-// Export نهایی برای استفاده در سایر ماژول‌ها
-export { TradeTape };
-
-// تخصیص به window برای دسترسی از کنسول
-try {
-  window.fetchAggTrades = fetchAggTrades;
-  window.getTradeTape = getTradeTape;
-  window.startTradePoll = startTradePoll;
-  window.TradeTape = TradeTape;
-} catch (e) {}
-
-
-
-================================================================================
-FILE: js\lab\orderflow\of-ui.js
-SIZE: 8250
-SHA256: 7BC6E316565741077FCC3B9FFF22DE723C6C11E5253CCE9512D167D6F6882497
-================================================================================
-/**
- * UI — Advanced Order Flow Intelligence
- * دکمه OFLOW در نوار — پنل شیشه‌ای بدون خراب کردن UI اصلی
- */
-import { analyzeOrderFlow, OrderFlowEngine, getOrderFlowLast } from './of-core.js';
-import { getTradeTape } from './of-trades.js';
-
-let panel = null;
-let timer = null;
-
-function $(id) { return document.getElementById(id); }
-
-function getCandles() {
-  const S = window.S || {};
-  return S.candles || S.bars || [];
-}
-
-function colorSig(sig) {
-  if (sig === 'BUY') return '#26a69a';
-  if (sig === 'SELL') return '#ef5350';
-  return '#9ab';
-}
-
-function renderPanel() {
-  if (!panel) return;
-  const candles = getCandles();
-  const S = window.S || {};
-  const extra = {
-    obImbalance: typeof S.obImbalance === 'number' ? S.obImbalance : null
-  };
-  const r = analyzeOrderFlow(candles, extra);
-  try { if (window.onOrderFlowResult) window.onOrderFlowResult(r); } catch(e) {}
-  const body = $('ofBody');
-  if (!body) return;
-
-  if (!r.ok) {
-    body.innerHTML = '<div style="color:#f88;padding:12px">داده ناکافی برای Order Flow</div>';
-    return;
-  }
-
-  const vp = r.modules.volumeProfile || {};
-  const fp = r.modules.footprint || {};
-  const abs = r.modules.absorption || {};
-  const d = r.modules.delta || {};
-  const c = r.modules.cvd || {};
-  const ds = document.getElementById('ofDataSource');
-  if (ds) {
-    let tapeN = 0, tapeSrc = '';
-    try { const tt = getTradeTape(); tapeN = (tt.trades && tt.trades.length) || 0; tapeSrc = tt.source || ''; } catch(e) {}
-    const real = !!(r.realTrades || tapeN >= 20);
-    ds.innerHTML = real
-      ? ('✅ <b>داده واقعی aggTrades</b> · n=' + tapeN + ' · ' + tapeSrc + '<br><span style="opacity:.85">' + (r.dataNote || '') + '</span>')
-      : ('⚠ proxy OHLCV · n_trades=' + tapeN + ' · ' + (r.dataNote || ''));
-    ds.style.color = real ? '#66ffa6' : '#c9a227';
-  }
-
-  const bar = (label, val, max = 100) => {
-    const pct = Math.max(0, Math.min(100, (Math.abs(val) / max) * 100));
-    const col = val >= 0 ? '#26a69a' : '#ef5350';
-    return `<div style="margin:4px 0"><div style="display:flex;justify-content:space-between;font-size:11px;color:#9ab"><span>${label}</span><span>${typeof val === 'number' ? val.toFixed ? val.toFixed(2) : val : val}</span></div>
-      <div style="height:6px;background:#1a2535;border-radius:3px;overflow:hidden"><div style="width:${pct}%;height:100%;background:${col}"></div></div></div>`;
-  };
-
-  body.innerHTML = `
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px">
-      <div style="background:#0a1814;border-radius:10px;padding:10px;text-align:center;border:1px solid #1a4a3a">
-        <div style="font-size:10px;color:#6a8">Bullish</div>
-        <div style="font-size:22px;font-weight:800;color:#26a69a">${r.bullish}</div>
-      </div>
-      <div style="background:#1a1014;border-radius:10px;padding:10px;text-align:center;border:1px solid #4a1a2a">
-        <div style="font-size:10px;color:#6a8">Bearish</div>
-        <div style="font-size:22px;font-weight:800;color:#ef5350">${r.bearish}</div>
-      </div>
-    </div>
-    <div style="text-align:center;padding:10px;border-radius:10px;background:#0d1520;border:1px solid #2a4a6a;margin-bottom:10px">
-      <div style="font-size:11px;color:#6a8">سیگنال Order Flow</div>
-      <div style="font-size:26px;font-weight:900;color:${colorSig(r.signal)}">${r.signal}</div>
-      <div style="font-size:12px;color:#9ab">اطمینان نمایشی: ${r.confidence} · قدرت: ${r.strength}${r.conflict ? ' · ⚠ تعارض' : ''}</div>
-    </div>
-    <div style="font-size:12px;color:#cde;margin-bottom:8px"><b>دلایل:</b><br>${(r.reasons || []).map(x => '• ' + x).join('<br>') || '—'}</div>
-    <div style="font-size:11px;color:#8a6;margin-bottom:10px"><b>ابطال:</b> ${(r.invalidation || []).join(' · ') || '—'}</div>
-
-    <div style="border-top:1px solid #1a2a3a;padding-top:8px;margin-top:4px">
-      <div style="font-weight:700;color:#8cf;margin-bottom:6px">ماژول‌ها</div>
-      ${bar('Delta momentum', (d.momentum || 0) * 100)}
-      ${bar('CVD momentum', (c.momentum || 0) * 100)}
-      <div style="font-size:11px;color:#9ab;margin:6px 0">Footprint: <b style="color:#cde">${fp.signal || '—'}</b>
-        · BuyImb=${fp.buyImbalance || 0} SellImb=${fp.sellImbalance || 0}
-        · Stack B/S=${fp.stackedBuy || 0}/${fp.stackedSell || 0}</div>
-      <div style="font-size:11px;color:#9ab;margin:6px 0">Volume Profile:
-        POC <b>${vp.poc ?? '—'}</b> · VAH <b>${vp.vah ?? '—'}</b> · VAL <b>${vp.val ?? '—'}</b>
-        · <span style="color:#8cf">${vp.context || ''}</span></div>
-      <div style="font-size:11px;color:#ca8;margin:6px 0">Absorption:
-        ${abs.buyAbsorption ? '🟢 BuyAbs' : ''} ${abs.sellAbsorption ? '🔴 SellAbs' : ''}
-        ${!abs.buyAbsorption && !abs.sellAbsorption ? 'خنثی' : ''}
-        · conf=${((abs.confidence || 0) * 100).toFixed(0)}%</div>
-    </div>
-    <div style="margin-top:10px;font-size:10px;color:#678;line-height:1.4;background:#080e16;padding:8px;border-radius:8px">
-      ${(r.realTrades || (getTradeTape().trades||[]).length>=20) ? '✅ ' : '⚠ '}${r.dataNote || ''}<br>
-      این امتیاز کالیبره‌شده OOS قطعی نیست — برای تصمیم با Lab/VETO ترکیب شود.
-    </div>
-    <div style="margin-top:8px;font-size:11px;color:#6a8">تاریخچه سیگنال: ${(OrderFlowEngine.history || []).slice(-6).map(h => h.signal + '(' + h.conf + ')').join(' → ') || '—'}</div>
-  `;
-
-  // badge on button
-  const btn = $('btnOrderFlow');
-  if (btn) {
-    btn.style.borderColor = colorSig(r.signal);
-    btn.title = 'OF ' + r.signal + ' · ' + r.confidence;
-  }
-}
-
-export function openOrderFlowPanel() {
-  if (panel) {
-    panel.style.display = panel.style.display === 'none' ? 'flex' : 'none';
-    if (panel.style.display !== 'none') renderPanel();
-    return;
-  }
-  panel = document.createElement('div');
-  panel.id = 'orderFlowPanel';
-  Object.assign(panel.style, {
-    position: 'fixed', top: '70px', right: '16px', zIndex: 10001,
-    width: '380px', maxHeight: '86vh', overflow: 'auto', direction: 'rtl',
-    background: 'linear-gradient(165deg, rgba(10,16,28,.97), rgba(14,22,36,.96))',
-    backdropFilter: 'blur(14px)',
-    border: '1px solid #2a5a8a', borderRadius: '14px', padding: '12px 14px',
-    color: '#e8eef7', boxShadow: '0 16px 48px rgba(0,0,0,.55)',
-    display: 'flex', flexDirection: 'column', gap: '8px',
-    fontFamily: 'inherit'
-  });
-  panel.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center">
-      <b style="color:#7ec8ff;font-size:14px">◈ Advanced Order Flow</b>
-      <span>
-        <button id="ofRefresh" style="background:#1a3048;border:none;color:#9cf;border-radius:6px;padding:4px 10px;cursor:pointer;margin-left:4px">↻</button>
-        <button id="ofClose" style="background:#3a1520;border:none;color:#f88;border-radius:6px;padding:4px 10px;cursor:pointer">✕</button>
-      </span>
-    </div>
-    <div style="font-size:11px;color:#6a8">Footprint · Delta · CVD · Volume Profile · Absorption</div>
-    <div id="ofDataSource" style="font-size:10px;color:#8ab;margin-top:2px"></div>
-    <div id="ofBody">در حال محاسبه…</div>
-  `;
-  document.body.appendChild(panel);
-  $('ofClose').onclick = () => { panel.style.display = 'none'; };
-  $('ofRefresh').onclick = () => renderPanel();
-  renderPanel();
-  if (timer) clearInterval(timer);
-  timer = setInterval(() => {
-    if (panel && panel.style.display !== 'none') renderPanel();
-  }, 4000);
-}
-
-export function startOrderFlowEngine() {
-  // حلقه سبک پس‌زمینه برای S.orderFlow
-  setInterval(() => {
-    try {
-      const c = getCandles();
-      if (c && c.length >= 20) {
-        const rr = analyzeOrderFlow(c, {
-          obImbalance: window.S && window.S.obImbalance
-        });
-        try { if (window.onOrderFlowResult) window.onOrderFlowResult(rr); } catch (e) {}
-      }
-    } catch (e) {}
-  }, 8000);
-  console.log('[OF] Advanced Order Flow Intelligence ready');
-}
-
-window.openOrderFlowPanel = openOrderFlowPanel;
-window.analyzeOrderFlow = analyzeOrderFlow;
-window.getOrderFlowLast = getOrderFlowLast;
-
-
-
-================================================================================
-FILE: js\lab\orderflow\of-volume-profile.js
-SIZE: 2628
-SHA256: FBC4D8BF953089F5E7D32D050561236B6DEDD5A52E9191B016B4846A9A1718BD
-================================================================================
-/**
- * Volume Profile — POC / VAH / VAL / HVN / LVN
- * از OHLC+Volume (معتبر برای پروفایل کلاسیک)
- */
-export function buildVolumeProfile(candles, opts = {}) {
-  const rows = Math.max(12, Math.min(80, opts.rows || 40));
-  const lookback = Math.max(30, Math.min(500, opts.lookback || 120));
-  const data = (candles || []).slice(-lookback);
-  if (data.length < 10) {
-    return { ok: false, reason: 'candles_short', poc: null, vah: null, val: null, bins: [] };
-  }
-  let lo = Infinity, hi = -Infinity;
-  data.forEach(c => {
-    lo = Math.min(lo, +c.low);
-    hi = Math.max(hi, +c.high);
-  });
-  if (!(hi > lo)) return { ok: false, reason: 'range0', bins: [] };
-  const step = (hi - lo) / rows;
-  const bins = Array.from({ length: rows }, (_, i) => ({
-    i,
-    low: lo + i * step,
-    high: lo + (i + 1) * step,
-    mid: lo + (i + 0.5) * step,
-    vol: 0
-  }));
-  data.forEach(c => {
-    const v = +(c.volume || c.v || 0);
-    if (v <= 0) return;
-    const cLo = +c.low, cHi = +c.high;
-    // توزیع یکنواخت حجم روی سطوح داخل کندل
-    let touched = 0;
-    for (let i = 0; i < rows; i++) {
-      if (bins[i].high >= cLo && bins[i].low <= cHi) touched++;
-    }
-    if (touched < 1) touched = 1;
-    const share = v / touched;
-    for (let i = 0; i < rows; i++) {
-      if (bins[i].high >= cLo && bins[i].low <= cHi) bins[i].vol += share;
-    }
-  });
-  const total = bins.reduce((s, b) => s + b.vol, 0) || 1;
-  let pocIdx = 0;
-  bins.forEach((b, i) => { if (b.vol > bins[pocIdx].vol) pocIdx = i; });
-  // Value Area ~70%
-  const target = total * 0.7;
-  let acc = bins[pocIdx].vol;
-  let L = pocIdx, R = pocIdx;
-  while (acc < target && (L > 0 || R < rows - 1)) {
-    const leftV = L > 0 ? bins[L - 1].vol : -1;
-    const rightV = R < rows - 1 ? bins[R + 1].vol : -1;
-    if (rightV >= leftV) { R++; acc += bins[R].vol; }
-    else { L--; acc += bins[L].vol; }
-  }
-  const mean = total / rows;
-  const hvn = bins.filter(b => b.vol >= mean * 1.35).map(b => b.mid);
-  const lvn = bins.filter(b => b.vol > 0 && b.vol <= mean * 0.45).map(b => b.mid);
-  const price = +data[data.length - 1].close;
-  const poc = bins[pocIdx].mid;
-  const val = bins[L].low;
-  const vah = bins[R].high;
-  let context = 'inside_va';
-  if (price > vah) context = 'above_va';
-  else if (price < val) context = 'below_va';
-  else if (Math.abs(price - poc) / poc < 0.0015) context = 'at_poc';
-  return {
-    ok: true,
-    poc: +poc.toFixed(2),
-    vah: +vah.toFixed(2),
-    val: +val.toFixed(2),
-    hvn, lvn,
-    bins,
-    totalVol: total,
-    context,
-    price,
-    lookback: data.length,
-    rows
-  };
-}
-
-
-
-================================================================================
-FILE: js\lab\order-flow-hist.js
-SIZE: 4281
-SHA256: 950A050AF44B0721FEF919EB6AF27ED0E1639C1474CC106FA82850F4C52BFC7D
-================================================================================
-/**
- * order-flow-hist.js
- * جریان سفارش تاریخی از کندل (CVD تقریبی) + اختیاری aggTrades زنده Binance
- * جایگزین کامل footprint صرافی نیست؛ ولی سری تاریخی معتبر برای Lab/Precision می‌دهد.
- */
-import { S } from '../core/state.js';
-
-export const OrderFlowHist = {
-  series: [],      // { t, delta, cvd, imb }
-  lastLive: null,
-  source: 'candle_proxy',
-  ready: false
-};
-
-/** delta کندلی: حجم × جهت بدنه / دامنه */
-export function barDelta(c) {
-  if (!c) return 0;
-  const body = (+c.close) - (+c.open);
-  const rng = Math.max(1e-12, (+c.high) - (+c.low));
-  const v = +(c.volume || c.v || 0);
-  return v * (body / rng);
-}
-
-/** ساخت سری CVD از کل تاریخچه کندل */
-export function buildHistoricalFlow(data) {
-  const out = [];
-  if (!Array.isArray(data) || data.length < 5) {
-    OrderFlowHist.series = [];
-    OrderFlowHist.ready = false;
-    return out;
-  }
-  let cvd = 0;
-  const n = data.length;
-  for (let i = 0; i < n; i++) {
-    const c = data[i];
-    const d = barDelta(c);
-    cvd += d;
-    const t = c.time != null ? c.time : c.t;
-    out.push({ t: t, delta: d, cvd: cvd, close: +c.close });
-  }
-  // نرمال‌سازی پنجره آخر
-  const win = out.slice(-48);
-  let abs = 0, sum = 0;
-  win.forEach(function (x) { sum += x.delta; abs += Math.abs(x.delta); });
-  const deltaN = abs > 0 ? sum / abs : 0;
-  // واگرایی قیمت vs CVD
-  let div = 0;
-  if (win.length >= 20) {
-    const p0 = win[0].close, p1 = win[win.length - 1].close;
-    const c0 = win[0].cvd, c1 = win[win.length - 1].cvd;
-    const pUp = p1 > p0 * 1.001;
-    const cUp = c1 > c0;
-    if (pUp && !cUp) div = -0.4;
-    else if (!pUp && cUp) div = 0.4;
-  }
-  OrderFlowHist.series = out;
-  OrderFlowHist.ready = true;
-  OrderFlowHist.source = 'candle_proxy_cvd';
-  OrderFlowHist.lastSummary = {
-    delta: deltaN,
-    cvd: cvd,
-    divergence: div,
-    bars: out.length,
-    source: OrderFlowHist.source
-  };
-  return out;
-}
-
-/** خلاصه برای Precision */
-export function histFlowSummary(data) {
-  buildHistoricalFlow(data || S.candles || []);
-  const s = OrderFlowHist.lastSummary || { delta: 0, divergence: 0 };
-  let imb = 0;
-  try {
-    if (typeof S.obImbalance === 'number' && S.obUpdatedAt && Date.now() - S.obUpdatedAt < 15000)
-      imb = Math.max(-1, Math.min(1, S.obImbalance));
-  } catch (e) {}
-  const score = imb * 0.4 + (s.delta || 0) * 0.4 + (s.divergence || 0) * 0.35;
-  return {
-    dir: Math.max(-1, Math.min(1, score)),
-    score: score,
-    imbalance: imb,
-    delta: s.delta || 0,
-    cvd: s.cvd,
-    divergence: s.divergence || 0,
-    valid: !!(OrderFlowHist.ready || imb),
-    bars: s.bars || 0,
-    source: OrderFlowHist.source,
-    detail: 'δ=' + (s.delta || 0).toFixed(2) + ' div=' + (s.divergence || 0).toFixed(2) + ' imb=' + imb.toFixed(2) + ' · ' + OrderFlowHist.source
-  };
-}
-
-/** تلاش برای trades واقعی (اختیاری — CORS ممکن است بلاک کند) */
-export async function enrichWithAggTrades(symbol) {
-  symbol = symbol || S.symbol || 'BTCUSDT';
-  const urls = [
-    'https://fapi.binance.com/fapi/v1/aggTrades?symbol=' + symbol + '&limit=200',
-    'https://api.binance.com/api/v3/aggTrades?symbol=' + symbol + '&limit=200'
-  ];
-  for (let i = 0; i < urls.length; i++) {
-    try {
-      const r = await fetch(urls[i], { cache: 'no-store' });
-      if (!r.ok) continue;
-      const arr = await r.json();
-      if (!Array.isArray(arr) || !arr.length) continue;
-      let buy = 0, sell = 0;
-      arr.forEach(function (t) {
-        const q = parseFloat(t.q || t.qty || 0);
-        // m=true → buyer is maker → sell aggressor
-        if (t.m) sell += q; else buy += q;
-      });
-      const tot = buy + sell || 1;
-      OrderFlowHist.lastLive = {
-        buy, sell,
-        imbalance: (buy - sell) / tot,
-        n: arr.length,
-        at: Date.now()
-      };
-      OrderFlowHist.source = 'aggTrades+candle';
-      return OrderFlowHist.lastLive;
-    } catch (e) {}
-  }
-  return null;
-}
-
-try {
-  window.OrderFlowHist = OrderFlowHist;
-  window.buildHistoricalFlow = buildHistoricalFlow;
-  window.histFlowSummary = histFlowSummary;
-  window.enrichWithAggTrades = enrichWithAggTrades;
-} catch (e) {}
-
-
-
-================================================================================
-FILE: js\lab\quality-mode.js
-SIZE: 4870
-SHA256: B63DD6092E28F9D5C76853542D934963D372254C0B37709007704827FE9CA5A9
-================================================================================
-/**
- * quality-mode.js — فیلتر کیفیت (پویا و هوشمند)
- */
-import { S } from '../core/state.js';
-import { toast } from '../core/utils.js';
-
-const KEY = 'tabdeal_quality_mode_v1';
-
-export const QualityMode = {
-  enabled: false,
-  minConf: 60,
-  requireMTF: true,
-  requireStrong: true,
-  blockRange: true,
-  minEnginesAgree: 2,
-  label: 'QUALITY'
-};
-
-function load() {
-  try {
-    const o = JSON.parse(localStorage.getItem(KEY) || '{}');
-    if (typeof o.enabled === 'boolean') QualityMode.enabled = o.enabled;
-    if (o.minConf != null) QualityMode.minConf = o.minConf;
-  } catch (e) {}
-  try { S.qualityOn = !!QualityMode.enabled; } catch (e) {}
-}
-
-function save() {
-  try {
-    localStorage.setItem(KEY, JSON.stringify({
-      enabled: !!QualityMode.enabled,
-      minConf: QualityMode.minConf
-    }));
-  } catch (e) {}
-  try { S.qualityOn = !!QualityMode.enabled; } catch (e) {}
-}
-
-export function qualityGate(signal) {
-  if (!QualityMode.enabled) {
-    return { ok: true, mode: 'off', reasons: ['quality_off'] };
-  }
-  signal = signal || {};
-  const reasons = [];
-  let conf = Number(signal.confidence || signal.conf || 0) || 0;
-  if (conf > 0 && conf <= 1) conf *= 100;
-  conf = Math.round(conf);
-  const state = String(signal.state || signal.signal || '').toUpperCase();
-  const regime = String(signal.regime || '').toLowerCase();
-
-  // 🆕 فیلتر پویا بر اساس دقت OOS
-  let dynamicMinConf = QualityMode.minConf;
-  try {
-    const mh = window.MetaHist;
-    const tf = (window.S && window.S.tf) || '15m';
-    const metaEntry = mh && mh.byTf && mh.byTf[tf];
-    if (metaEntry && metaEntry.oos && metaEntry.oos.valid) {
-      const oos = metaEntry.oos.precision;
-      if (oos >= 0.55) dynamicMinConf = 60;
-      else if (oos >= 0.52) dynamicMinConf = 64;
-      else dynamicMinConf = 70; // اگر ضعیف بود، سخت‌گیرتر شو
-    }
-  } catch(e) {}
-
-  if (QualityMode.requireStrong && state.indexOf('STRONG') < 0 && state !== 'BUY' && state !== 'SELL') {
-    reasons.push('need_STRONG');
-  }
-  if (conf < dynamicMinConf) reasons.push('conf<' + dynamicMinConf);
-  
-  if (QualityMode.blockRange && (regime === 'range' || regime === 'ranging')) {
-    let strongTrend = false;
-    try {
-      const d = (window.Precision && window.Precision.regimeDrift) || 0;
-      if (Math.abs(d) >= 0.0035) strongTrend = true;
-      if (window.Precision && (window.Precision.regime === 'bear' || window.Precision.regime === 'bull')) strongTrend = true;
-    } catch (e) {}
-    if (!strongTrend) reasons.push('range_block');
-  }
-  const ok = reasons.length === 0;
-  return { ok: ok, mode: 'quality', reasons: reasons, conf: conf, state: state };
-}
-
-export function toggleQualityMode() {
-  QualityMode.enabled = !QualityMode.enabled;
-  save();
-  updateQualityBadge();
-  const msg = QualityMode.enabled
-    ? '🎯 Q ON — فیلتر سخت'
-    : 'Q OFF — فیلتر نرم';
-  try { toast(msg, 'ok'); } catch (e) {}
-  console.log('[QUALITY]', QualityMode.enabled ? 'ON' : 'OFF', QualityMode);
-  try {
-    const el = document.getElementById('qualityBadge');
-    if (el) el.textContent = QualityMode.enabled ? '🎯 Q ON' : 'Q off';
-  } catch (e) {}
-  setTimeout(function () {
-    try {
-      if (typeof window.labRun === 'function') {
-        window.labRun();
-        console.log('[QUALITY] labRun OK');
-      } else {
-        console.warn('[QUALITY] labRun missing on window');
-      }
-    } catch (e) { console.warn('[QUALITY] labRun err', e); }
-  }, 50);
-  return QualityMode.enabled;
-}
-
-export function updateQualityBadge() {
-  const el = document.getElementById('qualityBadge');
-  if (!el) return;
-  if (QualityMode.enabled) {
-    el.textContent = '🎯 Q ON';
-    el.classList.add('on');
-    el.classList.remove('off');
-    el.title = 'کیفیت روشن — کلیک=خاموش';
-  } else {
-    el.textContent = 'Q off';
-    el.classList.add('off');
-    el.classList.remove('on');
-    el.title = 'کیفیت خاموش — کلیک=روشن';
-  }
-}
-
-export function initQualityMode() {
-  load();
-  updateQualityBadge();
-  const el = document.getElementById('qualityBadge');
-  if (el) {
-    el.style.cursor = 'pointer';
-    el.onclick = function (ev) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      toggleQualityMode();
-    };
-  }
-  try {
-    window.addEventListener('keydown', function (ev) {
-      if (ev.key === 'q' || ev.key === 'Q') {
-        if (ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'TEXTAREA')) return;
-        toggleQualityMode();
-      }
-    });
-  } catch (e) {}
-  console.log('[QUALITY] init', QualityMode.enabled ? 'ON' : 'OFF');
-}
-
-try {
-  window.QualityMode = QualityMode;
-  window.qualityGate = qualityGate;
-  window.toggleQualityMode = toggleQualityMode;
-  window.initQualityMode = initQualityMode;
-  window.updateQualityBadge = updateQualityBadge;
-} catch (e) {}
-
-
-================================================================================
-FILE: js\lab\research-worker.js
-SIZE: 26874
-SHA256: DBAC69A9C61AD49CF8D7D7BCDCD6C430345E6A171FDF155805D0AB12ED16720C
-================================================================================
-
-/** ادغام claims کتاب‌ها در policy و وزن‌ها */
-
-function getPolicy() {
-  try {
-    if (!ResearchWorker.policy) {
-      ResearchWorker.policy = {
-        onlyStrongBias: 0.3,
-        minScoreBoost: 0.05,
-        volumeWeight: 1,
-        preferTf: null,
-        trendBias: 0
-      };
-    }
-    const raw = localStorage.getItem('tabdeal_rw_policy_v1');
-    if (raw) Object.assign(ResearchWorker.policy, JSON.parse(raw));
-  } catch (e) {}
-  return ResearchWorker.policy;
-}
-function savePolicy(pol) {
-  try {
-    ResearchWorker.policy = pol || ResearchWorker.policy || {};
-    localStorage.setItem('tabdeal_rw_policy_v1', JSON.stringify(ResearchWorker.policy));
-    window.__rwPolicy = ResearchWorker.policy;
-  } catch (e) {}
-}
-
-export function mergeKnowledgeBaseClaims(kb) {
-  if (!kb) return;
-  const claims = kb.claims || [];
-  const strategies = kb.strategies || [];
-  const pol = getPolicy();
-  let applied = 0;
-  // claims
-  (claims || []).forEach(function (c) {
-    const text = (c.claim || c.text || '').toLowerCase();
-    const imp = (c.implication || '').toLowerCase();
-    if (!text && !imp) return;
-    // data-snooping / many rules → only_strong
-    if (text.indexOf('data-snoop') >= 0 || text.indexOf('false discovery') >= 0 ||
-        imp.indexOf('data-snoop') >= 0 || imp.indexOf('false discovery') >= 0) {
-      pol.onlyStrongBias = Math.max(pol.onlyStrongBias || 0, 0.55);
-      applied++;
-    }
-    // transaction cost / fees
-    if (text.indexOf('transaction cost') >= 0 || text.indexOf('fee') >= 0 ||
-        text.indexOf('هزینه') >= 0) {
-      pol.minScoreBoost = Math.max(pol.minScoreBoost || 0, 0.12);
-      applied++;
-    }
-    // regime / volatility
-    if (text.indexOf('regime') >= 0 || text.indexOf('volatil') >= 0) {
-      pol.volumeWeight = Math.max(pol.volumeWeight || 1, 1.15);
-      applied++;
-    }
-    // momentum / trend follow
-    if (text.indexOf('momentum') >= 0 || text.indexOf('trend') >= 0) {
-      pol.trendBias = Math.max(pol.trendBias || 0, 0.35);
-      applied++;
-    }
-  });
-  // strategies from KB
-  (strategies || []).forEach(function (s) {
-    const a = (s.action || s.name || '').toLowerCase();
-    if (a.indexOf('avoid') >= 0 || a.indexOf('strong') >= 0) {
-      pol.onlyStrongBias = Math.max(pol.onlyStrongBias || 0, 0.45);
-      applied++;
-    }
-    if (a.indexOf('follow') >= 0 || a.indexOf('momentum') >= 0) {
-      pol.trendBias = Math.max(pol.trendBias || 0, 0.3);
-      applied++;
-    }
-  });
-  if (applied) {
-    ResearchWorker.stats.bookHintsApplied = (ResearchWorker.stats.bookHintsApplied || 0) + applied;
-    savePolicy(pol);
-    console.log('[RW] KB claims applied to policy · n=', applied, pol);
-  }
-}
-
-/**
- * research-worker.js — Research + Continuous Learning Worker (web)
- *
- * واقعیت‌ها:
- * - WF / BT SCAN / Lab engines واقعی‌اند.
- * - KB از مقالات استخراج‌شده است (نه ادعای خواندن کامل همه PDFها).
- * - «درصد یادگیری» = پیشرفت آزمایش‌های واقعی + پوشش منابع/فرضیه‌ها (نه جادو).
- * - اگر نتیجه ضعیف باشد، از claims کتاب‌ها فیلتر/پیشنهاد سخت‌گیرانه‌تر اعمال می‌شود.
- */
-
-import { S } from '../core/state.js';
-import { toast } from '../core/utils.js';
-import { runWalkForward } from './lab-walkforward.js';
-import { booktDecide } from './bookt-engine.js';
-
-const STORAGE_LEARN = 'tabdeal_rw_learn_v1';
-
-export const ResearchWorker = {
-  kb: null,
-  loaded: false,
-  policy: {
-    minScoreBoost: 0,      // 0..0.25 اضافه به آستانه
-    volumeWeight: 1,       // 0.8..1.4
-    preferTf: '15m',       // پیشنهاد TF
-    onlyStrongBias: 0,     // 0..1 تمایل به فقط STRONG
-    maxTradesPerHour: 12,
-    lastActions: []        // جلوگیری از تکرار
-  },
-  lastExperiment: null,
-  status: 'idle', // idle | loading | ready | running | learning | error
-  learning: false,
-  learnPct: 0,
-  learnTimer: null,
-  lessons: [],       // آموخته‌ها از کتاب + آزمایش
-  stats: {
-    experiments: 0,
-    wins: 0,         // آزمایش‌هایی با OOS > 0.52
-    sourcesSeen: 0,
-    strategiesTested: 0,
-    bookHintsApplied: 0,
-    lastOos: null,
-    bestOos: null
-  }
-};
-
-function loadStats() {
-  try {
-    const raw = localStorage.getItem(STORAGE_LEARN);
-    if (raw) {
-      const o = JSON.parse(raw);
-      if (o.stats) Object.assign(ResearchWorker.stats, o.stats);
-      if (o.lessons) ResearchWorker.lessons = o.lessons.slice(0, 50);
-      if (typeof o.learnPct === 'number') ResearchWorker.learnPct = o.learnPct;
-    }
-  } catch (e) {}
-}
-
-function loadPolicy() {
-  try {
-    const raw = localStorage.getItem('tabdeal_rw_policy_v1');
-    if (raw) {
-      ResearchWorker.policy = Object.assign(ResearchWorker.policy || {}, JSON.parse(raw));
-      window.__rwPolicy = ResearchWorker.policy;
-    }
-  } catch (e) {}
-}
-
-function saveStats() {
-  try {
-    localStorage.setItem(STORAGE_LEARN, JSON.stringify({
-      stats: ResearchWorker.stats,
-      lessons: ResearchWorker.lessons.slice(0, 50),
-      learnPct: ResearchWorker.learnPct,
-      at: Date.now()
-    }));
-  } catch (e) {}
-}
-
-/** درصد یادگیری از پیشرفت واقعی — نه عدد تصادفی */
-export function computeLearnPct() {
-  const st = ResearchWorker.stats;
-  const kb = ResearchWorker.kb || {};
-  const nSrc = (kb.sources || []).length || 1;
-  const nStr = (kb.strategies || []).length || 1;
-  const srcPart = Math.min(25, (st.sourcesSeen / nSrc) * 25);
-  const strPart = Math.min(25, (st.strategiesTested / nStr) * 25);
-  const expPart = Math.min(30, st.experiments * 3);
-  const winPart = Math.min(15, st.wins * 5);
-  const hintPart = Math.min(5, st.bookHintsApplied * 1);
-  let pct = Math.round(srcPart + strPart + expPart + winPart + hintPart);
-  if (st.bestOos != null && st.bestOos > 0.55) pct = Math.min(99, pct + 5);
-  pct = Math.max(0, Math.min(99, pct));
-  ResearchWorker.learnPct = pct;
-  return pct;
-}
-
-export async function loadKnowledgeBase() {
-  ResearchWorker.status = 'loading';
-  loadStats();
-  loadPolicy();
-  // ۱) تجربه bookt (سبک، از نتایج ربات) — منبع اصلی
-  try {
-    if (ResearchWorker.bookt && ResearchWorker.loaded) {
-      return ResearchWorker.kb;
-    }
-    const rb = await fetch('data/research/bookt-experience.json', { cache: 'force-cache' });
-    if (rb.ok) {
-      const exp = await rb.json();
-      ResearchWorker.bookt = exp;
-      try { window.__booktExp = exp; window.ResearchWorker = ResearchWorker; } catch (e0) {}
-      ResearchWorker.kb = {
-        sources: [{ id: 'bookt', title: 'bookt ربات تجربه', type: 'experience', n: exp.samples }],
-        strategies: (exp.rules || []).map(function (r) {
-          return { id: r.id, name: r.when, action: r.action, weight: r.weight };
-        }),
-        claims: (exp.lessons || []).map(function (L, i) {
-          return { id: 'L' + i, text: L, from: 'bookt' };
-        }),
-        patterns: exp.patterns || {},
-        regimes: exp.regimes || {},
-        distribution: exp.distribution || {}
-      };
-      ResearchWorker.loaded = true;
-      ResearchWorker.status = 'ready';
-      ResearchWorker.stats.sourcesSeen = Math.max(ResearchWorker.stats.sourcesSeen, 1);
-      ResearchWorker.stats.strategiesTested = Math.max(
-        ResearchWorker.stats.strategiesTested,
-        (exp.rules || []).length
-      );
-      computeLearnPct();
-      saveStats();
-      console.log('[RW] bookt experience loaded · samples=', exp.samples, 'rules=', (exp.rules || []).length);
-      try {
-        const pol = getPolicy();
-        (exp.rules || []).forEach(function (rule) {
-          if (rule.action === 'avoid' && rule.weight >= 0.8) pol.onlyStrongBias = Math.max(pol.onlyStrongBias || 0, 0.5);
-          if (rule.action === 'follow_momentum') pol.trendBias = Math.max(pol.trendBias || 0, 0.4);
-          if (rule.action === 'reduce_size') pol.minScoreBoost = Math.max(pol.minScoreBoost || 0, 0.1);
-        });
-        // patterns HighWave → avoid در bookt-engine قبلاً هست؛ اینجا policy
-        if (exp.patterns && exp.patterns.HighWave && exp.patterns.HighWave.avoid_pct >= 0.9) {
-          pol.highWaveAvoid = true;
-        }
-        savePolicy(pol);
-        console.log('[RW] bookt rules → policy', pol);
-      } catch (eP) {}
-      // bookt lessons merge
-      (exp.lessons || []).forEach(function (L) {
-        if (!ResearchWorker.lessons.some(function (x) { return x.text === L; })) {
-          ResearchWorker.lessons.unshift({ t: Date.now(), text: L, from: 'bookt' });
-        }
-      });
-      ResearchWorker.stats.bookHintsApplied = Math.max(
-        ResearchWorker.stats.bookHintsApplied || 0,
-        (exp.rules || []).length
-      );
-      ResearchWorker.lessons = ResearchWorker.lessons.slice(0, 50);
-      return ResearchWorker.kb;
-    }
-  } catch (e1) {
-    console.warn('[RW] bookt load fail', e1);
-  }
-  // ۲) KB قدیمی (اختیاری)
-  try {
-    const r = await fetch('data/research/knowledge_base.json?v=' + Date.now(), { cache: 'no-store' });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    ResearchWorker.kb = await r.json();
-      try { mergeKnowledgeBaseClaims(ResearchWorker.kb); } catch (eM) {}
-    ResearchWorker.loaded = true;
-    ResearchWorker.status = 'ready';
-    ResearchWorker.stats.sourcesSeen = Math.max(
-      ResearchWorker.stats.sourcesSeen,
-      (ResearchWorker.kb.sources || []).length
-    );
-    computeLearnPct();
-    saveStats();
-    return ResearchWorker.kb;
-  } catch (e) {
-    ResearchWorker.status = 'error';
-    console.warn('[RW] KB load fail, using embedded', e);
-    ResearchWorker.kb = getEmbeddedKb();
-    ResearchWorker.loaded = true;
-    ResearchWorker.status = 'ready';
-    computeLearnPct();
-    return ResearchWorker.kb;
-  }
-}
-
-function getEmbeddedKb() {
-  return {
-    version: '0.1.1-embedded',
-    note: 'KB داخلی (فایل JSON لود نشد)',
-    sources: [
-      {
-        id: 'hudson-urquhart-2021',
-        title: 'Technical trading and cryptocurrencies',
-        authors: ['Hudson', 'Urquhart'],
-        year: 2021,
-        status: 'partially_processed',
-        key_claims: [
-          {
-            claim: 'Technical rules can show in-sample edge; data-snooping is a major risk.',
-            type: 'author_claim',
-            implication: 'Use walk-forward + multiple testing caution; prefer fewer high-quality signals.',
-            testable: true
-          },
-          {
-            claim: 'Transaction costs erase many apparent profits.',
-            type: 'author_claim',
-            implication: 'Never claim PnL without fees.',
-            testable: true
-          }
-        ]
-      },
-      {
-        id: 'orderflow-crypto',
-        title: 'Order flow and cryptocurrency returns',
-        status: 'partially_processed',
-        key_claims: [
-          {
-            claim: 'Order flow has predictive content for crypto returns.',
-            type: 'author_claim',
-            implication: 'Volume/CVD features should be weighted in weak regimes.',
-            testable: true
-          }
-        ]
-      }
-    ],
-    strategies: [
-      {
-        id: 'STR-EMA-MTF-001',
-        name: 'MTF EMA + ADX Gate',
-        hypothesis: 'MTF trend agreement + ADX improves OOS direction vs random.',
-        status: 'implemented_in_wf',
-        evidence_status: 'continuous_test'
-      },
-      {
-        id: 'STR-PAT-KNN-002',
-        name: 'Pattern kNN',
-        hypothesis: 'Similar past return patterns help next-bar direction when confident.',
-        status: 'implemented_in_wf',
-        evidence_status: 'continuous_test'
-      }
-    ]
-  };
-}
-
-/** درس هوشمند — تنوع اقدام + سقف تکرار + اثر واقعی روی policy */
-export function applyBookLessons(summary) {
-  // حداکثر یک‌بار هر ۸ دقیقه
-  if (ResearchWorker._lastBookAt && Date.now() - ResearchWorker._lastBookAt < 480000) return [];
-  ResearchWorker._lastBookAt = Date.now();
-
-  if (!ResearchWorker.policy) {
-    ResearchWorker.policy = {
-      minScoreBoost: 0, volumeWeight: 1, preferTf: '15m',
-      onlyStrongBias: 0, maxTradesPerHour: 12, lastActions: []
-    };
-  }
-  const pol = ResearchWorker.policy;
-  const lessons = [];
-  const oos = summary && summary.direction_accuracy;
-  const cov = summary && summary.coverage;
-  const samples = summary && summary.samples;
-
-  // PnL واقعی دمو / auto (اگر باشد)
-  let demoWr = null;
-  let demoPnl = null;
-  try {
-    const learn = JSON.parse(localStorage.getItem('at_learn_v1') || 'null');
-    if (learn && learn.trades >= 5) {
-      demoWr = learn.wins / Math.max(1, learn.trades);
-      demoPnl = learn.pnl;
-    }
-  } catch (e) {}
-  try {
-    if (window.Precision && window.Precision.weights) {
-      /* استفاده غیرمستقیم در policy */
-    }
-  } catch (e) {}
-
-  function alreadyRecent(action, hours) {
-    const cut = Date.now() - (hours || 6) * 3600000;
-    const list = ResearchWorker.lessons || [];
-    let n = 0;
-    for (let i = 0; i < Math.min(list.length, 30); i++) {
-      if (list[i].action === action && (list[i].t || 0) > cut) n++;
-    }
-    return n >= 2; // بیش از ۲ بار در ۶ ساعت → تکرار ممنوع
-  }
-
-  function pushLesson(from, text, action, applyFn) {
-    if (alreadyRecent(action, 6)) return;
-    if (pol.lastActions.filter(function (a) { return a === action; }).length >= 3) return;
-    lessons.push({ from: from, text: text, action: action });
-    pol.lastActions.unshift(action);
-    if (pol.lastActions.length > 12) pol.lastActions.length = 12;
-    if (typeof applyFn === 'function') applyFn();
-  }
-
-  // --- تصمیم متنوع بر اساس وضعیت ---
-  if (oos != null && oos < 0.48) {
-    pushLesson('hudson-urquhart-2021',
-      'OOS خیلی ضعیف (' + (oos * 100).toFixed(1) + '%) — فقط STRONG + آستانه بالاتر',
-      'only_strong',
-      function () {
-        pol.onlyStrongBias = Math.min(1, (pol.onlyStrongBias || 0) + 0.25);
-        pol.minScoreBoost = Math.min(0.22, (pol.minScoreBoost || 0) + 0.04);
-        pol.maxTradesPerHour = Math.max(3, (pol.maxTradesPerHour || 12) - 2);
-      });
-  } else if (oos != null && oos < 0.52) {
-    pushLesson('hudson-urquhart-2021',
-      'OOS زیر ۵۲٪ — آستانه سیگنال کمی بالاتر',
-      'raise_threshold',
-      function () {
-        pol.minScoreBoost = Math.min(0.18, (pol.minScoreBoost || 0) + 0.03);
-      });
-  } else if (oos != null && oos >= 0.58) {
-    pushLesson('bookt',
-      'OOS خوب (' + (oos * 100).toFixed(1) + '%) — کمی آزادی بیشتر برای سیگنال',
-      'relax_threshold',
-      function () {
-        pol.minScoreBoost = Math.max(0, (pol.minScoreBoost || 0) - 0.02);
-        pol.onlyStrongBias = Math.max(0, (pol.onlyStrongBias || 0) - 0.1);
-      });
-  }
-
-  if (cov != null && cov > 0.65) {
-    pushLesson('hudson-urquhart-2021',
-      'Coverage بالا — سیگنال گزیده‌تر',
-      'reduce_coverage',
-      function () {
-        pol.minScoreBoost = Math.min(0.2, (pol.minScoreBoost || 0) + 0.02);
-      });
-  }
-
-  if (oos != null && oos < 0.5 && !alreadyRecent('prefer_volume', 12)) {
-    pushLesson('orderflow-crypto',
-      'ضعف جهت — وزن حجم/جریان سفارش کمی بالا',
-      'prefer_volume',
-      function () {
-        pol.volumeWeight = Math.min(1.35, (pol.volumeWeight || 1) + 0.05);
-      });
-  }
-
-  // از BT بهترین TF
-  try {
-    const best = window.BTScan && window.BTScan.best;
-    if (best) {
-      let topTf = null, topAcc = 0;
-      const STABLE = { '15m': 1, '30m': 1, '1h': 1, '4h': 1, '1d': 1 };
-      Object.keys(best).forEach(function (k) {
-        if (k.indexOf('|') < 0) return;
-        const e = best[k];
-        const tfk = e.tf || k.split('|')[1];
-        // 1m/3m/5m را برای policy پیشنهاد نکن (نویز)
-        if (!STABLE[tfk]) return;
-        const a = e.accuracy != null ? e.accuracy : 0;
-        const sm = e.samples || 0;
-        if (sm >= 40 && a > topAcc) { topAcc = a; topTf = tfk; }
-      });
-      if (topTf && topAcc >= 0.54 && topTf !== pol.preferTf) {
-        pushLesson('bt-scan',
-          'بهترین TF پایدار: ' + topTf + ' · acc=' + (topAcc * 100).toFixed(1) + '%',
-          'prefer_tf_' + topTf,
-          function () { pol.preferTf = topTf; });
-      }
-    }
-  } catch (e) {}
-
-  // PnL دمو واقعی
-  if (demoWr != null && demoWr < 0.4 && demoPnl != null && demoPnl < 0) {
-    pushLesson('demo-pnl',
-      'برد دمو ضعیف (WR=' + Math.round(demoWr * 100) + '%) — سایز کمتر و فقط STRONG',
-      'demo_risk_cut',
-      function () {
-        pol.onlyStrongBias = Math.min(1, (pol.onlyStrongBias || 0) + 0.3);
-        pol.maxTradesPerHour = Math.max(2, (pol.maxTradesPerHour || 8) - 3);
-      });
-  } else if (demoWr != null && demoWr >= 0.55 && demoPnl > 0) {
-    pushLesson('demo-pnl',
-      'برد دمو قابل قبول — حفظ سیاست فعلی',
-      'demo_hold_policy',
-      function () {
-        pol.minScoreBoost = Math.max(0, (pol.minScoreBoost || 0) - 0.01);
-      });
-  }
-
-  // رژیم range از bookt
-  try {
-    const exp = ResearchWorker.bookt;
-    if (exp && exp.regimes && exp.regimes.range && exp.regimes.range.avoid_pct > 0.5) {
-      if (oos != null && oos < 0.53) {
-        pushLesson('bookt-regime',
-          'در range تاریخی احتیاط — بایاس فقط STRONG',
-          'range_caution',
-          function () {
-            pol.onlyStrongBias = Math.min(1, (pol.onlyStrongBias || 0) + 0.15);
-          });
-      }
-    }
-  } catch (e) {}
-
-  if (!lessons.length) {
-    // هیچ درس تکراری اضافه نکن
-    return [];
-  }
-
-  lessons.forEach(function (L) {
-    ResearchWorker.lessons.unshift({ t: Date.now(), ...L });
-  });
-  // bookHints فقط یک‌بار به ازای هر دسته درس جدید (نه به ازای هر تکرار)
-  ResearchWorker.stats.bookHintsApplied = (ResearchWorker.stats.bookHintsApplied || 0) + 1;
-  if (ResearchWorker.lessons.length > 40) ResearchWorker.lessons.length = 40;
-
-  // ذخیره policy
-  try {
-    window.__rwPolicy = pol;
-    localStorage.setItem('tabdeal_rw_policy_v1', JSON.stringify(pol));
-  } catch (e) {}
-
-  saveStats();
-  console.log('[RW] lessons applied', lessons.map(function (x) { return x.action; }), 'policy', pol);
-  return lessons;
-}
-
-export function getResearchPolicy() {
-  try {
-    if (!ResearchWorker.policy || ResearchWorker.policy.minScoreBoost == null) {
-      const raw = localStorage.getItem('tabdeal_rw_policy_v1');
-      if (raw) ResearchWorker.policy = Object.assign(ResearchWorker.policy || {}, JSON.parse(raw));
-    }
-  } catch (e) {}
-  return ResearchWorker.policy || {};
-}
-
-
-export function openResearchPanel() {
-  const modal = document.getElementById('researchModal');
-  if (modal) modal.style.display = 'flex';
-  refreshResearchUI();
-}
-
-export function closeResearchPanel() {
-  const modal = document.getElementById('researchModal');
-  if (modal) modal.style.display = 'none';
-}
-
-export async function refreshResearchUI() {
-  try {
-    await loadKnowledgeBase();
-  } catch (e) {
-    console.warn('[RW] refresh load', e);
-  }
-  updateWorkerButton();
-  const kb = ResearchWorker.kb || {};
-  const st = ResearchWorker.stats;
-  const statusEl = document.getElementById('rwStatus');
-  if (statusEl) {
-    statusEl.textContent =
-      'وضعیت: ' + (ResearchWorker.learning ? 'در حال یادگیری' : (ResearchWorker.status || 'ready')) +
-      ' · یادگیری: ' + ResearchWorker.learnPct + '%' +
-      ' · آزمایش‌ها: ' + (st.experiments || 0) +
-      ' · بهترین دقت: ' + pct(st.bestOos) +
-      ' · منابع: ' + ((kb.sources || []).length);
-  }
-  const src = document.getElementById('rwSources');
-  if (src) {
-    src.innerHTML = (kb.sources || []).map(function (s) {
-      return '<div class="rw-card"><b>' + (s.title || s.id) + '</b>' +
-        (s.n ? ' · n=' + s.n : '') +
-        (s.type ? ' · ' + s.type : '') + '</div>';
-    }).join('') || '<div style="opacity:.7">منبعی نیست</div>';
-  }
-  const strat = document.getElementById('rwStrategies');
-  if (strat) {
-    strat.innerHTML = (kb.strategies || []).map(function (s) {
-      return '<div class="rw-card"><b>' + (s.name || s.id) + '</b>' +
-        (s.action ? ' · ' + s.action : '') +
-        '<br><button class="btn" type="button" data-strat="' + s.id + '">آزمایش WF روی چارت</button></div>';
-    }).join('') || '<div style="opacity:.7">فرضیه‌ای نیست</div>';
-    strat.querySelectorAll('button[data-strat]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        runResearchExperiment(btn.getAttribute('data-strat'));
-      });
-    });
-  }
-  const exp = document.getElementById('rwExperiment');
-  if (exp) {
-    let html = '';
-    const last = ResearchWorker.lastExperiment;
-    if (last) {
-      html += '<div class="rw-card"><b>آخرین آزمایش:</b> ' + (last.strategyId || '') +
-        ' · ok=' + !!last.ok +
-        ' · OOS=' + pct(last.summary && last.summary.direction_accuracy) +
-        '<br>' + (last.message || '') + '</div>';
-    }
-    if (ResearchWorker.lessons && ResearchWorker.lessons.length) {
-      html += '<div class="rw-card"><b>درس‌های اخیر (منبع/آزمایش):</b><ul style="margin:6px 0 0 18px;padding:0">' +
-        ResearchWorker.lessons.slice(0, 8).map(function (L) {
-          return '<li>[' + (L.from || 'exp') + '] ' + (L.text || L) + '</li>';
-        }).join('') + '</ul></div>';
-    }
-    exp.innerHTML = html || '<div style="opacity:.7;font-size:12px">هنوز آزمایشی انجام نشده — روی دکمه آزمایش بزنید یا WORKER را روشن کنید</div>';
-  }
-  try { toast('کتابخانه دانش به‌روز شد · bookt ' + ((ResearchWorker.bookt && ResearchWorker.bookt.samples) || 0) + ' نمونه', 'ok'); } catch (e) {}
-}
-
-function pct(x) {
-  if (x == null || !isFinite(x)) return '—';
-  return (x * 100).toFixed(1) + '%';
-}
-
-export async function runResearchExperiment(strategyId) {
-  if (!ResearchWorker.loaded) await loadKnowledgeBase();
-  const data = (S.candles || []).slice();
-  if (!data || data.length < 80) {
-    toast('کندل کافی نیست — چارت را لود کنید', 'err');
-    applyBookLessons(null);
-    return null;
-  }
-  ResearchWorker.status = 'running';
-  updateWorkerButton();
-  try {
-    const result = runWalkForward(data, {
-      horizon: 1, trainSize: 60, testSize: 12, step: 12, tf: S.tf || '15m'
-    });
-    ResearchWorker.stats.experiments++;
-    ResearchWorker.stats.strategiesTested = Math.min(
-      99,
-      ResearchWorker.stats.strategiesTested + 1
-    );
-    const oos = result && result.summary && result.summary.direction_accuracy;
-    if (oos != null) {
-      ResearchWorker.stats.lastOos = oos;
-      if (ResearchWorker.stats.bestOos == null || oos > ResearchWorker.stats.bestOos) {
-        ResearchWorker.stats.bestOos = oos;
-      }
-      if (oos > 0.52) ResearchWorker.stats.wins++;
-      if (oos < 0.52) applyBookLessons(result.summary);
-    }
-    ResearchWorker.lastExperiment = {
-      strategyId: strategyId || 'manual',
-      ok: !!(result && result.ok),
-      summary: result && result.summary,
-      message: result && result.message,
-      at: Date.now()
-    };
-    computeLearnPct();
-    saveStats();
-    ResearchWorker.status = ResearchWorker.learning ? 'learning' : 'ready';
-    updateWorkerButton();
-    if (result && result.ok) {
-      toast('آزمایش پژوهشی · دقت ' + pct(oos) + ' · یادگیری ' + ResearchWorker.learnPct + '%', 'ok');
-    }
-    refreshResearchUI();
-    return result;
-  } catch (e) {
-    ResearchWorker.status = 'error';
-    applyBookLessons(null);
-    toast('خطا در آزمایش', 'err');
-    updateWorkerButton();
-    return null;
-  }
-}
-
-/** حلقه یادگیری مداوم — آزمایش واقعی دوره‌ای */
-async function learnTick() {
-  if (!ResearchWorker.learning) return;
-  ResearchWorker.status = 'learning';
-  updateWorkerButton();
-  try {
-    await runResearchExperiment('AUTO-LEARN');
-  } catch (e) {
-    console.warn('[RW] learn tick', e);
-  }
-  if (ResearchWorker.learning) {
-    ResearchWorker.learnTimer = setTimeout(learnTick, 120000); // هر ۱۲۰ث — سبک‌تر
-  }
-}
-
-export function startWorkerLearning() {
-  if (ResearchWorker.learning) return;
-  ResearchWorker.learning = true;
-  ResearchWorker.status = 'learning';
-  updateWorkerButton();
-  toast('یادگیری روشن شد · آزمایش دوره‌ای + درس از منابع', 'ok');
-  learnTick();
-}
-
-export function stopWorkerLearning() {
-  ResearchWorker.learning = false;
-  if (ResearchWorker.learnTimer) {
-    clearTimeout(ResearchWorker.learnTimer);
-    ResearchWorker.learnTimer = null;
-  }
-  ResearchWorker.status = 'ready';
-  updateWorkerButton();
-  toast('یادگیری متوقف شد', 'ok');
-}
-
-export function toggleWorkerLearning() {
-  if (ResearchWorker.learning) stopWorkerLearning();
-  else startWorkerLearning();
-}
-
-export function updateWorkerButton() {
-  const btn = document.getElementById('rwLearnBtn');
-  if (!btn) return;
-  const pctEl = document.getElementById('rwLearnPct');
-  computeLearnPct();
-  if (pctEl) pctEl.textContent = ResearchWorker.learnPct + '%';
-  btn.classList.toggle('learning', !!ResearchWorker.learning);
-  btn.classList.toggle('off', !ResearchWorker.learning);
-  btn.title = ResearchWorker.learning
-    ? ('یادگیری فعال · ' + ResearchWorker.learnPct + '% · کلیک=توقف')
-    : ('Worker یادگیری · ' + ResearchWorker.learnPct + '% · کلیک=شروع');
-}
-
-if (typeof window !== 'undefined') {
-  window.ResearchWorker = ResearchWorker;
-  Object.assign(window, {
-    openResearchPanel,
-    closeResearchPanel,
-    refreshResearchUI,
-    runResearchExperiment,
-    loadKnowledgeBase,
-    startWorkerLearning,
-    stopWorkerLearning,
-    toggleWorkerLearning,
-    ResearchWorker,
-    computeLearnPct
-  });
-}
-
-
-/** بایاس الگو/رژیم از تجربه bookt روی امتیاز سیگنال */
-export function applyBooktBias(score, ctx) {
-  ctx = ctx || {};
-  const exp = ResearchWorker.bookt;
-  if (!exp || !exp.patterns) return score;
-  let s = score;
-  const pat = ctx.pattern || '';
-  const reg = ctx.regime || '';
-  const ps = exp.patterns[pat];
-  if (ps && ps.hint === 'bullish_bias') s += 0.12;
-  if (ps && ps.hint === 'bearish_bias') s -= 0.12;
-  if (ps && ps.hint === 'caution_high_noise') s *= 0.85;
-  if (reg === 'range' && Math.abs(s) < 0.35) s *= 0.7;
-  if (reg === 'trend') s *= 1.08;
-  return s;
-}
-
-if (typeof window !== 'undefined') {
-  window.applyBooktBias = applyBooktBias;
-  window.getResearchPolicy = getResearchPolicy;
-  window.__rwPolicy = ResearchWorker.policy;
-}
-
-
-
-================================================================================
-FILE: js\lab\rl-veto-engine.js
-SIZE: 2888
-SHA256: 1C0A955A964CF502036EC3CCDC629602B02D2A4BEEFE738ADC4C3A1120BBDCC5
-================================================================================
-/**
- * js/lab/rl-veto-engine.js
- * RL وتو نرم — دیگر با اطمینان جعلی ۱۰۰٪ سیگنال را نمی‌کشد
- */
-import { S } from '../core/state.js';
-
-const API_URL = 'http://127.0.0.1:5001';
-const TIMEOUT_MS = 12000;
-
-function softMode() {
-  try {
-    if (typeof window !== 'undefined' && window.VETO_SOFT === false) return false;
-  } catch (e) {}
-  return true;
-}
-
-export async function fetchRLDecision() {
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
-    const response = await fetch(`${API_URL}/rl-decision?symbol=${S.symbol || 'BTCUSDT'}`, {
-      signal: controller.signal
-    });
-    clearTimeout(timeoutId);
-    if (!response.ok) throw new Error('HTTP ' + response.status);
-    return await response.json();
-  } catch (e) {
-    return { ok: false };
-  }
-}
-
-function isBuy(s) {
-  return s === 'BUY' || s === 'STRONG_BUY';
-}
-function isSell(s) {
-  return s === 'SELL' || s === 'STRONG_SELL';
-}
-
-/**
- * @param {object} signal lab signal
- * @param {object} rl { ok, action: BUY|SELL|HOLD, confidence: 0-1 }
- */
-export function applyRLVeto(signal, rl) {
-  if (!rl || !rl.ok) return signal;
-  const soft = softMode();
-  const action = (rl.action || rl.decision || 'HOLD').toUpperCase();
-  let conf = +(rl.confidence != null ? rl.confidence : rl.conf != null ? rl.conf : 0.5);
-  if (conf > 1) conf = conf / 100;
-  conf = Math.max(0, Math.min(1, conf));
-
-  let modified = { ...signal };
-  const sig = modified.signal || modified.state || 'HOLD';
-
-  // فقط اگر RL با اطمینان خیلی بالا مخالف باشد
-  const opposeBuy = isBuy(sig) && action === 'SELL' && conf >= 0.85;
-  const opposeSell = isSell(sig) && action === 'BUY' && conf >= 0.85;
-
-  if (opposeBuy || opposeSell) {
-    if (soft) {
-      modified.confidence = Math.max(18, +(modified.confidence || 50) - Math.round(22 * conf));
-      modified.reason = (modified.reason || '') + ' | RL soft oppose ' + action;
-      console.log('[RL] soft oppose · conf↓ · RL=', action, conf.toFixed(2));
-    } else {
-      modified.signal = 'HOLD';
-      modified.state = 'NO_TRADE';
-      modified.reason = (modified.reason || '') + ' | RL veto ' + action;
-      console.log('[RL] 🛑 hard veto · RL=', action);
-    }
-  } else if (action === 'HOLD' && conf >= 0.7 && (isBuy(sig) || isSell(sig))) {
-    modified.confidence = Math.max(25, +(modified.confidence || 50) - 8);
-  } else {
-    // هم‌جهت: کمی تقویت
-    if ((isBuy(sig) && action === 'BUY') || (isSell(sig) && action === 'SELL')) {
-      modified.confidence = Math.min(92, +(modified.confidence || 50) + Math.round(6 * conf));
-    }
-  }
-  return modified;
-}
-
-if (typeof window !== 'undefined') {
-  window.fetchRLDecision = fetchRLDecision;
-  window.applyRLVeto = applyRLVeto;
-  console.log('[RL] RL Veto Engine loaded · SOFT');
-}
-
-
-
-================================================================================
-FILE: js\lab\signal-discipline.js
-SIZE: 5267
-SHA256: 731C4185D1AB7AADFF966B02D281F2C808F078DDA67A7E9545B138FBCD07B77D
-================================================================================
-/**
- * signal-discipline.js
- * انضباط سیگنال سبک: فقط وقتی TF منتخب تستر + رژیم + جهت هم‌خوان باشند
- * دادهٔ تستر را فقط می‌خواند — هیچ لاگ/cal را پاک یا بازنویسی نمی‌کند
- */
-import { S } from '../core/state.js';
-
-/**
- * @returns {{ ok: boolean, side: string|null, reason: string, confAdj: number, meta: object }}
- */
-export function applySignalDiscipline(fin, context) {
-  context = context || {};
-  const out = {
-    ok: true,
-    side: null,
-    reason: '',
-    confAdj: 0,
-    meta: {}
-  };
-
-  try {
-    const data = context.data || S.candles || [];
-    const curTf = S.tf || '15m';
-    const signal = (fin && (fin.signal || fin.state)) || '';
-    const isBuy = String(signal).toUpperCase().includes('BUY');
-    const isSell = String(signal).toUpperCase().includes('SELL');
-    if (!isBuy && !isSell) {
-      out.reason = 'no-directional';
-      return out;
-    }
-
-    // ── ۱) بهترین TF از تستر (فقط خواندن) ──
-    let best = null;
-    try {
-      if (typeof window.pickBestTfFromTester === 'function') {
-        best = window.pickBestTfFromTester(S.symbol || 'BTCUSDT');
-      }
-    } catch (e) {}
-    out.meta.best = best;
-
-    // ── ۲) رژیم بازار ──
-    let regime = null;
-    try {
-      if (typeof window.marketRegime === 'function') {
-        regime = window.marketRegime(data);
-      }
-    } catch (e2) {}
-    // fallback خیلی سبک
-    if (!regime && data.length >= 30) {
-      const c = data.map(function (x) { return +x.close; });
-      const last = c[c.length - 1];
-      const prev = c[c.length - 15] || c[0];
-      const slope = (last - prev) / Math.max(prev, 1);
-      regime = {
-        regime: Math.abs(slope) > 0.012 ? (slope > 0 ? 'trend_up' : 'trend_down') : 'range',
-        regimeLabel: Math.abs(slope) > 0.012 ? (slope > 0 ? 'روند صعودی' : 'روند نزولی') : 'رنج'
-      };
-    }
-    out.meta.regime = regime;
-
-    // ── ۳) قوانین نرم ──
-    let confAdj = 0;
-    const reasons = [];
-
-    // 3a) اگر تستر برای TF فعلی ضعیف است ولی TF بهتر دارد
-    if (best && !best.provisional && best.n >= 12) {
-      const bestAcc = best.acc || 0;
-      // اگر بهترین TF همین TF فعلی است و دقت خوب → تقویت خفیف
-      if (best.tf === curTf && bestAcc >= 55) {
-        confAdj += 3;
-        reasons.push('TF منتخب تستر=' + best.tf + ' ✓');
-      }
-      // اگر TF فعلی غیر از بهترین است و بهترین خیلی بهتر است → تضعیف / صبر
-      if (best.tf !== curTf && bestAcc >= 55) {
-        confAdj -= 8;
-        reasons.push('بهتر است روی ' + best.tf + ' (دقت ' + bestAcc.toFixed(0) + '%)');
-        // فقط اگر دقت TF فعلی را هم بتوانیم ببینیم
-        try {
-          if (typeof window.getPredReport === 'function') {
-            const cur = window.getPredReport({ sym: S.symbol || 'BTCUSDT', tf: curTf });
-            out.meta.curRep = { n: cur && cur.n, dirAcc: cur && cur.dirAcc, dirAcc50: cur && cur.dirAcc50 };
-            if (cur && cur.n >= 12 && (cur.dirAcc50 != null ? cur.dirAcc50 : cur.dirAcc) < 48) {
-              // سیگنال جهت‌دار روی TF ضعیف → به WAIT
-              out.ok = false;
-              out.reason = 'انضباط: TF فعلی (' + curTf + ') ضعیف · منتخب تستر ' + best.tf;
-              out.confAdj = confAdj;
-              return out;
-            }
-          }
-        } catch (e3) {}
-      }
-    }
-
-    // 3b) رژیم خلاف جهت سیگنال
-    if (regime && regime.regime) {
-      const r = regime.regime;
-      if (isBuy && r === 'trend_down') {
-        confAdj -= 10;
-        reasons.push('رژیم نزولی علیه BUY');
-      } else if (isSell && r === 'trend_up') {
-        confAdj -= 10;
-        reasons.push('رژیم صعودی علیه SELL');
-      } else if (r === 'range' || r === 'squeeze') {
-        confAdj -= 4;
-        reasons.push('رنج/فشردگی · conf کمتر');
-      } else if ((isBuy && r === 'trend_up') || (isSell && r === 'trend_down')) {
-        confAdj += 4;
-        reasons.push('رژیم هم‌جهت');
-      }
-      // volatile: فقط کمی کم کن
-      if (r === 'volatile') {
-        confAdj -= 3;
-        reasons.push('نوسان بالا');
-      }
-    }
-
-    // اگر اعتماد بعد از تنظیم خیلی پایین شد → block نرم
-    const baseConf = Number(fin.confidence) || 50;
-    const newConf = baseConf + confAdj;
-    out.confAdj = confAdj;
-    out.meta.reasons = reasons;
-    out.meta.newConf = newConf;
-
-    if (newConf < 42 && confAdj <= -8) {
-      out.ok = false;
-      out.reason = 'انضباط: اعتماد پایین بعد از رژیم/TF · ' + reasons.join(' · ');
-      return out;
-    }
-
-    out.ok = true;
-    out.reason = reasons.length ? reasons.join(' · ') : 'discipline-pass';
-    return out;
-  } catch (e) {
-    out.ok = true; // در خطا سیگنال را نشکن
-    out.reason = 'discipline-skip';
-    return out;
-  }
-}
-
-if (typeof window !== 'undefined') {
-  window.applySignalDiscipline = applySignalDiscipline;
-}
-
-
-
-================================================================================
-FILE: js\lab\smart-bootstrap.js
-SIZE: 10688
-SHA256: 98014FCD239803D06E6505BE2B0FE4FEEAC4DE325C086AC04D7F1F4075CD43F3
-================================================================================
-/**
- * smart-bootstrap.js — یک‌کلیک برای روشن کردن منوهای دقت‌محور
- * 🔧 v1.0
- * - BT SCAN / SmartBT / بهترین TF (auto) / Worker (اختیاری)
- * - VETO را هرگز لمس نمی‌کند
- * - دکمه‌های دستی را غیرفعال نمی‌کند
- */
-import { S } from '../core/state.js';
-import { toast } from '../core/utils.js';
-
-const KEY = 'tabdeal_smart_boot_v1';
-
-const SmartBoot = {
-  lastRun: 0,
-  running: false,
-  preferWorker: true
-};
-
-function loadPref() {
-  try {
-    const o = JSON.parse(localStorage.getItem(KEY) || '{}');
-    if (typeof o.preferWorker === 'boolean') SmartBoot.preferWorker = o.preferWorker;
-  } catch (e) {}
-}
-
-function savePref() {
-  try {
-    localStorage.setItem(KEY, JSON.stringify({
-      preferWorker: !!SmartBoot.preferWorker,
-      lastRun: SmartBoot.lastRun
-    }));
-  } catch (e) {}
-}
-
-function safeCall(fn, label) {
-  try {
-    if (typeof fn === 'function') {
-      fn();
-      return { ok: true, label };
-    }
-    return { ok: false, label, reason: 'missing' };
-  } catch (e) {
-    console.warn('[SMART-BOOT]', label, e);
-    return { ok: false, label, reason: String(e && e.message || e) };
-  }
-}
-
-function isBtScanRunning() {
-  try {
-    if (window.BTScan && window.BTScan.running) return true;
-    const btn = document.getElementById('btScanBtn');
-    if (btn && !btn.classList.contains('off')) return true;
-  } catch (e) {}
-  return false;
-}
-
-function isSmartBtRunning() {
-  try {
-    if (window.SmartBT && window.SmartBT.running) return true;
-    if (typeof window.getSmartStats === 'function') {
-      const st = window.getSmartStats();
-      if (st && st.running) return true;
-    }
-  } catch (e) {}
-  return false;
-}
-
-function enableBestTfAuto() {
-  // حالت کامل: enabled + autoSwitch + !userLocked
-  try {
-    const st = window.SmartTF;
-    if (!st) {
-      if (typeof window.toggleSmartTf === 'function') {
-        // تلاش برای رسیدن به حالت auto با چند toggle امن نیست؛ مستقیم state را ست می‌کنیم
-      }
-      return { ok: false, label: 'SmartTF', reason: 'missing' };
-    }
-    st.enabled = true;
-    st.autoSwitch = true;
-    st.userLocked = false;
-    try { localStorage.setItem('tabdeal_tf_lock_v1', 'auto'); } catch (e) {}
-    if (typeof st.saveState === 'function') st.saveState();
-    // fallback: ذخیره داخلی smart-tf
-    try {
-      const raw = localStorage.getItem('tabdeal_smart_tf_v1');
-      const o = raw ? JSON.parse(raw) : {};
-      o.enabled = true;
-      o.autoSwitch = true;
-      o.userLocked = false;
-      localStorage.setItem('tabdeal_smart_tf_v1', JSON.stringify(o));
-    } catch (e) {}
-    if (typeof window.updateSmartTfBadge === 'function') window.updateSmartTfBadge();
-    return { ok: true, label: 'بهترین TF (auto)' };
-  } catch (e) {
-    return { ok: false, label: 'SmartTF', reason: String(e && e.message || e) };
-  }
-}
-
-function enableWorkerIfNeeded() {
-  if (!SmartBoot.preferWorker) return { ok: false, label: 'WORKER', reason: 'skipped' };
-  try {
-    const btn = document.getElementById('rwLearnBtn');
-    const isOff = btn && btn.classList.contains('off');
-    // اگر خاموش است روشن کن
-    if (isOff && typeof window.toggleWorkerLearning === 'function') {
-      window.toggleWorkerLearning();
-      return { ok: true, label: 'WORKER' };
-    }
-    if (!isOff) return { ok: true, label: 'WORKER', reason: 'already' };
-  } catch (e) {}
-  return { ok: false, label: 'WORKER', reason: 'missing' };
-}
-
-/**
- * هسته: روشن کردن ماژول‌های دقت بدون دست زدن به VETO و بدون قفل دکمه‌های دستی
- */
-export async function runSmartBootstrap(opts) {
-  opts = opts || {};
-  if (SmartBoot.running) {
-    toast('SMART در حال اجراست…', 'ok');
-    return { ok: false, reason: 'busy' };
-  }
-  SmartBoot.running = true;
-  SmartBoot.lastRun = Date.now();
-  savePref();
-  updateBootButton(true);
-
-  const done = [];
-  const skipped = [];
-
-  try {
-    // 1) BT SCAN
-    if (isBtScanRunning()) {
-      skipped.push('BT SCAN (قبلاً روشن)');
-    } else if (typeof window.startBTScan === 'function') {
-      safeCall(window.startBTScan, 'BT SCAN');
-      done.push('BT SCAN');
-    } else if (typeof window.toggleBTScan === 'function') {
-      safeCall(window.toggleBTScan, 'BT SCAN');
-      done.push('BT SCAN');
-    } else {
-      skipped.push('BT SCAN (یافت نشد)');
-    }
-
-    // 2) Smart BT
-    if (isSmartBtRunning()) {
-      skipped.push('SmartBT (قبلاً روشن)');
-    } else if (typeof window.startSmartBT === 'function') {
-      try { await window.startSmartBT(); done.push('SmartBT'); }
-      catch (e) { skipped.push('SmartBT'); }
-    } else {
-      skipped.push('SmartBT (یافت نشد)');
-    }
-
-    // 3) بهترین TF با سوییچ خودکار
-    const tfRes = enableBestTfAuto();
-    if (tfRes.ok) done.push(tfRes.label);
-    else skipped.push('بهترین TF');
-
-    // 4) Scheduler بک‌تست Lab (اگر موجود)
-    if (typeof window.startBtScheduler === 'function') {
-      safeCall(window.startBtScheduler, 'BT Scheduler');
-      done.push('BT Scheduler');
-    }
-
-    // 4b) Walk-forward / استیکر BT (نه فقط «آماده»)
-    try {
-      if (typeof window.runWalkForward === 'function') {
-        Promise.resolve(window.runWalkForward()).catch(function () {});
-        done.push('Walk-forward');
-      } else if (typeof window.setBacktestSticker === 'function') {
-        window.setBacktestSticker('running', 'اجرا');
-        done.push('BT sticker');
-      }
-    } catch (eWf) {
-      skipped.push('Walk-forward');
-    }
-
-    // 5) Worker یادگیری (اختیاری — به دقت کمک می‌کند)
-    const w = enableWorkerIfNeeded();
-    if (w.ok && w.reason !== 'already') done.push('WORKER');
-    else if (w.ok) skipped.push('WORKER (قبلاً روشن)');
-
-    // 6) دیگر TF را عوض نکن — پیش‌فرض کاربر 15m می‌ماند
-    setTimeout(() => {
-      try {
-        if (typeof window.lockUserTf === 'function') window.lockUserTf();
-        if (typeof window.updateSmartTfBadge === 'function') window.updateSmartTfBadge();
-        console.log('[SMART-BOOT] TF قفل شد · بدون پرش به 1h');
-      } catch (e) {}
-    }, 400);
-
-    // 7) اگر Lab باز است یک بار labRun
-    setTimeout(() => {
-      try {
-        const modal = document.getElementById('labModal');
-        if (modal && modal.classList.contains('open') && typeof window.labRun === 'function') {
-          window.labRun();
-        }
-      } catch (e) {}
-    }, 1800);
-
-    const msg = '⚡ SMART: ' + (done.length ? done.join(' · ') : 'موردی روشن نشد');
-    try { toast(msg, 'ok'); } catch (e) {}
-    console.log('[SMART-BOOT] ✅', { done, skipped, note: 'VETO untouched · manual buttons intact' });
-    try {
-      if (typeof window.setVetoAIAuto === 'function') window.setVetoAIAuto(true);
-      if (typeof window.startVetoAI === 'function') window.startVetoAI();
-      if (window.VETO_AI && typeof window.VETO_AI.apply === 'function') window.VETO_AI.apply();
-      console.log('[SMART-BOOT] VETO-AI auto فعال شد');
-    } catch (eV) {}
-
-    updateBootButton(false, true);
-    return { ok: true, done, skipped };
-  } catch (e) {
-    console.warn('[SMART-BOOT] failed', e);
-    try { toast('SMART خطا: ' + (e.message || e), 'er'); } catch (e2) {}
-    updateBootButton(false, false);
-    return { ok: false, error: String(e && e.message || e) };
-  } finally {
-    SmartBoot.running = false;
-  }
-}
-
-function updateBootButton(busy, ok) {
-  const btn = document.getElementById('btnSmartBoot');
-  if (!btn) return;
-  if (busy) {
-    btn.classList.add('busy');
-    btn.innerHTML = '⚡ …';
-    return;
-  }
-  btn.classList.remove('busy');
-  if (ok) {
-    btn.classList.add('on');
-    btn.innerHTML = '⚡ SMART';
-    btn.title = 'منوی هوشمند فعال شد · دوباره بزن = اعمال مجدد · VETO دستی می‌ماند';
-  } else {
-    btn.innerHTML = '⚡ SMART';
-  }
-}
-
-function injectButton() {
-  if (document.getElementById('btnSmartBoot')) return;
-
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.id = 'btnSmartBoot';
-  btn.className = 'btn smart-boot-btn';
-  btn.innerHTML = '⚡ SMART';
-  btn.title = 'یک‌کلیک: BT SCAN + SmartBT + بهترین TF (auto) + Worker — بدون دست زدن به VETO';
-  btn.style.cssText = [
-    'font-weight:900',
-    'background:linear-gradient(135deg,#1a4a3a,#2a6a4a)',
-    'color:#9ff5c8',
-    'border:1px solid #3a9a6a',
-    'padding:4px 10px',
-    'border-radius:8px',
-    'cursor:pointer',
-    'letter-spacing:.3px'
-  ].join(';');
-
-  btn.addEventListener('click', function (e) {
-    e.preventDefault();
-    runSmartBootstrap();
-  });
-
-  // کنار BT SCAN یا smartTfBadge
-  const scan = document.getElementById('btScanBtn');
-  const stf = document.getElementById('smartTfBadge');
-  const host = (scan && scan.parentElement) || (stf && stf.parentElement) || document.querySelector('.hdr-status');
-  if (scan && scan.parentElement) {
-    scan.parentElement.insertBefore(btn, scan.nextSibling);
-  } else if (stf && stf.parentElement) {
-    stf.parentElement.insertBefore(btn, stf);
-  } else if (host) {
-    host.appendChild(btn);
-  } else {
-    document.body.appendChild(btn);
-  }
-
-  // استایل کوچک
-  if (!document.getElementById('smartBootStyle')) {
-    const st = document.createElement('style');
-    st.id = 'smartBootStyle';
-    st.textContent = `
-      .smart-boot-btn.on { box-shadow: 0 0 0 1px #3a9a6a, 0 0 12px rgba(80,200,140,.35); }
-      .smart-boot-btn.busy { opacity: .75; pointer-events: none; }
-      .smart-boot-btn:hover { filter: brightness(1.08); }
-    `;
-    document.head.appendChild(st);
-  }
-}
-
-export function initSmartBootstrap() {
-  loadPref();
-  const tryInject = () => {
-    if (document.getElementById('btScanBtn') || document.getElementById('smartTfBadge') || document.querySelector('.hdr-status')) {
-      injectButton();
-      return true;
-    }
-    return false;
-  };
-  if (!tryInject()) {
-    setTimeout(tryInject, 600);
-    setTimeout(tryInject, 2000);
-  }
-  window.runSmartBootstrap = runSmartBootstrap;
-  window.SmartBoot = SmartBoot;
-  console.log('[SMART-BOOT] ready · ⚡ SMART · شامل VETO-AI auto');
-}
-
-// auto-init
-if (typeof window !== 'undefined') {
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => setTimeout(initSmartBootstrap, 400));
-  } else {
-    setTimeout(initSmartBootstrap, 400);
-  }
-}
-
-export default { SmartBoot, runSmartBootstrap, initSmartBootstrap };
-
-
-
-================================================================================
-FILE: js\lab\smart-bt-scanner.js
-SIZE: 13427
-SHA256: 7AEEB520583DD1F706A6F890490975A46FBE544138B0AE3E81D4713E8755BE9B
-================================================================================
-/**
- * smart-bt-scanner.js — اسکنر هوشمند بک‌تست با حافظه تاریخی
- * 🔧 v1.0 (Smart & Non-Downgrade):
- *   - Continuous scanning (همیشه فعال)
- *   - Hysteresis: فقط اگر ≥3 بار متوالی بهتر بود، TF عوض می‌شه
- *   - Margin: باید حداقل 1.5% بهتر از TF فعلی باشه
- *   - Bookt Integration: داده‌های کتابخانه رو مستقیم می‌خونه
- *   - History: بهترین نتیجه تاریخچه ذخیره می‌شه
- * 🔧 v1.1-quality: کف دقت مطلق + interval بالاتر (کاهش هنگ) + جلوگیری از promote acc ضعیف
- */
-import { S } from '../core/state.js';
-import { toast } from '../core/utils.js';
-import { runWalkForward } from './lab-walkforward.js';
-
-const STORAGE_KEY = 'tabdeal_smart_bt_v1';
-const HISTORY_KEY = 'tabdeal_smart_bt_history_v1';
-
-// تنظیمات هوشمندی (v1.1)
-const CFG = {
-  scanIntervalMs: 45000,       // v1.1: از 20s به 45s — کاهش هنگ
-  requiredWins: 3,
-  minMargin: 0.015,
-  minSamples: 40,
-  maxAcc: 0.80,
-  // v1.1: کف دقت مطلق — زیر این مقدار هرگز promote نشود
-  minAccAbsolute: 0.52,
-  minAccByTf: {
-    '1m': 0.53, '5m': 0.53, '15m': 0.52,
-    '30m': 0.52, '1h': 0.52, '4h': 0.52, '1d': 0.52
-  },
-  blacklistTfs: ['3m', '4h'],
-  allTfs: ['1m', '5m', '15m', '30m', '1h', '4h', '1d'],
-  booktRequired: true
-};
-
-export const SmartBT = {
-  running: false,
-  timer: null,
-  idx: 0,
-  busy: false,
-  best: {},
-  history: [],
-  booktData: null,
-  consecutiveWins: {},
-  lastEval: {},
-  stats: { rounds: 0, promotes: 0, rejects: 0, lastRun: 0 }
-};
-
-function loadState() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return;
-    const o = JSON.parse(raw);
-    if (o && typeof o === 'object') {
-      SmartBT.best = o.best || {};
-      SmartBT.consecutiveWins = o.consecutiveWins || {};
-      SmartBT.stats = o.stats || SmartBT.stats;
-    }
-  } catch (e) {}
-  try {
-    const h = localStorage.getItem(HISTORY_KEY);
-    if (h) SmartBT.history = JSON.parse(h) || [];
-  } catch (e) {}
-}
-
-function saveState() {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({
-      best: SmartBT.best,
-      consecutiveWins: SmartBT.consecutiveWins,
-      stats: SmartBT.stats,
-      at: Date.now()
-    }));
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(SmartBT.history.slice(0, 200)));
-  } catch (e) {}
-}
-
-function pushHistory(entry) {
-  SmartBT.history.unshift(entry);
-  if (SmartBT.history.length > 200) SmartBT.history.length = 200;
-}
-
-async function loadBooktData() {
-  if (SmartBT.booktData) return SmartBT.booktData;
-  try {
-    if (window.ResearchWorker && window.ResearchWorker.bookt) {
-      SmartBT.booktData = window.ResearchWorker.bookt;
-      return SmartBT.booktData;
-    }
-    const r = await fetch('data/research/bookt-experience.json?v=' + Date.now(), { cache: 'no-store' });
-    if (r.ok) {
-      SmartBT.booktData = await r.json();
-      console.log('[SMART-BT] Bookt loaded · bars=' + SmartBT.booktData.bars_total + ' · samples=' + SmartBT.booktData.samples);
-      return SmartBT.booktData;
-    }
-  } catch (e) {
-    console.warn('[SMART-BT] Bookt load failed:', e);
-  }
-  return null;
-}
-
-function booktScoreForTf(tf) {
-  const b = SmartBT.booktData;
-  if (!b) return 0.5;
-  let score = 0.5;
-  if (b.train_report && b.train_report[tf]) {
-    const r = b.train_report[tf];
-    if (r.rf_test_acc != null) score = r.rf_test_acc;
-    else if (r.logit_test_acc != null) score = r.logit_test_acc;
-  }
-  if (b.regimes && b.regimes.trend) {
-    score += (b.regimes.trend.trade_pct || 0) * 0.1;
-  }
-  return Math.max(0, Math.min(1, score));
-}
-
-async function fetchCandles(tf, limit) {
-  limit = limit || 280;
-  const sym = S.symbol || 'BTCUSDT';
-  const urls = [
-    `https://fapi.binance.com/fapi/v1/klines?symbol=${sym}&interval=${tf}&limit=${limit}`,
-    `https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=${tf}&limit=${limit}`,
-    `https://api.binance.com/api/v3/klines?symbol=${sym}&interval=${tf}&limit=${limit}`
-  ];
-  for (const u of urls) {
-    try {
-      const r = await fetch(u, { cache: 'no-store' });
-      if (!r.ok) continue;
-      const raw = await r.json();
-      if (!Array.isArray(raw) || raw.length < 60) continue;
-      return raw.map(k => ({
-        time: Math.floor(k[0] / 1000),
-        open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5]
-      }));
-    } catch (e) {}
-  }
-  return null;
-}
-
-function minSamplesForTf(tf) {
-  if (tf === '1m') return 80;
-  if (tf === '5m') return 50;
-  if (tf === '15m' || tf === '30m') return 40;
-  return 30;
-}
-
-function wfParams(tf) {
-  if (tf === '15m') return { horizon: 1, trainSize: 100, testSize: 20, step: 10 };
-  if (tf === '5m')  return { horizon: 1, trainSize: 100, testSize: 20, step: 14 };
-  if (tf === '1m')  return { horizon: 1, trainSize: 90,  testSize: 20, step: 18 };
-  if (tf === '30m' || tf === '1h') return { horizon: 1, trainSize: 80, testSize: 16, step: 10 };
-  return { horizon: 1, trainSize: 60, testSize: 12, step: 10 };
-}
-
-async function evaluateTf(tf) {
-  if (CFG.blacklistTfs.includes(tf)) return null;
-  const candles = await fetchCandles(tf);
-  if (!candles || candles.length < 100) return null;
-
-  const p = wfParams(tf);
-  let result = null;
-  try {
-    result = runWalkForward(candles, Object.assign({ tf: tf }, p));
-  } catch (e) {
-    console.warn('[SMART-BT] WF fail ' + tf, e);
-    return null;
-  }
-  if (!result || !result.ok || !result.summary) return null;
-
-  const acc = result.summary.direction_accuracy != null
-    ? result.summary.direction_accuracy
-    : result.summary.accuracy;
-  const samples = result.summary.samples || 0;
-  const strong = result.summary.direction_accuracy_strong || acc;
-
-  if (samples < minSamplesForTf(tf)) return null;
-  if (acc > CFG.maxAcc) {
-    console.warn('[SMART-BT] Overfit suspected ' + tf + ' acc=' + (acc*100).toFixed(1) + '%');
-    return null;
-  }
-
-  const booktScore = booktScoreForTf(tf);
-  const finalScore = (acc * 0.5 + strong * 0.3 + booktScore * 0.2) *
-                     Math.min(1.2, Math.sqrt(samples / 60));
-
-  return {
-    tf, acc, strong, samples,
-    booktScore,
-    finalScore,
-    summary: result.summary,
-    at: Date.now()
-  };
-}
-
-function shouldPromote(tf, result) {
-  const prev = SmartBT.best[tf];
-  const prevAcc = prev ? prev.acc : 0;
-  const prevScore = prev ? prev.finalScore : 0;
-
-  // v1.1: کف دقت مطلق — اجازه promote به acc ضعیف نده
-  const floor = (CFG.minAccByTf && CFG.minAccByTf[tf]) != null
-    ? CFG.minAccByTf[tf]
-    : (CFG.minAccAbsolute || 0.48);
-  if (result.acc < floor) {
-    return {
-      promote: false,
-      reason: `acc ${(result.acc*100).toFixed(1)}% < کف مطلق ${(floor*100).toFixed(0)}%`
-    };
-  }
-
-  if (prevAcc > 0 && result.acc < prevAcc + CFG.minMargin) {
-    return { promote: false, reason: `acc ${(result.acc*100).toFixed(1)}% < prev ${(prevAcc*100).toFixed(1)}% + ${(CFG.minMargin*100).toFixed(1)}%` };
-  }
-  if (prevScore > 0 && result.finalScore < prevScore + 0.005) {
-    return { promote: false, reason: `score ${result.finalScore.toFixed(3)} < prev ${prevScore.toFixed(3)} + 0.005` };
-  }
-  return { promote: true, reason: 'better' };
-}
-
-function updateConsecutiveWins(tf, isBetter) {
-  if (isBetter) {
-    SmartBT.consecutiveWins[tf] = (SmartBT.consecutiveWins[tf] || 0) + 1;
-  } else {
-    SmartBT.consecutiveWins[tf] = 0;
-  }
-  return SmartBT.consecutiveWins[tf] || 0;
-}
-
-async function scanOne(tf) {
-  if (SmartBT.busy) return;
-  SmartBT.busy = true;
-  const t0 = performance.now();
-  try {
-    const result = await evaluateTf(tf);
-    if (!result) {
-      pushHistory({ ts: Date.now(), tf, action: 'skip', reason: 'no_valid_result' });
-      return;
-    }
-
-    const decision = shouldPromote(tf, result);
-    const prev = SmartBT.best[tf];
-
-    if (decision.promote) {
-      const wins = updateConsecutiveWins(tf, true);
-      SmartBT.consecutiveWins[tf] = wins;
-      
-      if (wins >= CFG.requiredWins) {
-        SmartBT.best[tf] = result;
-        SmartBT.stats.promotes++;
-        SmartBT.consecutiveWins[tf] = 0;
-        
-        pushHistory({
-          ts: Date.now(), tf, action: 'promote',
-          acc: result.acc, score: result.finalScore,
-          samples: result.samples, prevAcc: prev ? prev.acc : null
-        });
-        
-        try {
-          toast(`🚀 ${tf} · acc=${(result.acc*100).toFixed(1)}% (بهبود)`, 'ok');
-          console.log(`[SMART-BT] ✅ PROMOTE ${tf} · acc=${(result.acc*100).toFixed(1)}% · wins=${wins}`);
-        } catch (e) {}
-
-        if (typeof window.onBtBestUpdated === 'function') {
-          try { window.onBtBestUpdated(); } catch (e) {}
-        }
-      } else {
-        pushHistory({
-          ts: Date.now(), tf, action: 'pending', wins,
-          acc: result.acc, score: result.finalScore
-        });
-        console.log(`[SMART-BT] ⏳ ${tf} better (win ${wins}/${CFG.requiredWins}) acc=${(result.acc*100).toFixed(1)}%`);
-      }
-    } else {
-      updateConsecutiveWins(tf, false);
-      SmartBT.stats.rejects++;
-      pushHistory({
-        ts: Date.now(), tf, action: 'reject',
-        acc: result.acc, score: result.finalScore, reason: decision.reason
-      });
-    }
-
-    SmartBT.lastEval[tf] = result;
-    SmartBT.stats.lastRun = Date.now();
-  } catch (e) {
-    console.warn('[SMART-BT] scanOne error ' + tf, e);
-  } finally {
-    SmartBT.busy = false;
-    SmartBT.lastEval[tf + '_ms'] = Math.round(performance.now() - t0);
-  }
-}
-
-async function loop() {
-  if (!SmartBT.running) return;
-  const tfs = CFG.allTfs.filter(t => !CFG.blacklistTfs.includes(t));
-  const tf = tfs[SmartBT.idx % tfs.length];
-  SmartBT.idx++;
-  if (SmartBT.idx % tfs.length === 0) {
-    SmartBT.stats.rounds++;
-    console.log(`[SMART-BT] ✅ دور ${SmartBT.stats.rounds} کامل شد · promotes=${SmartBT.stats.promotes} rejects=${SmartBT.stats.rejects}`);
-  }
-  await scanOne(tf);
-  if (SmartBT.running) {
-    SmartBT.timer = setTimeout(loop, CFG.scanIntervalMs);
-  }
-}
-
-export async function startSmartBT() {
-  if (SmartBT.running) return;
-  loadState();
-  await loadBooktData();
-  
-  SmartBT.running = true;
-  SmartBT.idx = 0;
-  console.log(`[SMART-BT] v1.2-local-quality started · interval=${CFG.scanIntervalMs}ms · wins=${CFG.requiredWins} · margin=${(CFG.minMargin*100).toFixed(1)}% · minAcc=${((CFG.minAccAbsolute||0.52)*100).toFixed(0)}%`);
-  console.log(`[SMART-BT] 🔒 محافظت از تنزل: هرگز acc جدید < acc قبلی + ${(CFG.minMargin*100).toFixed(1)}% جایگزین نمی‌شود`);
-  
-  try { toast('🧠 Smart BT روشن شد', 'ok'); } catch (e) {}
-  loop();
-}
-
-export function stopSmartBT() {
-  SmartBT.running = false;
-  if (SmartBT.timer) {
-    clearTimeout(SmartBT.timer);
-    SmartBT.timer = null;
-  }
-  saveState();
-  try { toast('Smart BT متوقف شد', 'ok'); } catch (e) {}
-  console.log('[SMART-BT] stopped');
-}
-
-export function toggleSmartBT() {
-  if (SmartBT.running) stopSmartBT();
-  else startSmartBT();
-}
-
-export function getSmartBest(tf) { return SmartBT.best[tf] || null; }
-export function getAllSmartBest() { return { ...SmartBT.best }; }
-export function getSmartHistory() { return SmartBT.history.slice(0, 50); }
-
-export function getSmartStats() {
-  return {
-    running: SmartBT.running,
-    rounds: SmartBT.stats.rounds,
-    promotes: SmartBT.stats.promotes,
-    rejects: SmartBT.stats.rejects,
-    lastRun: SmartBT.stats.lastRun,
-    best: { ...SmartBT.best },
-    consecutiveWins: { ...SmartBT.consecutiveWins }
-  };
-}
-
-export function compareBestWithCurrent() {
-  const currentTf = S.tf;
-  const currentBest = SmartBT.best[currentTf];
-  let overallBest = null;
-  let overallBestScore = 0;
-  
-  Object.keys(SmartBT.best).forEach(tf => {
-    const b = SmartBT.best[tf];
-    if (b && b.finalScore > overallBestScore) {
-      overallBest = b;
-      overallBestScore = b.finalScore;
-    }
-  });
-
-  return {
-    currentTf,
-    currentAcc: currentBest ? currentBest.acc : null,
-    overallBest: overallBest ? overallBest.tf : null,
-    overallAcc: overallBest ? overallBest.acc : null,
-    shouldSwitch: overallBest && overallBest.tf !== currentTf &&
-                   overallBest.acc > (currentBest ? currentBest.acc : 0) + CFG.minMargin
-  };
-}
-
-if (typeof window !== 'undefined') {
-  window.SmartBT = SmartBT;
-  window.startSmartBT = startSmartBT;
-  window.stopSmartBT = stopSmartBT;
-  window.toggleSmartBT = toggleSmartBT;
-  window.getSmartBest = getSmartBest;
-  window.getAllSmartBest = getAllSmartBest;
-  window.getSmartHistory = getSmartHistory;
-  window.getSmartStats = getSmartStats;
-  window.compareBestWithCurrent = compareBestWithCurrent;
-  
-  setTimeout(() => {
-    try { startSmartBT(); } catch (e) { console.warn('[SMART-BT] auto-start failed', e); }
-  }, 5000);
-  
-  console.log('[SMART-BT] module loaded');
-}
-
-export default {
-  SmartBT, startSmartBT, stopSmartBT, toggleSmartBT,
-  getSmartBest, getAllSmartBest, getSmartHistory, getSmartStats,
-  compareBestWithCurrent
-};
-
-
-
-================================================================================
-FILE: js\lab\smart-tf.js
-SIZE: 13054
-SHA256: 3993DC92DD928667928D7A549543144441D2FDAAA8507F98BB668D70B6A1FEAC
-================================================================================
-/**
- * js/lab/smart-tf.js
- * انتخاب هوشمند بهترین تایم‌فریم + نمایش در هدر
- * 🔧 v2: ادغام StratEvo + TF_WEIGHT متعادل
- */
-import { S } from '../core/state.js';
-import { toast } from '../core/utils.js';
-
-const STORAGE = 'tabdeal_smart_tf_v1';
-
-export const SmartTF = {
-  enabled: true,
-  autoSwitch: false,
-  userLocked: true,
-  minAcc: 0.52,
-  minMargin: 0.05,
-  preferHigherTf: true,
-  bestTf: null,
-  bestAcc: 0,
-  bestSource: null,
-  ranks: [],
-  lastSwitchAt: 0,
-  switchCooldownMs: 120000
-};
-
-// 🔧 TF_WEIGHT متعادل — 15m و 30m هم‌ارز، 1h کمی بالاتر
-const TF_WEIGHT = {
-  '1m': 0.55, '3m': 0.65, '5m': 0.78,
-  '15m': 1.12, '30m': 1.0,
-  '1h': 0.98, '4h': 1.08, '1d': 1.02
-};
-
-// 🔧 MIN_SAMPLES به‌روزشده — آستانه‌ی بالاتر برای TFهای پایین
-const MIN_SAMPLES = {
-  '1m': 40, '3m': 30, '5m': 25,
-  '15m': 20, '30m': 20, '1h': 15, '4h': 12, '1d': 10
-};
-
-function loadState() {
-  try {
-    const o = JSON.parse(localStorage.getItem(STORAGE) || '{}');
-    if (typeof o.enabled === 'boolean') SmartTF.enabled = o.enabled;
-    if (typeof o.autoSwitch === 'boolean') SmartTF.autoSwitch = o.autoSwitch;
-    else SmartTF.autoSwitch = false;
-    if (typeof o.userLocked === 'boolean') SmartTF.userLocked = o.userLocked;
-    else SmartTF.userLocked = true;
-  } catch (e) {}
-}
-
-function saveState() {
-  try {
-    localStorage.setItem(STORAGE, JSON.stringify({
-      enabled: SmartTF.enabled,
-      autoSwitch: SmartTF.autoSwitch,
-      userLocked: SmartTF.userLocked
-    }));
-  } catch (e) {}
-}
-
-function accOf(entry) {
-  if (!entry) return 0;
-  let a = entry.accuracy;
-  if (a == null && entry.summary) {
-    a = entry.summary.direction_accuracy != null
-      ? entry.summary.direction_accuracy
-      : entry.summary.accuracy;
-  }
-  if (a == null && entry.direction_accuracy != null) a = entry.direction_accuracy;
-  a = Number(a) || 0;
-  if (a > 1.5) a = a / 100;
-  return a;
-}
-
-function fmtPct(a) {
-  if (!(a > 0)) return '—';
-  const p = a <= 1 ? a * 100 : a;
-  return p.toFixed(1) + '%';
-}
-
-/** 🔧 شایستگی: acc × tf_weight × sample_penalty */
-function scoreEntry(tf, acc, samples) {
-  const weight = TF_WEIGHT[tf] || 1;
-  const minS = MIN_SAMPLES[tf] || 20;
-  let score = acc * weight;
-  // جریمه نمونه کم
-  if (samples > 0 && samples < minS) {
-    score *= 0.5 + 0.5 * (samples / minS);
-  }
-  // جریمه TF خیلی کوتاه با acc بالا و نمونه کم
-  if ((tf === '1m' || tf === '3m') && acc > 0.62 && samples < 60) {
-    score *= 0.6;
-  }
-  // جریمه TF کوتاه با acc پایین
-  if ((tf === '1m' || tf === '3m' || tf === '5m') && acc < 0.55) {
-    score *= 0.7;
-  }
-  return score;
-}
-
-/** جمع‌آوری دقت همه TFها — 🔧 StratEvo هم اضافه شد */
-export function collectTfScores() {
-  const map = {};
-
-  // ─── منبع ۱: BTScan live ───
-  try {
-    const best = (window.BTScan && window.BTScan.best) || {};
-    Object.keys(best).forEach(function (k) {
-      const e = best[k];
-      if (!e || !e.tf) return;
-      const tf = e.tf;
-      const a = accOf(e);
-      if (!map[tf] || a > map[tf].acc) {
-        map[tf] = {
-          tf: tf,
-          acc: a,
-          source: 'bt-scan',
-          samples: e.samples || (e.summary && e.summary.samples) || 0,
-          booktScore: e.booktScore || 0
-        };
-      }
-    });
-  } catch (e) {}
-
-  // ─── منبع ۲: offline summary ───
-  try {
-    const off = window.__offlineBtSummary;
-    if (off && off.by_tf) {
-      Object.keys(off.by_tf).forEach(function (tf) {
-        const e = off.by_tf[tf];
-        const a = Number(e.direction_accuracy_strong || e.direction_accuracy) || 0;
-        if (!map[tf] || a > map[tf].acc) {
-          map[tf] = {
-            tf: tf,
-            acc: a,
-            source: 'offline',
-            samples: e.n_predictions || 0
-          };
-        }
-      });
-    }
-  } catch (e) {}
-
-  // ─── 🔧 منبع ۳: StratEvo (ژنتیک) ───
-  try {
-    const se = window.StratEvo && window.StratEvo.best;
-    if (se && typeof se === 'object') {
-      Object.keys(se).forEach(function (tf) {
-        const b = se[tf];
-        if (!b || b.acc == null || b.acc < 0.50) return;
-        const a = Number(b.acc) || 0;
-        const cur = map[tf];
-        // StratEvo منبع قوی‌تری است — همیشه اولویت داره
-        if (!cur || a >= cur.acc - 0.005) {
-          map[tf] = {
-            tf: tf,
-            acc: a,
-            source: 'strat-evo',
-            samples: b.samples || 100,
-            stratEvoName: b.name || '',
-            stratEvoFit: b.fitness,
-            booktScore: 0
-          };
-        }
-      });
-    }
-  } catch (e) {}
-
-  // ─── رتبه‌بندی ───
-  const ranks = Object.values(map)
-    .filter(function (x) { return x.acc > 0; })
-    .map(function (x) {
-      const samples = Number(x.samples) || 0;
-      const minS = MIN_SAMPLES[x.tf] || 20;
-      let score = scoreEntry(x.tf, x.acc, samples);
-      if (x.booktScore > 0) score = score * 0.55 + x.booktScore * 0.45;
-      return Object.assign({}, x, { score: score, samples: samples, minS: minS });
-    })
-    .sort(function (a, b) { return b.score - a.score; });
-
-  // ─── بایاس Worker policy.preferTf (کم‌تر از قبل) ───
-  try {
-    const pol = (window.getResearchPolicy && window.getResearchPolicy()) || window.__rwPolicy || {};
-    const pref = pol.preferTf;
-    if (pref) {
-      ranks.forEach(function (r) {
-        if (r.tf === pref) {
-          r.score = (r.score || 0) * 1.08 + 0.01;  // 🔧 1.12 → 1.08
-          r.workerPref = true;
-        }
-      });
-      ranks.sort(function (a, b) { return b.score - a.score; });
-    }
-  } catch (e) {}
-
-  SmartTF.ranks = ranks;
-  if (ranks.length) {
-    SmartTF.bestTf = ranks[0].tf;
-    SmartTF.bestAcc = ranks[0].acc;
-    SmartTF.bestSource = ranks[0].source;
-  } else {
-    SmartTF.bestTf = null;
-    SmartTF.bestAcc = 0;
-    SmartTF.bestSource = null;
-  }
-  return ranks;
-}
-
-export function getBestTf() {
-  collectTfScores();
-  return {
-    tf: SmartTF.bestTf,
-    acc: SmartTF.bestAcc,
-    source: SmartTF.bestSource,
-    ranks: SmartTF.ranks
-  };
-}
-
-export function updateSmartTfBadge() {
-  const el = document.getElementById('smartTfBadge');
-  if (!el) return;
-  const info = getBestTf();
-  const tf = info.tf;
-  const acc = info.acc;
-  const ranks = info.ranks || [];
-  const cur = S.tf || '—';
-
-  if (!tf) {
-    el.innerHTML = '<span class="stf-lab">بهترین TF</span><span class="stf-val">—</span>';
-    el.title = 'هنوز داده بک‌تست کافی نیست · BT SCAN را روشن کن';
-    el.classList.remove('good', 'mid', 'bad', 'active');
-    return;
-  }
-
-  const good = acc >= 0.60;
-  const mid = acc >= 0.52;
-  el.classList.remove('good', 'mid', 'bad', 'active');
-  el.classList.add(good ? 'good' : mid ? 'mid' : 'bad');
-  if (SmartTF.enabled && cur === tf) el.classList.add('active');
-
-  el.innerHTML =
-    '<span class="stf-lab">بهترین TF</span>' +
-    '<span class="stf-val">' + tf + ' · ' + fmtPct(acc) + '</span>';
-
-  const top = ranks.slice(0, 5).map(function (r) {
-    const src = r.source === 'strat-evo' ? '🧬' : r.source === 'bt-scan' ? '📊' : '📁';
-    return src + ' ' + r.tf + ' ' + fmtPct(r.acc);
-  }).join(' | ');
-  el.title = (SmartTF.enabled ? 'هوشمند روشن' : 'هوشمند خاموش') +
-    ' · فعلی: ' + cur +
-    '\nمنبع بهترین: ' + (info.source || '—') +
-    '\nرتبه: ' + top +
-    '\nکلیک: سوئیچ به بهترین · راست‌کلیک: روشن/خاموش';
-}
-
-export function isCurrentTfAcceptable() {
-  if (!SmartTF.enabled) return { ok: true, reason: 'smart_off' };
-  const info = getBestTf();
-  const tf = info.tf;
-  const acc = info.acc;
-  const cur = S.tf;
-  if (!tf) return { ok: true, reason: 'no_data' };
-  const curEntry = SmartTF.ranks.find(function (r) { return r.tf === cur; });
-  const curAcc = curEntry ? curEntry.acc : 0;
-
-  if (acc >= SmartTF.minAcc && acc - curAcc >= SmartTF.minMargin && cur !== tf) {
-    return { ok: false, reason: 'better_exists', bestTf: tf, bestAcc: acc, curAcc: curAcc };
-  }
-  if (curAcc > 0 && curAcc < 0.48 && acc >= SmartTF.minAcc) {
-    return { ok: false, reason: 'current_weak', bestTf: tf, bestAcc: acc, curAcc: curAcc };
-  }
-  return { ok: true, reason: 'ok', bestTf: tf, bestAcc: acc, curAcc: curAcc };
-}
-
-export function switchToBestTf(force) {
-  if (!force && (SmartTF.userLocked || !SmartTF.autoSwitch)) {
-    const info0 = getBestTf();
-    if (info0.tf) toast('پیشنهاد TF: ' + info0.tf + ' · ' + fmtPct(info0.acc) + ' (خودکار خاموش)', 'ok');
-    return false;
-  }
-  const info = getBestTf();
-  let tf = info.tf;
-  let acc = info.acc;
-  const ranks = info.ranks || [];
-
-  if (!tf) {
-    toast('هنوز بهترین TF مشخص نیست', 'er');
-    return false;
-  }
-
-  if (!force && (tf === '1m' || tf === '3m' || tf === '5m')) {
-    const alt = ranks.find(function (r) {
-      return ['15m', '30m', '1h', '4h'].indexOf(r.tf) >= 0 &&
-        r.acc >= 0.52 && (acc - r.acc) < 0.12;
-    });
-    if (alt) {
-      console.log('[SMART-TF] prefer higher TF', tf, '→', alt.tf);
-      tf = alt.tf;
-      acc = alt.acc;
-    }
-  }
-
-  // اگر الان 15m هستیم و اختلاف دقت کم است، نپر
-  if (S.tf === '15m' && tf !== '15m' && (acc - (info.ranks.find(function(r){return r.tf==='15m'})||{}).acc || 0) < 0.04) {
-    toast('15m حفظ شد (اختلاف کم با ' + tf + ')', 'ok');
-    updateSmartTfBadge();
-    return true;
-  }
-  if (S.tf === tf) {
-    toast('روی TF مناسب هستی: ' + tf, 'ok');
-    updateSmartTfBadge();
-    return true;
-  }
-
-  if (!force && Date.now() - SmartTF.lastSwitchAt < SmartTF.switchCooldownMs) {
-    return false;
-  }
-
-  try {
-    if (typeof window.setTF === 'function') {
-      window.setTF(tf);
-      SmartTF.lastSwitchAt = Date.now();
-      SmartTF.userLocked = true;
-      saveState();
-      toast('TF → ' + tf + ' · ' + fmtPct(acc), 'ok');
-      console.log('[SMART-TF] switch →', tf, acc);
-      updateSmartTfBadge();
-      return true;
-    }
-  } catch (e) {
-    console.warn('[SMART-TF]', e);
-  }
-  return false;
-}
-
-export function maybeAutoSwitch() {
-  if (SmartTF.userLocked || !SmartTF.autoSwitch || !SmartTF.enabled) return;
-  const gate = isCurrentTfAcceptable();
-  if (!gate.ok && gate.bestTf) {
-    switchToBestTf(false);
-  }
-}
-
-export function lockUserTf() {
-  SmartTF.userLocked = true;
-  SmartTF.autoSwitch = false;
-  saveState();
-}
-
-export function toggleSmartTf() {
-  if (SmartTF.enabled && !SmartTF.autoSwitch) {
-    SmartTF.autoSwitch = true;
-    SmartTF.userLocked = false;
-    toast('سوییچ خودکار TF روشن شد (می‌تواند TF را عوض کند)', 'ok');
-  } else if (SmartTF.enabled && SmartTF.autoSwitch) {
-    SmartTF.enabled = false;
-    SmartTF.autoSwitch = false;
-    SmartTF.userLocked = true;
-    toast('TF هوشمند خاموش', 'ok');
-  } else {
-    SmartTF.enabled = true;
-    SmartTF.autoSwitch = false;
-    SmartTF.userLocked = true;
-    toast('نمایش بهترین TF · سوییچ خودکار خاموش', 'ok');
-  }
-  saveState();
-  updateSmartTfBadge();
-}
-
-export function onBtBestUpdated() {
-  updateSmartTfBadge();
-  maybeAutoSwitch();
-}
-
-export function initSmartTf() {
-  loadState();
-  if (localStorage.getItem('tabdeal_tf_lock_v1') !== 'auto') {
-    SmartTF.autoSwitch = false;
-    SmartTF.userLocked = true;
-    saveState();
-  }
-  fetch('data/backtest_results/summary.json')
-    .then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (j) {
-      if (j) {
-        window.__offlineBtSummary = j;
-        updateSmartTfBadge();
-      }
-    })
-    .catch(function () {});
-
-  setTimeout(function () {
-    updateSmartTfBadge();
-    maybeAutoSwitch();
-  }, 2500);
-
-  // 🔧 هر ۶۰ ثانیه (قبلاً ۹۰) — تا StratEvo سریع‌تر منعکس بشه
-  setInterval(function () {
-    updateSmartTfBadge();
-    maybeAutoSwitch();
-  }, 60000);
-
-  setTimeout(function () {
-    const el = document.getElementById('smartTfBadge');
-    if (!el) return;
-    el.onclick = function (e) {
-      e.preventDefault();
-      switchToBestTf(true);
-    };
-    el.oncontextmenu = function (e) {
-      e.preventDefault();
-      toggleSmartTf();
-    };
-  }, 800);
-
-  // 🔧 گوش دادن به آپدیت StratEvo
-  try {
-    if (typeof window.addEventListener === 'function') {
-      window.addEventListener('STRAT_EVO_UPDATE', function() {
-        updateSmartTfBadge();
-      });
-    }
-  } catch (e) {}
-
-  console.log('[SMART-TF] ready · v2 (StratEvo integrated)');
-}
-
-Object.assign(window, {
-  SmartTF: SmartTF,
-  getBestTf: getBestTf,
-  updateSmartTfBadge: updateSmartTfBadge,
-  switchToBestTf: switchToBestTf,
-  toggleSmartTf: toggleSmartTf,
-  isCurrentTfAcceptable: isCurrentTfAcceptable,
-  onBtBestUpdated: onBtBestUpdated,
-  initSmartTf: initSmartTf,
-  lockUserTf: lockUserTf
-});
-
-export default SmartTF;
-
-
-================================================================================
-FILE: js\lab\strategy-evolver.js
-SIZE: 22969
-SHA256: 1DEC78C6893FE767753841A801A5C09A4CBA821BCC701727AFDB3CCA03A8CFC0
-================================================================================
-/**
- * strategy-evolver.js · v3.1
- * 🔧 v3:
- *   - GAP_MS از 42000 به 1000 (42× سریع‌تر)
- *   - POP_SIZE از 10 به 20 (تنوع بیشتر)
- *   - trainSize/testSize/step نصف شده (ارزیابی سریع‌تر)
- *   - 🆕 محافظت از افت دقت: اگه acc جدید < acc قبلی، جایگزین نکن
- *   - 🆕 ذخیره‌ی تاریخچه‌ی promote/reject برای دیباگ
- * 🛠️ v3.1 (Refinement):
- *   - POP_SIZE از 6 → 12 (رفع local min)
- *   - GAP_MS از 15000 → 10000 (چرخه‌ی سریع‌تر)
- *   - eliteCount=2 + crossoverRate=0.7 (elite retention)
- *   - evaluate: trainSize=40, testSize=10, step=8 (کمی بزرگ‌تر برای نویز کمتر)
- *   - mutationRate implicit بالاتر (احتمال‌های mutate)
- */
-import { S } from '../core/state.js';
-import { toast } from '../core/utils.js';
-import { runWalkForward } from './lab-walkforward.js';
-
-const STORAGE = 'tabdeal_strat_best_v2';
-const POP_KEY = 'tabdeal_strat_pop_v2';
-const HISTORY_KEY = 'tabdeal_strat_history_v1';
-
-const ALL_TFS = ['15m', '30m', '1h', '5m', '4h', '3m', '1d', '1m'];
-const GAP_MS = (typeof window !== "undefined" && window.__TABDEAL_PERF && window.__TABDEAL_PERF.GAP_MS) || 10000;
-const GAP_HIDDEN_MS = (typeof window !== "undefined" && window.__TABDEAL_PERF && window.__TABDEAL_PERF.GAP_HIDDEN_MS) || 60000;
-const GAP_AFTER_PROMOTE_MS = 8000;
-const POP_SIZE = (typeof window !== "undefined" && window.__TABDEAL_PERF && window.__TABDEAL_PERF.POP_SIZE) || 12;
-const ELITE_COUNT = 2;
-const CROSSOVER_RATE = 0.7;
-const MIN_IMPROVEMENT = 0.001; // 0.5% بهبود حداقل
-
-export const StratEvo = {
-  running: false,
-  timer: null,
-  busy: false,
-  tfIdx: 0,
-  lastMsg: '',
-  best: {},
-  pop: {},
-  gen: 0,
-  promotes: 0,
-  rejects: 0,
-  lastEvalMs: 0
-};
-
-function rnd(a, b) { return a + Math.random() * (b - a); }
-function ri(a, b) { return a + Math.floor(Math.random() * (b - a + 1)); }
-function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
-
-function makeIndividual(partial) {
-  partial = partial || {};
-  return {
-    id: partial.id || ('g' + Date.now().toString(36) + ri(10, 99)),
-    name: partial.name || '',
-    minScore: partial.minScore != null ? partial.minScore : +rnd(0.22, 0.48).toFixed(3),
-    onlyStrong: partial.onlyStrong != null ? partial.onlyStrong : Math.random() < 0.35,
-    volW: partial.volW != null ? partial.volW : +rnd(0.85, 1.35).toFixed(3),
-    momW: partial.momW != null ? partial.momW : +rnd(0.7, 1.3).toFixed(3),
-    trendW: partial.trendW != null ? partial.trendW : +rnd(0.7, 1.3).toFixed(3),
-    horizon: partial.horizon != null ? partial.horizon : pick([1, 1, 1, 2]),
-    trainSize: partial.trainSize != null ? partial.trainSize : ri(50, 100),
-    testSize: partial.testSize != null ? partial.testSize : ri(10, 20),
-    rrBias: partial.rrBias != null ? partial.rrBias : +rnd(1.5, 2.8).toFixed(2),
-    acc: partial.acc != null ? partial.acc : null,
-    samples: partial.samples != null ? partial.samples : 0,
-    fitness: partial.fitness != null ? partial.fitness : -1,
-    isElite: !!partial.isElite,
-    at: partial.at || 0
-  };
-}
-
-function labelOf(ind) {
-  if (ind.name) return ind.name;
-  const bits = [];
-  if (ind.onlyStrong) bits.push('STRONG');
-  if (ind.minScore >= 0.4) bits.push('سخت');
-  else if (ind.minScore <= 0.28) bits.push('آزاد');
-  else bits.push('میانه');
-  if (ind.volW >= 1.15) bits.push('حجم↑');
-  if (ind.trendW >= 1.15) bits.push('روند↑');
-  if (ind.momW >= 1.15) bits.push('موم↑');
-  if (ind.horizon > 1) bits.push('H' + ind.horizon);
-  return bits.join('+') || 'ژن';
-}
-
-function seedPop(tf) {
-  const base = [
-    makeIndividual({ name: 'کلاسیک', minScore: 0.28, onlyStrong: false, volW: 1, momW: 1, trendW: 1, trainSize: 60, testSize: 14 }),
-    makeIndividual({ name: 'سخت‌گیر', minScore: 0.40, onlyStrong: false, volW: 1, momW: 1.05, trendW: 1.1, trainSize: 70, testSize: 12 }),
-    makeIndividual({ name: 'فقط-STRONG', minScore: 0.33, onlyStrong: true, volW: 1.05, momW: 1, trendW: 1.1, trainSize: 65, testSize: 14 }),
-    makeIndividual({ name: 'حجم‌محور', minScore: 0.30, onlyStrong: false, volW: 1.28, momW: 0.9, trendW: 1, trainSize: 55, testSize: 16 }),
-    makeIndividual({ name: 'روندمحور', minScore: 0.32, onlyStrong: false, volW: 0.95, momW: 1.0, trendW: 1.3, trainSize: 80, testSize: 12 }),
-    makeIndividual({ name: 'مومنتوم', minScore: 0.30, onlyStrong: false, volW: 1.05, momW: 1.3, trendW: 0.9, trainSize: 50, testSize: 16 }),
-    makeIndividual({ name: 'متعادل-۱', minScore: 0.35, onlyStrong: true, volW: 1.1, momW: 1.1, trendW: 1.1, trainSize: 65, testSize: 14 }),
-    makeIndividual({ name: 'متعادل-۲', minScore: 0.30, onlyStrong: false, volW: 1.15, momW: 1.15, trendW: 0.95, trainSize: 60, testSize: 15 })
-  ];
-  while (base.length < POP_SIZE) base.push(makeIndividual({}));
-  if (tf === '1m' || tf === '3m') {
-    base.forEach(function (ind) {
-      ind.minScore = Math.max(ind.minScore, 0.34);
-      ind.onlyStrong = true;
-    });
-  }
-  return base.slice(0, POP_SIZE);
-}
-
-function loadAll() {
-  try {
-    const b = JSON.parse(localStorage.getItem(STORAGE) || '{}');
-    if (b && typeof b === 'object') StratEvo.best = b;
-  } catch (e) {}
-  try {
-    const p = JSON.parse(localStorage.getItem(POP_KEY) || '{}');
-    if (p && typeof p === 'object') StratEvo.pop = p;
-  } catch (e) {}
-}
-
-function saveAll() {
-  try {
-    localStorage.setItem(STORAGE, JSON.stringify(StratEvo.best));
-    localStorage.setItem(POP_KEY, JSON.stringify(StratEvo.pop));
-  } catch (e) {}
-}
-
-function saveHistory(tf, entry, decision, reason) {
-  try {
-    const hist = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
-    hist.unshift({
-      ts: Date.now(),
-      tf,
-      decision,
-      reason,
-      acc: entry.acc,
-      samples: entry.samples,
-      fitness: entry.fitness,
-      minScore: entry.minScore,
-      onlyStrong: entry.onlyStrong,
-      volW: entry.volW,
-      momW: entry.momW,
-      trendW: entry.trendW,
-      gen: StratEvo.gen
-    });
-    if (hist.length > 200) hist.length = 200;
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(hist));
-  } catch (e) {}
-}
-
-function ensurePop(tf) {
-  if (!StratEvo.pop[tf] || !StratEvo.pop[tf].length) {
-    StratEvo.pop[tf] = seedPop(tf);
-  }
-  return StratEvo.pop[tf];
-}
-
-function fitness(acc, samples, tf) {
-  if (acc == null || !isFinite(acc)) return -1;
-  const minS = (tf === '1m') ? 40 : (tf === '3m') ? 30 : (tf === '5m') ? 25 : (tf === '15m' || tf === '30m') ? 20 : 15;
-  if (samples < minS) return -1;
-  if (acc >= 0.78) return -1;
-  if (acc >= 0.72 && samples < 60) return -1;
-  if (acc >= 0.68 && samples < 40) return -1;
-  if (acc >= 0.64 && samples < 30) return -1;
-  let f = acc * Math.min(1.15, Math.sqrt(samples / (minS * 1.5)));
-  if (tf === '1m') f *= 0.80;
-  else if (tf === '3m') f *= 0.86;
-  else if (tf === '5m') f *= 0.92;
-  else if (tf === '15m') f *= 1.02;
-  else if (tf === '30m') f *= 1.04;
-  else if (tf === '1h') f *= 1.05;
-  return f;
-}
-
-function mutate(parent) {
-  const c = makeIndividual(parent);
-  c.id = 'm' + Date.now().toString(36) + ri(10, 99);
-  c.name = '';
-  c.acc = null;
-  c.fitness = -1;
-  c.isElite = false;
-  const p = Math.random();
-  if (p < 0.2) c.minScore = +Math.max(0.18, Math.min(0.52, c.minScore + rnd(-0.06, 0.06))).toFixed(3);
-  if (p < 0.35) c.onlyStrong = Math.random() < 0.5 ? c.onlyStrong : !c.onlyStrong;
-  if (p < 0.5) c.volW = +Math.max(0.7, Math.min(1.45, c.volW + rnd(-0.12, 0.12))).toFixed(3);
-  if (p < 0.65) c.momW = +Math.max(0.6, Math.min(1.45, c.momW + rnd(-0.12, 0.12))).toFixed(3);
-  if (p < 0.8) c.trendW = +Math.max(0.6, Math.min(1.45, c.trendW + rnd(-0.12, 0.12))).toFixed(3);
-  if (Math.random() < 0.25) c.horizon = pick([1, 1, 2]);
-  if (Math.random() < 0.3) c.trainSize = ri(48, 110);
-  if (Math.random() < 0.3) c.testSize = ri(10, 22);
-  if (Math.random() < 0.2) c.rrBias = +rnd(1.4, 3.0).toFixed(2);
-  return c;
-}
-
-function crossover(a, b) {
-  if (Math.random() > CROSSOVER_RATE) return makeIndividual(a);
-  return makeIndividual({
-    minScore: Math.random() < 0.5 ? a.minScore : b.minScore,
-    onlyStrong: Math.random() < 0.5 ? a.onlyStrong : b.onlyStrong,
-    volW: +((a.volW + b.volW) / 2 + rnd(-0.05, 0.05)).toFixed(3),
-    momW: Math.random() < 0.5 ? a.momW : b.momW,
-    trendW: Math.random() < 0.5 ? a.trendW : b.trendW,
-    horizon: Math.random() < 0.5 ? a.horizon : b.horizon,
-    trainSize: Math.round((a.trainSize + b.trainSize) / 2),
-    testSize: Math.round((a.testSize + b.testSize) / 2),
-    rrBias: +((a.rrBias + b.rrBias) / 2).toFixed(2)
-  });
-}
-
-function fmtPct(x) {
-  if (x == null || !isFinite(x)) return '—';
-  return (x * 100).toFixed(1) + '%';
-}
-
-async function fetchCandles(tf) {
-  if (S.candles && S.tf === tf && S.candles.length >= 80) return S.candles;
-  try {
-    const url = 'https://fapi.binance.com/fapi/v1/klines?symbol=' +
-      encodeURIComponent(S.symbol || 'BTCUSDT') +
-      '&interval=' + encodeURIComponent(tf) + '&limit=220';
-    const r = await fetch(url);
-    if (!r.ok) return null;
-    const raw = await r.json();
-    return raw.map(function (k) {
-      return {
-        t: k[0] / 1000, o: +k[1], h: +k[2], l: +k[3], c: +k[4], close: +k[4],
-        v: +k[5], volume: +k[5]
-      };
-    });
-  } catch (e) {
-    return null;
-  }
-}
-
-async function evaluate(tf, ind) {
-  const candles = await fetchCandles(tf);
-  if (!candles || candles.length < 80) return null;
-
-  const prev = window.__stratEvoParams;
-  window.__stratEvoParams = {
-    minScore: ind.minScore,
-    onlyStrong: ind.onlyStrong,
-    volW: ind.volW,
-    momW: ind.momW,
-    trendW: ind.trendW,
-    id: ind.id
-  };
-
-  let result = null;
-  const t0 = performance.now();
-  try {
-    // 🛠️ v3.1: trainSize/testSize/step کمی بزرگ‌تر برای نویز کمتر
-    result = runWalkForward(candles, {
-      horizon: ind.horizon || 1,
-      trainSize: 40,
-      testSize: 10,
-      step: 8,
-      tf: tf
-    });
-  } catch (e) {
-    console.warn('[STRAT-EVO] WF', e);
-  }
-  StratEvo.lastEvalMs = Math.round(performance.now() - t0);
-  window.__stratEvoParams = prev;
-
-  if (!result || !result.ok || !result.summary) return null;
-  const acc = result.summary.direction_accuracy != null
-    ? result.summary.direction_accuracy : result.summary.accuracy;
-  const samples = result.summary.samples || 0;
-  const fit = fitness(acc, samples, tf);
-  ind.acc = acc;
-  ind.samples = samples;
-  ind.fitness = fit;
-  ind.at = Date.now();
-  ind.name = labelOf(ind);
-  ind.evalMs = StratEvo.lastEvalMs;
-  return ind;
-}
-
-function announce(tf, entry, prevAcc) {
-  const msg = tf + ' · «' + entry.name + '» · ' + fmtPct(entry.acc) +
-    (prevAcc != null ? ' (قبلی ' + fmtPct(prevAcc) + ')' : '') +
-    ' · gen ' + StratEvo.gen;
-  StratEvo.lastMsg = msg;
-  try { toast('🧬 ' + msg, 'ok'); } catch (e) {}
-  console.log('[STRAT-EVO]', msg, entry);
-
-  let bar = document.getElementById('stratEvoBanner');
-  if (!bar) {
-    bar = document.createElement('div');
-    bar.id = 'stratEvoBanner';
-    bar.style.cssText = 'position:fixed;top:52px;left:50%;transform:translateX(-50%);z-index:9999;' +
-      'background:#1a3a2a;color:#9fdfb0;border:1px solid #3d8b5f;padding:8px 16px;border-radius:10px;' +
-      'font-size:12px;font-weight:700;box-shadow:0 4px 20px rgba(0,0,0,.4);max-width:92%;text-align:center';
-    document.body.appendChild(bar);
-  }
-  bar.textContent = '🧬 ' + msg;
-  bar.style.display = 'block';
-  clearTimeout(bar._hide);
-  bar._hide = setTimeout(function () { bar.style.display = 'none'; }, 14000);
-
-  const el = document.getElementById('stratEvoBadge');
-  if (el) {
-    el.textContent = tf + ' · ' + entry.name + ' · ' + fmtPct(entry.acc);
-    el.title = msg;
-    el.style.display = '';
-  }
-}
-
-function promoteIfBetter(tf, ind) {
-  if (!ind || ind.fitness < 0) {
-    saveHistory(tf, ind || {}, 'reject', 'fitness<0');
-    return false;
-  }
-
-  const prev = StratEvo.best[tf];
-  const prevAcc = prev && prev.acc != null ? prev.acc : null;
-  const prevFit = prev && prev.fitness != null ? prev.fitness : null;
-
-  if (ind.acc >= 0.80) {
-    saveHistory(tf, ind, 'reject', 'acc>=0.80 (overfit)');
-    StratEvo.rejects++;
-    return false;
-  }
-  if (ind.acc >= 0.72 && ind.samples < 50) {
-    saveHistory(tf, ind, 'reject', 'acc>=0.72 samples<50');
-    StratEvo.rejects++;
-    return false;
-  }
-
-  if (prev && prevAcc != null) {
-    if (ind.acc < prevAcc + MIN_IMPROVEMENT) {
-      saveHistory(tf, ind, 'reject',
-        'acc ' + fmtPct(ind.acc) + ' < قبلی ' + fmtPct(prevAcc) + ' + ' + (MIN_IMPROVEMENT * 100).toFixed(1) + '%');
-      StratEvo.rejects++;
-      return false;
-    }
-    if (prevFit != null && ind.fitness < prevFit + 0.003) {
-      saveHistory(tf, ind, 'reject',
-        'fitness ' + ind.fitness.toFixed(3) + ' < قبلی ' + prevFit.toFixed(3) + ' + 0.003');
-      StratEvo.rejects++;
-      return false;
-    }
-  }
-
-  StratEvo.best[tf] = Object.assign({}, ind, { tf: tf });
-  try {
-    if (typeof window.applyBestGenomeToLab === 'function') {
-      window.applyBestGenomeToLab(tf, StratEvo.best[tf]);
-    }
-  } catch (eBr) {}
-  StratEvo.promotes++;
-  saveAll();
-  saveHistory(tf, ind, 'promote', 'better');
-  announce(tf, StratEvo.best[tf], prevAcc);
-
-  try {
-    const pol = (window.getResearchPolicy && window.getResearchPolicy()) || window.__rwPolicy || {};
-    if (ind.acc >= 0.55 && (tf === '15m' || tf === '30m' || tf === '1h' || tf === '4h' || !pol.preferTf)) {
-      pol.preferTf = tf;
-    }
-    if (ind.onlyStrong) pol.onlyStrongBias = Math.max(pol.onlyStrongBias || 0, 0.55);
-    if (ind.minScore > 0.34) pol.minScoreBoost = Math.max(pol.minScoreBoost || 0, +(ind.minScore - 0.28).toFixed(3));
-    if (ind.volW > 1.1) pol.volumeWeight = ind.volW;
-    window.__rwPolicy = pol;
-    localStorage.setItem('tabdeal_rw_policy_v1', JSON.stringify(pol));
-  } catch (e) {}
-
-  return true;
-}
-
-async function tickOnce() {
-  if (StratEvo.busy) return;
-  if (typeof document !== 'undefined' && document.hidden) return;
-  StratEvo.busy = true;
-  try {
-    const tf = ALL_TFS[StratEvo.tfIdx % ALL_TFS.length];
-    StratEvo.tfIdx++;
-    const pop = ensurePop(tf);
-
-    const evaluated = pop.filter(function (x) { return x.fitness >= 0 && !x.isElite; });
-    const uneval = pop.filter(function (x) { return x.fitness < 0; });
-    const elites = pop.filter(function (x) { return x.isElite; });
-
-    let candidate;
-    const r = Math.random();
-
-    if (uneval.length && r < 0.30) {
-      candidate = uneval[0];
-    } else if (evaluated.length >= 2 && r < 0.60) {
-      evaluated.sort(function (a, b) { return b.fitness - a.fitness; });
-      candidate = crossover(evaluated[0], evaluated[1]);
-    } else if (evaluated.length && r < 0.90) {
-      evaluated.sort(function (a, b) { return b.fitness - a.fitness; });
-      candidate = mutate(evaluated[0]);
-    } else {
-      candidate = makeIndividual({});
-    }
-
-    const done = await evaluate(tf, candidate);
-    if (!done) return;
-
-    // 🛠️ elite retention: نگه‌داشتن ELITE_COUNT بهترین
-    const combined = [...elites, ...evaluated, ...uneval, done];
-    combined.sort(function (a, b) { return (b.fitness || -1) - (a.fitness || -1); });
-
-    const top = combined.slice(0, POP_SIZE);
-    const newElites = top.slice(0, ELITE_COUNT).map(function (x) {
-      return Object.assign({}, x, { isElite: true });
-    });
-    const rest = top.slice(ELITE_COUNT).map(function (x) {
-      return Object.assign({}, x, { isElite: false });
-    });
-    StratEvo.pop[tf] = [...newElites, ...rest];
-    StratEvo.gen++;
-    promoteIfBetter(tf, done);
-    saveAll();
-
-    if (StratEvo.gen % 50 === 0) {
-      console.log('[STRAT-EVO] 📊 gen=' + StratEvo.gen +
-        ' · promotes=' + StratEvo.promotes +
-        ' · rejects=' + StratEvo.rejects +
-        ' · lastEvalMs=' + StratEvo.lastEvalMs + 'ms' +
-        ' · pop=' + StratEvo.pop[tf].length);
-    }
-  } catch (e) {
-    console.warn('[STRAT-EVO]', e);
-  } finally {
-    StratEvo.busy = false;
-  }
-}
-
-async function tickBrainOffload() {
-  // کار سنگین روی Brain پایتون (ویندوز) — مرورگر فقط نتیجه را اعمال می‌کند
-  if (StratEvo.busy) return false;
-  StratEvo.busy = true;
-  try {
-    const fn = (typeof window.fetchBrainStratEvo === 'function')
-      ? window.fetchBrainStratEvo
-      : null;
-    if (!fn) return false;
-    const sym = (S && S.symbol) || 'BTCUSDT';
-    const data = await fn(sym, 8, 12);
-    if (!data || !data.ok) return false;
-    const bestMap = data.best || data.results || {};
-    let applied = 0;
-    Object.keys(bestMap).forEach(function (tf) {
-      const g = bestMap[tf];
-      if (!g) return;
-      const acc = g.accuracy != null ? g.accuracy : (g.acc != null ? g.acc : g.score);
-      if (acc == null || !isFinite(+acc)) return;
-      const ind = {
-        name: g.name || ('brain-' + tf),
-        minScore: g.minScore,
-        onlyStrong: g.onlyStrong,
-        volW: g.volW,
-        momW: g.momW,
-        trendW: g.trendW,
-        acc: +acc > 1 ? +acc / 100 : +acc,
-        samples: g.n || g.samples || 0,
-        fitness: g.score != null ? g.score : +acc,
-        source: 'brain',
-        tf: tf,
-        at: Date.now()
-      };
-      const prev = StratEvo.best[tf];
-      const prevAcc = prev && prev.acc != null ? prev.acc : null;
-      if (prevAcc != null && ind.acc < prevAcc + MIN_IMPROVEMENT) {
-        StratEvo.rejects++;
-        return;
-      }
-      if (ind.acc >= 0.80) return; // overfit guard
-      StratEvo.best[tf] = ind;
-      StratEvo.promotes++;
-      applied++;
-      try {
-        if (typeof window.applyBestGenomeToLab === 'function') {
-          window.applyBestGenomeToLab(tf, ind);
-        }
-      } catch (eA) {}
-    });
-    saveAll();
-    StratEvo.gen++;
-    StratEvo.lastMsg = 'brain-offload · applied=' + applied;
-    console.log('[STRAT-EVO] 🧠 brain-offload · applied=', applied, 'gen=', StratEvo.gen);
-    return applied > 0 || data.ok;
-  } catch (e) {
-    console.warn('[STRAT-EVO] brain-offload fail → fallback local', e && e.message);
-    return false;
-  } finally {
-    StratEvo.busy = false;
-  }
-}
-
-export function startStratEvo() {
-  loadAll();
-  if (StratEvo.running) return;
-  StratEvo.running = true;
-  const loop = async function () {
-    if (!StratEvo.running) return;
-    const before = StratEvo.lastMsg;
-    // اول پایتون؛ اگر Brain پایین بود همان مسیر محلی سبک
-    let usedBrain = false;
-    try { usedBrain = await tickBrainOffload(); } catch (e0) { usedBrain = false; }
-    if (!usedBrain) await tickOnce();
-    let gap = usedBrain ? Math.max(GAP_MS, 35000) : GAP_MS;
-    if (typeof document !== 'undefined' && document.hidden) gap = Math.max(GAP_HIDDEN_MS, 90000);
-    else if (StratEvo.lastMsg && StratEvo.lastMsg !== before) gap = GAP_AFTER_PROMOTE_MS;
-    try {
-      if (S.tf && ALL_TFS.indexOf(S.tf) >= 0 && StratEvo.tfIdx % 3 === 0) {
-        StratEvo.tfIdx = ALL_TFS.indexOf(S.tf);
-      }
-    } catch (e) {}
-    StratEvo.timer = setTimeout(loop, gap);
-  };
-  StratEvo.timer = setTimeout(loop, 4000);
-  console.log('[STRAT-EVO] v3.1 GENETIC FAST · TFs=', ALL_TFS.join(','),
-    'pop=', POP_SIZE, '· elite=', ELITE_COUNT, '· GAP=' + GAP_MS + 'ms');
-  console.log('[STRAT-EVO] 🔒 محافظت از افت دقت: هرگز acc جدید < acc قبلی + ' + (MIN_IMPROVEMENT * 100).toFixed(1) + '% جایگزین نمی‌شود');
-  setTimeout(function () {
-    const el = document.getElementById('stratEvoBadge');
-    if (!el) return;
-    el.style.display = 'inline-block';
-    el.onclick = function () {
-      const all = getAllBestStrats();
-      const keys = Object.keys(all);
-      if (!keys.length) {
-        toast('هنوز استراتژی برتری کشف نشده — صبر کن', 'ok');
-        return;
-      }
-      const lines = keys.map(function (k) {
-        const e = all[k];
-        return k + ' · ' + (e.name || '') + ' · ' + fmtPct(e.acc);
-      });
-      toast('🧬 ' + lines.slice(0, 4).join(' | '), 'ok');
-      console.log('[STRAT-EVO] best', all);
-    };
-  }, 1500);
-}
-
-export function stopStratEvo() {
-  StratEvo.running = false;
-  if (StratEvo.timer) clearTimeout(StratEvo.timer);
-  StratEvo.timer = null;
-}
-
-export function getBestStrat(tf) {
-  loadAll();
-  return StratEvo.best[tf] || null;
-}
-
-export function getAllBestStrats() {
-  loadAll();
-  return Object.assign({}, StratEvo.best);
-}
-
-export function getStratPopulation(tf) {
-  loadAll();
-  return (StratEvo.pop && StratEvo.pop[tf]) || [];
-}
-
-export function getStratHistory() {
-  try {
-    return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
-  } catch (e) { return []; }
-}
-
-export function getStratStats() {
-  return {
-    gen: StratEvo.gen,
-    promotes: StratEvo.promotes,
-    rejects: StratEvo.rejects,
-    lastEvalMs: StratEvo.lastEvalMs,
-    best: getAllBestStrats()
-  };
-}
-
-try {
-  window.StratEvo = StratEvo;
-  window.startStratEvo = startStratEvo;
-  window.stopStratEvo = stopStratEvo;
-  window.getBestStrat = getBestStrat;
-  window.getAllBestStrats = getAllBestStrats;
-  window.getStratPopulation = getStratPopulation;
-  window.getStratHistory = getStratHistory;
-  window.getStratStats = getStratStats;
-} catch (e) {}
-
-export function applyActiveStrategy(tf) {
-  tf = tf || (typeof S !== 'undefined' && S.tf) || '15m';
-  loadAll();
-  const best = StratEvo.best[tf];
-  if (!best || best.acc == null || best.acc < 0.50) {
-    const order = ['15m', '30m', '1h', '5m', '4h', '3m', '1d', '1m'];
-    let fallback = null;
-    let fallbackTf = null;
-    for (let i = 0; i < order.length; i++) {
-      const b = StratEvo.best[order[i]];
-      if (b && b.acc != null && b.acc >= 0.52) {
-        fallback = b;
-        fallbackTf = order[i];
-        break;
-      }
-    }
-    if (!fallback) {
-      window.__stratEvoParams = null;
-      window.__stratEvoActive = null;
-      return null;
-    }
-    window.__stratEvoParams = {
-      minScore: fallback.minScore,
-      onlyStrong: !!fallback.onlyStrong,
-      volW: fallback.volW,
-      momW: fallback.momW,
-      trendW: fallback.trendW,
-      rrBias: fallback.rrBias,
-      horizon: fallback.horizon,
-      id: fallback.id,
-      tf: fallbackTf,
-      acc: fallback.acc,
-      name: fallback.name,
-      active: true,
-      source: 'fallback:' + fallbackTf
-    };
-    window.__stratEvoActive = window.__stratEvoParams;
-    return window.__stratEvoParams;
-  }
-  window.__stratEvoParams = {
-    minScore: best.minScore,
-    onlyStrong: !!best.onlyStrong,
-    volW: best.volW,
-    momW: best.momW,
-    trendW: best.trendW,
-    rrBias: best.rrBias,
-    horizon: best.horizon,
-    id: best.id,
-    tf: tf,
-    acc: best.acc,
-    name: best.name,
-    samples: best.samples,
-    active: true,
-    source: 'best:' + tf
-  };
-  window.__stratEvoActive = window.__stratEvoParams;
-  return window.__stratEvoParams;
-}
-
-try {
-  window.StratEvo = StratEvo;
-  window.applyActiveStrategy = applyActiveStrategy;
-} catch (e) {}
-
-
-================================================================================
-FILE: js\lab\strat-evo-bridge.js
-SIZE: 3906
-SHA256: 7145654DAFE43F83753278C6D1A4AFB1247681C9E9811947098108C9121E92C4
-================================================================================
-/**
- * strat-evo-bridge.js
- * اتصال نرم بهترین ژنوم StratEvo هر TF → وزن Lab همان TF
- * سبک · بدون ریست تستر · بدون کار سنگین در UI thread بیش از حد
- */
-import { S } from '../core/state.js';
-
-const APPLY_KEY = 'bitking_strat_lab_bridge_v1';
-
-/** نگاشت وزن ژنوم به نام موتورهای Lab */
-const MAP = {
-  volW: ['حجم', 'CVD/Flow', 'VWAP', 'نهنگ / Whale', 'Bookt', 'BooktStrong'],
-  momW: ['تکنیکال', 'آمار / ML', 'پیش‌بینی کندل', 'PatternSim'],
-  trendW: ['ساختار بازار', 'S/R Levels', 'MTF Confluence', 'HMM Regime', 'Fibonacci', 'Bollinger']
-};
-
-function loadApplied() {
-  try { return JSON.parse(localStorage.getItem(APPLY_KEY) || '{}') || {}; } catch (e) { return {}; }
-}
-function saveApplied(o) {
-  try { localStorage.setItem(APPLY_KEY, JSON.stringify(o)); } catch (e) {}
-}
-
-/**
- * اعمال نرم ژنوم برتر TF فعلی روی LAB.engineWeights
- * @returns {object|null}
- */
-export function applyBestGenomeToLab(tf, genome) {
-  try {
-    tf = tf || (S && S.tf) || '15m';
-    if (!genome) {
-      if (typeof window.getBestStrat === 'function') genome = window.getBestStrat(tf);
-      else if (window.StratEvo && window.StratEvo.best) genome = window.StratEvo.best[tf];
-    }
-    if (!genome || genome.acc == null) return null;
-    // حداقل کیفیت
-    if (genome.acc < 0.52) return null;
-    if ((genome.samples || 0) < 20 && genome.acc < 0.58) return null;
-
-    const LAB = (typeof window !== 'undefined' && window.LAB) ? window.LAB : null;
-    // اگر LAB.engineWeights نیست بساز
-    if (typeof window !== 'undefined') {
-      if (!window.LAB) window.LAB = {};
-      if (!window.LAB.engineWeights) window.LAB.engineWeights = {};
-    }
-    const ew = window.LAB.engineWeights;
-
-    const blend = 0.35; // نرم — ۳۵٪ ژنوم، ۶۵٪ قبلی
-    const touch = function (names, factor) {
-      (names || []).forEach(function (name) {
-        const prev = ew[name] || { weight: 1, samples: 0, acc: 0.5 };
-        const w0 = Number(prev.weight) || 1;
-        const w1 = Math.max(0.45, Math.min(1.85, factor));
-        const nw = w0 * (1 - blend) + w1 * blend;
-        ew[name] = {
-          weight: +nw.toFixed(4),
-          samples: Math.max(prev.samples || 0, genome.samples || 0),
-          acc: genome.acc,
-          source: 'strat-evo',
-          tf: tf,
-          at: Date.now()
-        };
-      });
-    };
-
-    touch(MAP.volW, genome.volW != null ? genome.volW : 1);
-    touch(MAP.momW, genome.momW != null ? genome.momW : 1);
-    touch(MAP.trendW, genome.trendW != null ? genome.trendW : 1);
-
-    // آستانه سخت‌گیری روی Lab
-    try {
-      window.LAB.stratGate = {
-        tf: tf,
-        minScore: genome.minScore,
-        onlyStrong: !!genome.onlyStrong,
-        horizon: genome.horizon || 1,
-        acc: genome.acc,
-        name: genome.name || '',
-        at: Date.now()
-      };
-    } catch (eG) {}
-
-    const rec = loadApplied();
-    rec[tf] = {
-      acc: genome.acc,
-      name: genome.name,
-      at: Date.now(),
-      volW: genome.volW,
-      momW: genome.momW,
-      trendW: genome.trendW
-    };
-    saveApplied(rec);
-
-    console.log('[STRAT→LAB] applied', tf, genome.name || '', 'acc=', ((genome.acc || 0) * 100).toFixed(1) + '%', {
-      volW: genome.volW, momW: genome.momW, trendW: genome.trendW, minScore: genome.minScore
-    });
-    return rec[tf];
-  } catch (e) {
-    console.warn('[STRAT→LAB]', e);
-    return null;
-  }
-}
-
-/** برای TF فعلی از best ذخیره‌شده */
-export function syncCurrentTfGenome() {
-  try {
-    const tf = (S && S.tf) || '15m';
-    return applyBestGenomeToLab(tf, null);
-  } catch (e) { return null; }
-}
-
-if (typeof window !== 'undefined') {
-  window.applyBestGenomeToLab = applyBestGenomeToLab;
-  window.syncCurrentTfGenome = syncCurrentTfGenome;
-}
-
-
-
-================================================================================
-FILE: js\lab\strict-quality.js
-SIZE: 6756
-SHA256: 5F986C0C4BAEC566ADED68829379027AEA3545B12016D1CEB8209ACA13DF27C2
-================================================================================
-/**
- * strict-quality.js
- * حالت Strict Quality — فیلتر سخت‌گیرانه روی سیگنال نهایی
- *
- * وقتی فعال باشد:
- * - OOS floor بالاتر
- * - حداقل توافق موتورها بالاتر
- * - confidence حداقل بالاتر
- * - فقط سیگنال‌های با تأیید چندلایه عبور می‌کنند
- * - Meta و Precision هر دو سخت‌تر می‌شوند
- */
-
-const STORAGE_KEY = 'bitking_strict_quality_v1';
-
-export const StrictQuality = {
-  enabled: false,
-  // آستانه‌های سخت
-  oosFloor: 0.575,          // بالاتر از حالت عادی (0.552)
-  minAgree: 0.62,           // توافق حداقل
-  minConfidence: 58,        // conf حداقل برای اجازه معامله
-  minStrongConf: 68,        // برای STRONG
-  minAbsDir: 0.18,          // |dir| حداقل
-  requireMetaTradable: true,
-  requireBooktNotAvoid: true,
-  maxDispersion: 0.55,      // پراکندگی آراء نباید خیلی زیاد باشد
-  version: '1.0.0'
-};
-
-function load() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return;
-    const o = JSON.parse(raw);
-    if (typeof o.enabled === 'boolean') StrictQuality.enabled = o.enabled;
-  } catch (e) {}
-}
-
-function save() {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({
-      enabled: StrictQuality.enabled,
-      at: Date.now()
-    }));
-  } catch (e) {}
-}
-
-load();
-
-export function setStrictQuality(on) {
-  StrictQuality.enabled = !!on;
-  save();
-  try {
-    if (typeof window !== 'undefined') {
-      window.__strictQuality = StrictQuality.enabled;
-      const btn = document.getElementById('strictQualityBtn');
-      if (btn) {
-        btn.textContent = StrictQuality.enabled ? '🔒 Strict ON' : 'Strict OFF';
-        btn.style.background = StrictQuality.enabled ? '#5c1a2a' : '';
-        btn.style.borderColor = StrictQuality.enabled ? '#e85a5a' : '';
-        btn.style.color = StrictQuality.enabled ? '#ffb4b4' : '';
-      }
-      const badge = document.getElementById('strictQualityBadge');
-      if (badge) {
-        badge.style.display = StrictQuality.enabled ? 'inline-block' : 'none';
-      }
-    }
-  } catch (e) {}
-  console.log('[STRICT] mode =', StrictQuality.enabled ? 'ON' : 'OFF');
-  return StrictQuality.enabled;
-}
-
-export function toggleStrictQuality() {
-  return setStrictQuality(!StrictQuality.enabled);
-}
-
-export function isStrictOn() {
-  return !!StrictQuality.enabled;
-}
-
-/**
- * فیلتر نهایی روی سیگنال (بعد از Meta و Precision)
- * ctx: {
- *   side, confidence, agree, dir, metaTradable, metaP,
- *   booktDecision, oosAcc, oosN, dispersion, regime
- * }
- * خروجی: { allow, side, confidence, reason, strictApplied }
- */
-export function applyStrictFilter(ctx) {
-  if (!StrictQuality.enabled) {
-    return {
-      allow: true,
-      side: ctx.side,
-      confidence: ctx.confidence,
-      reason: ctx.reason || '',
-      strictApplied: false
-    };
-  }
-
-  const side = String(ctx.side || 'NO_TRADE').toUpperCase();
-  const conf = Number(ctx.confidence) || 0;
-  const agree = Number(ctx.agree) || 0;
-  const dir = Number(ctx.dir) || 0;
-  const absDir = Math.abs(dir);
-  const oosAcc = ctx.oosAcc != null ? Number(ctx.oosAcc) : null;
-  const oosN = ctx.oosN != null ? Number(ctx.oosN) : 0;
-  const dispersion = ctx.dispersion != null ? Number(ctx.dispersion) : 0;
-  const bookt = String(ctx.booktDecision || '').toUpperCase();
-  const metaTradable = ctx.metaTradable !== false;
-
-  const reasons = [];
-
-  // 1) Meta باید tradable باشد
-  if (StrictQuality.requireMetaTradable && !metaTradable) {
-    return {
-      allow: false,
-      side: 'NO_TRADE',
-      confidence: Math.min(conf, 40),
-      reason: 'Strict · Meta gate blocked',
-      strictApplied: true
-    };
-  }
-
-  // 2) OOS — fail closed: Strict must never pass without sufficient, valid evidence.
-  if (oosAcc == null || !Number.isFinite(oosAcc) || oosAcc < 0 || oosAcc > 1 || oosN < 18) {
-    return {
-      allow: false,
-      side: 'NO_TRADE',
-      confidence: Math.min(conf, 38),
-      reason: `Strict · OOS evidence insufficient/invalid (n=${oosN})`,
-      strictApplied: true
-    };
-  }
-  if (oosAcc < StrictQuality.oosFloor) {
-    return {
-      allow: false,
-      side: 'NO_TRADE',
-      confidence: Math.min(conf, 42),
-      reason: `Strict · OOS ${(oosAcc * 100).toFixed(1)}% < ${(StrictQuality.oosFloor * 100).toFixed(1)}%`,
-      strictApplied: true
-    };
-  }
-
-  // 3) توافق
-  if (agree < StrictQuality.minAgree) {
-    return {
-      allow: false,
-      side: 'NO_TRADE',
-      confidence: Math.min(conf, 45),
-      reason: `Strict · agree ${(agree * 100).toFixed(0)}% < ${(StrictQuality.minAgree * 100).toFixed(0)}%`,
-      strictApplied: true
-    };
-  }
-
-  // 4) قدرت جهت
-  if (absDir < StrictQuality.minAbsDir && !side.includes('STRONG')) {
-    return {
-      allow: false,
-      side: 'NO_TRADE',
-      confidence: Math.min(conf, 46),
-      reason: `Strict · |dir| ${absDir.toFixed(2)} ضعیف`,
-      strictApplied: true
-    };
-  }
-
-  // 5) confidence
-  const needConf = side.includes('STRONG') ? StrictQuality.minStrongConf : StrictQuality.minConfidence;
-  if (conf < needConf) {
-    return {
-      allow: false,
-      side: 'NO_TRADE',
-      confidence: conf,
-      reason: `Strict · conf ${conf} < ${needConf}`,
-      strictApplied: true
-    };
-  }
-
-  // 6) BookT AVOID
-  if (StrictQuality.requireBooktNotAvoid && bookt.includes('AVOID')) {
-    return {
-      allow: false,
-      side: 'NO_TRADE',
-      confidence: Math.min(conf, 44),
-      reason: 'Strict · BookT AVOID',
-      strictApplied: true
-    };
-  }
-
-  // 7) پراکندگی بالا
-  if (dispersion > StrictQuality.maxDispersion) {
-    return {
-      allow: false,
-      side: 'NO_TRADE',
-      confidence: Math.min(conf, 48),
-      reason: `Strict · dispersion ${dispersion.toFixed(2)} بالا`,
-      strictApplied: true
-    };
-  }
-
-  // 8) اگر به اینجا رسید، اجازه بده ولی در حالت Strict کمی conf را محافظه‌کارانه نگه دار
-  let finalConf = conf;
-  if (side.includes('STRONG') && conf < 72) {
-    finalConf = Math.min(conf, 70);
-  }
-
-  return {
-    allow: true,
-    side,
-    confidence: finalConf,
-    reason: (ctx.reason || '') + ' · Strict OK',
-    strictApplied: true
-  };
-}
-
-// UI helper
-export function initStrictQualityUI() {
-  try {
-    setStrictQuality(StrictQuality.enabled); // sync button state
-  } catch (e) {}
-}
-
-if (typeof window !== 'undefined') {
-  window.StrictQuality = StrictQuality;
-  window.setStrictQuality = setStrictQuality;
-  window.toggleStrictQuality = toggleStrictQuality;
-  window.isStrictOn = isStrictOn;
-  window.applyStrictFilter = applyStrictFilter;
-}
-
-
-
-================================================================================
-FILE: js\lab\system-detective.js
-SIZE: 12116
-SHA256: 4AA581F4980D03C181AA341DCC8AEEFB9BECA020CF7215D3DC1166B39D3C968D
-================================================================================
-/**
- * system-detective.js — کارآگاه سیستم
- * مسئول نظارت بر کل ترمینال: یادگیری، بک‌تست، داده، نشت کیفیت
- * چراغ: سبز = سالم | زرد = نقص | قرمز = بحرانی
- */
-
-import { S } from '../core/state.js';
-import { toast } from '../core/utils.js';
-
-const STORAGE_DET = 'tabdeal_detective_v1';
-const STORAGE_LEARN = 'tabdeal_rw_learn_v1';
-const STORAGE_BT = 'tabdeal_bt_best_v1';
-
-export const Detective = {
-  issues: [],       // { id, level, area, title, detail, at, fixed? }
-  status: 'green',  // green | yellow | red
-  timer: null,
-  running: false,
-  lastAuditAt: 0
-};
-
-function loadIssues() {
-  try {
-    const raw = localStorage.getItem(STORAGE_DET);
-    if (raw) {
-      const o = JSON.parse(raw);
-      if (Array.isArray(o.issues)) Detective.issues = o.issues.slice(0, 80);
-      if (o.status) Detective.status = o.status;
-    }
-  } catch (e) {}
-}
-
-function saveIssues() {
-  try {
-    localStorage.setItem(STORAGE_DET, JSON.stringify({
-      issues: Detective.issues.slice(0, 80),
-      status: Detective.status,
-      at: Date.now()
-    }));
-  } catch (e) {}
-}
-
-function addIssue(level, area, title, detail) {
-  const id = area + ':' + title;
-  // جلوگیری از تکراری پشت‌سرهم
-  const exists = Detective.issues.find(function (x) {
-    return x.id === id && (Date.now() - x.at) < 120000;
-  });
-  if (exists) return;
-  Detective.issues.unshift({
-    id: id,
-    level: level, // warn | crit | info
-    area: area,
-    title: title,
-    detail: detail || '',
-    at: Date.now()
-  });
-  if (Detective.issues.length > 80) Detective.issues.length = 80;
-  saveIssues();
-}
-
-function clearStale() {
-  // مسائل قدیمی‌تر از ۶ ساعت را کم‌رنگ نگه می‌داریم ولی پاک نمی‌کنیم همه را
-  const day = 24 * 3600 * 1000;
-  Detective.issues = Detective.issues.filter(function (x) {
-    return (Date.now() - x.at) < day;
-  });
-}
-
-/** ممیزی کامل */
-export function runDetectiveAudit() {
-  clearStale();
-  const found = [];
-
-  // 1) داده کندل
-  const candles = (S && S.candles) || [];
-  if (candles.length < 60) {
-    found.push({ level: 'crit', area: 'داده', title: 'کندل ناکافی', detail: 'تعداد کندل=' + candles.length + ' — بک‌تست/یادگیری ضعیف می‌شود' });
-  } else if (candles.length < 100) {
-    found.push({ level: 'warn', area: 'داده', title: 'کندل کم', detail: 'تعداد=' + candles.length + ' — برای WF پایدارتر ۳۰۰ کندل بهتر است' });
-  }
-
-  // 2) قیمت زنده
-  if (!(S && S.last > 0)) {
-    found.push({ level: 'crit', area: 'بازار', title: 'قیمت زنده نیست', detail: 'S.last نامعتبر — تیکر/وب‌سوکت را چک کنید' });
-  }
-
-  // 3) یادگیری Worker — فقط هشدار واقعی، بدون اسپم «به کتابخانه مراجعه کنید»
-  let learn = null;
-  try {
-    const raw = localStorage.getItem(STORAGE_LEARN);
-    if (raw) learn = JSON.parse(raw);
-  } catch (e) {}
-  if (!learn || !learn.stats) {
-    // فقط info، نه warn زرد دائمی
-    found.push({ level: 'info', area: 'یادگیری', title: 'آموزش هنوز شروع نشده', detail: 'اختیاری: WORKER را روشن کنید' });
-  } else {
-    const st = learn.stats;
-    const last = st.lastOos;
-    const best = st.bestOos;
-    // اگر بهترین تاریخچه خوب است، یک OOS بد اخیر فقط اطلاع است نه زرد دائمی
-    if (last != null && last < 0.40 && (st.experiments || 0) >= 8) {
-      if (best != null && best >= 0.55) {
-        found.push({ level: 'info', area: 'یادگیری', title: 'آخرین OOS ضعیف (مقطعی)', detail: 'آخرین=' + (last * 100).toFixed(1) + '% · بهترین=' + (best * 100).toFixed(1) + '% — سیستم بهترین را نگه می‌دارد' });
-      } else if (best == null || best < 0.48) {
-        found.push({ level: 'warn', area: 'یادگیری', title: 'OOS ضعیف پایدار', detail: 'آخرین=' + (last * 100).toFixed(1) + '% · بهترین=' + (best != null ? (best * 100).toFixed(1) + '%' : '—') });
-      }
-    }
-  }
-
-  // 4) BT بهترین‌ها — پاکسازی خودکار نتایج ضعیف (نه فقط هشدار)
-  let best = {};
-  try {
-    const raw = localStorage.getItem(STORAGE_BT);
-    if (raw) best = JSON.parse(raw) || {};
-  } catch (e) {}
-  let purged = 0;
-  Object.keys(best).forEach(function (k) {
-    const e = best[k];
-    if (!e || typeof e !== 'object') return;
-    const acc = e.accuracy != null ? e.accuracy : (e.summary && e.summary.direction_accuracy);
-    const n = e.samples || (e.summary && e.summary.samples) || 0;
-    if (acc != null && acc < 0.40) {
-      delete best[k];
-      purged++;
-    } else if (n > 0 && n < 5 && acc != null && acc > 0.90) {
-      found.push({ level: 'info', area: 'بک‌تست', title: 'دقت بالا با نمونه کم: ' + (e.tf || k), detail: 'n=' + n + ' — ناپایدار ممکن است' });
-    }
-  });
-  if (purged > 0) {
-    try { localStorage.setItem(STORAGE_BT, JSON.stringify(best)); } catch (e) {}
-    found.push({ level: 'info', area: 'بک‌تست', title: 'پاکسازی خودکار', detail: purged + ' نتیجه ضعیف از حافظه حذف شد' });
-  }
-
-  // 5) توابع حیاتی
-  const need = ['runWalkForward', 'setBacktestSticker', 'toggleBTScan', 'toggleWorkerLearning'];
-  need.forEach(function (fn) {
-    if (typeof window[fn] !== 'function') {
-      found.push({ level: 'crit', area: 'سیستم', title: 'تابع موجود نیست: ' + fn, detail: 'ماژول لود نشده — Hard Refresh کنید' });
-    }
-  });
-
-  // 6) KB — فقط اگر واقعاً بعد از بوت هنوز لود نشده
-  try {
-    const rw = window.ResearchWorker;
-    const kbOk = rw && (rw.loaded === true || (rw.kb && rw.kb.sources && rw.kb.sources.length));
-    if (rw && !kbOk && Date.now() - (window.__detBootAt || Date.now()) > 8000) {
-      found.push({ level: 'info', area: 'دانش', title: 'KB در انتظار', detail: 'اگر RW باز شد و منابع دیدید، مشکلی نیست' });
-    }
-  } catch (e) {}
-
-  // هر ممیزی: لیست را از نو می‌سازیم (هشدارهای قدیمی منقضی حذف می‌شوند)
-  Detective.issues = found.map(function (f) {
-    return {
-      id: f.area + ':' + f.title,
-      level: f.level,
-      area: f.area,
-      title: f.title,
-      detail: f.detail || '',
-      at: Date.now()
-    };
-  });
-
-  const active = Detective.issues.filter(function (x) {
-    return x.level === 'crit' || x.level === 'warn';
-  });
-  const hasCrit = active.some(function (x) { return x.level === 'crit'; });
-  const hasWarn = active.some(function (x) { return x.level === 'warn'; });
-  Detective.status = hasCrit ? 'red' : (hasWarn ? 'yellow' : 'green');
-  Detective.lastAuditAt = Date.now();
-  saveIssues();
-  updateDetectiveLight();
-  return { status: Detective.status, issues: Detective.issues, all: Detective.issues };
-}
-
-export function updateDetectiveLight() {
-  const el = document.getElementById('detLight');
-  if (!el) return;
-  el.classList.remove('green', 'yellow', 'red');
-  el.classList.add(Detective.status || 'green');
-  const lab = document.getElementById('detLightLabel');
-  if (lab) {
-    lab.textContent = Detective.status === 'green' ? 'سالم' :
-      Detective.status === 'yellow' ? 'هشدار' : 'نقص';
-  }
-  const meta = document.getElementById('detLightMeta');
-  if (meta) {
-    const n = Detective.issues.filter(function (x) {
-      return (Date.now() - x.at) < 30 * 60 * 1000;
-    }).length;
-    meta.textContent = n ? (n + ' مورد') : '';
-  }
-}
-
-export function openDetectivePanel() {
-  runDetectiveAudit();
-  const modal = document.getElementById('detectiveModal');
-  if (modal) modal.style.display = 'flex';
-  renderDetectivePanel();
-}
-
-export function closeDetectivePanel() {
-  const modal = document.getElementById('detectiveModal');
-  if (modal) modal.style.display = 'none';
-}
-
-export function renderDetectivePanel() {
-  const box = document.getElementById('detIssues');
-  const st = document.getElementById('detStatusLine');
-  if (st) {
-    const map = { green: 'سبز — سیستم سالم', yellow: 'زرد — نقص/هشدار', red: 'قرمز — مشکل جدی' };
-    st.textContent = 'وضعیت کارآگاه: ' + (map[Detective.status] || Detective.status) +
-      ' · آخرین ممیزی: ' + (Detective.lastAuditAt ? new Date(Detective.lastAuditAt).toLocaleTimeString('fa-IR') : '—');
-  }
-  if (!box) return;
-  if (!Detective.issues.length) {
-    box.innerHTML = '<div class="rw-card" style="border-color:#166534">نقایصی ثبت نشده — سیستم از نظر کارآگاه سالم است.</div>';
-    return;
-  }
-  box.innerHTML = Detective.issues.slice(0, 40).map(function (x) {
-    const col = x.level === 'crit' ? '#ef4444' : (x.level === 'warn' ? '#eab308' : '#60a5fa');
-    const lvl = x.level === 'crit' ? 'بحرانی' : (x.level === 'warn' ? 'هشدار' : 'اطلاع');
-    return '<div class="rw-card" style="border-color:' + col + '">' +
-      '<div class="rw-title" style="color:' + col + '">[' + lvl + '] ' + x.area + ' — ' + x.title + '</div>' +
-      '<div class="rw-meta">' + (x.detail || '') + '</div>' +
-      '<div class="rw-meta">' + new Date(x.at).toLocaleString('fa-IR') + '</div></div>';
-  }).join('');
-}
-
-export function clearDetectiveIssues() {
-  Detective.issues = [];
-  Detective.status = 'green';
-  saveIssues();
-  updateDetectiveLight();
-  renderDetectivePanel();
-  toast('گزارش کارآگاه پاک شد', 'ok');
-}
-
-export function startDetective() {
-  if (Detective.running) return;
-  Detective.running = true;
-  window.__detBootAt = Date.now();
-  // پاک کردن هشدارهای قدیمی نسخه قبل (کتابخانه / OOS اسپم)
-  try {
-    const raw = localStorage.getItem(STORAGE_DET);
-    if (raw) {
-      const o = JSON.parse(raw);
-      if (o && Array.isArray(o.issues)) {
-        o.issues = o.issues.filter(function (x) {
-          const title = (x && x.title) || '';
-          if (title.indexOf('Knowledge Base') >= 0) return false;
-          if (title.indexOf('آخرین OOS ضعیف') >= 0) return false;
-          if (title.indexOf('کتاب') >= 0) return false;
-          if (title.indexOf('آموزش کافی') >= 0) return false;
-          return true;
-        });
-        localStorage.setItem(STORAGE_DET, JSON.stringify(o));
-      }
-    }
-  } catch (e) {}
-  loadIssues();
-  // اول لیست را خالی کن تا زردهای کهنه نماند
-  Detective.issues = [];
-  runDetectiveAudit();
-  Detective.timer = setInterval(function () {
-    try { runDetectiveAudit(); } catch (e) { console.warn('[Detective]', e); }
-  }, 90000);
-  console.log('[Detective] started');
-}
-
-export function stopDetective() {
-  Detective.running = false;
-  if (Detective.timer) { clearInterval(Detective.timer); Detective.timer = null; }
-}
-
-export function exportLearningLog() {
-  let learn = {};
-  let det = {};
-  try { learn = JSON.parse(localStorage.getItem(STORAGE_LEARN) || '{}'); } catch (e) {}
-  try { det = JSON.parse(localStorage.getItem(STORAGE_DET) || '{}'); } catch (e) {}
-  const payload = {
-    exportedAt: new Date().toISOString(),
-    learning: learn,
-    detective: det,
-    note: 'آموزش‌ها در localStorage مرورگر ذخیره می‌شوند (tabdeal_rw_learn_v1)'
-  };
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'tabdeal-learning-log.json';
-  a.click();
-  toast('فایل آموزش/کارآگاه دانلود شد', 'ok');
-}
-
-if (typeof window !== 'undefined') {
-  Object.assign(window, {
-    Detective,
-    runDetectiveAudit,
-    openDetectivePanel,
-    closeDetectivePanel,
-    clearDetectiveIssues,
-    startDetective,
-    stopDetective,
-    exportLearningLog,
-    updateDetectiveLight
-  });
-}
-
-
-
-================================================================================
-FILE: js\lab\system-integrity.js
-SIZE: 27403
-SHA256: 1590818E5DB092A6070DC701E75A923178CE94F60A44D9C21A9B41C862AC9007
-================================================================================
-/**
- * system-integrity.js — ممیزی کامل + خروجی TXT گزارش سلامت سیستم
- */
-import { S } from '../core/state.js';
-import { toast } from '../core/utils.js';
-
-function pct(x) {
-  if (x == null || !isFinite(x)) return '—';
-  return (x <= 1 ? x * 100 : x).toFixed(1) + '%';
-}
-
-export async function runIntegrityCheck() {
-  const report = {
-    at: Date.now(),
-    bookt: { loaded: false, samples: 0, bars: 0, version: '', source: '', rules: 0 },
-    worker: { ready: false, learning: false, learnPct: 0 },
-    ai: { modelOnline: false, hasVote: false, brain: null, server: false },
-    logit: { tfs: [] },
-    bt: { bestCount: 0, best: {} },
-    engines: { booktInLab: false, labSignal: false, precision: false },
-    runtime: { symbol: '', tf: '', mode: '', candles: 0, price: 0 },
-    detective: { status: '', issues: 0 },
-    strat: { running: false, gen: 0, bestCount: 0, best: {}, lastMsg: '' },
-    smartTf: { enabled: false, bestTf: '', bestAcc: 0 },
-    policy: {},
-    auto: { learnTrades: 0, learnPnl: 0, wins: 0, losses: 0 },
-    scores: {},
-    overall: { score: 0, level: 'unknown', title: '', summary: '' },
-    gaps: [],
-    strengths: []
-  };
-
-  // bookt
-  try {
-    let exp = (window.ResearchWorker && window.ResearchWorker.bookt) || window.__booktExp;
-    if (!exp) {
-      const r = await fetch('data/research/bookt-experience.json?v=' + Date.now());
-      if (r.ok) {
-        exp = await r.json();
-        window.__booktExp = exp;
-      }
-    }
-    if (exp) {
-      report.bookt.loaded = true;
-      report.bookt.samples = exp.samples || 0;
-      report.bookt.bars = exp.bars_total || 0;
-      report.bookt.version = String(exp.version || '');
-      report.bookt.source = exp.source || '';
-      report.bookt.rules = (exp.rules || []).length;
-      if (window.ResearchWorker) window.ResearchWorker.bookt = exp;
-    }
-  } catch (e) {
-    report.gaps.push('بارگذاری bookt-experience ناموفق: ' + (e.message || e));
-  }
-
-  // worker
-  try {
-    const RW = window.ResearchWorker;
-    report.worker.ready = !!(RW && (RW.loaded || RW.bookt));
-    report.worker.learning = !!(RW && RW.learning);
-    report.worker.learnPct = (RW && RW.learnPct) || 0;
-  } catch (e) {}
-
-  // AI / model server
-  try {
-    report.ai.modelOnline = !!(window.ModelBridge && window.ModelBridge.ready);
-    report.ai.hasVote = !!(window.AIOps && window.AIOps.lastVote);
-    report.ai.brain = (window.AIOps && window.AIOps.brain) || null;
-    try {
-      const r = await fetch('http://127.0.0.1:8790/health', { signal: AbortSignal.timeout ? AbortSignal.timeout(2000) : undefined });
-      report.ai.server = r.ok;
-    } catch (e) {
-      try {
-        const r2 = await fetch('http://127.0.0.1:8790/models', { signal: AbortSignal.timeout ? AbortSignal.timeout(2000) : undefined });
-        report.ai.server = r2.ok;
-      } catch (e2) {
-        report.ai.server = false;
-      }
-    }
-  } catch (e) {}
-
-  // logit local models
-  const tfs = ['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1d'];
-  for (const tf of tfs) {
-    try {
-      const r = await fetch('analysis/models/logit_' + tf + '.json');
-      if (r.ok) report.logit.tfs.push(tf);
-    } catch (e) {}
-  }
-
-  // BT
-  try {
-    const b = (window.BTScan && window.BTScan.best) || {};
-    report.bt.bestCount = Object.keys(b).length;
-    Object.keys(b).forEach(function (k) {
-      const e = b[k];
-      report.bt.best[k] = {
-        acc: e.accuracy != null ? e.accuracy : (e.summary && e.summary.direction_accuracy),
-        samples: e.samples,
-        booktScore: e.booktScore
-      };
-    });
-  } catch (e) {}
-
-  // engines
-  report.engines.booktInLab = typeof window.getBooktExperience === 'function' ||
-    !!(window.ResearchWorker && window.ResearchWorker.bookt) || !!window.__booktExp;
-  report.engines.labSignal = !!(S.labSignal && (S.labSignal.signal || S.labSignal.direction || S.labSignal.state));
-  report.engines.precision = !!(window.Precision);
-
-  // runtime
-  report.runtime.symbol = S.symbol || '—';
-  report.runtime.tf = S.tf || '—';
-  report.runtime.mode = S.mode || 'demo';
-  report.runtime.candles = (S.candles && S.candles.length) || 0;
-  report.runtime.price = S.last || S.mark || 0;
-
-  // detective
-  try {
-    report.detective.status = (window.Detective && window.Detective.status) || '—';
-    report.detective.issues = (window.Detective && window.Detective.issues)
-      ? window.Detective.issues.filter(function (x) { return !x.cleared; }).length : 0;
-  } catch (e) {}
-
-  // Strategy Evolver
-  try {
-    const SE = window.StratEvo;
-    if (SE) {
-      report.strat.running = !!SE.running;
-      report.strat.gen = SE.gen || 0;
-      report.strat.lastMsg = SE.lastMsg || '';
-      const best = SE.best || {};
-      report.strat.best = best;
-      report.strat.bestCount = Object.keys(best).filter(function (k) {
-        return best[k] && best[k].acc != null;
-      }).length;
-    }
-  } catch (e) {}
-
-  // Smart TF
-  try {
-    const ST = window.SmartTF || {};
-    report.smartTf.enabled = ST.enabled !== false;
-    report.smartTf.bestTf = ST.bestTf || '';
-    report.smartTf.bestAcc = ST.bestAcc || 0;
-  } catch (e) {}
-
-  // Worker policy
-  try {
-    report.policy = (window.getResearchPolicy && window.getResearchPolicy()) || window.__rwPolicy || {};
-  } catch (e) {}
-
-  // AUTO learn
-  try {
-    const al = JSON.parse(localStorage.getItem('at_learn_v1') || 'null');
-    if (al) {
-      report.auto.learnTrades = al.trades || 0;
-      report.auto.learnPnl = al.pnl || 0;
-      report.auto.wins = al.wins || 0;
-      report.auto.losses = al.losses || 0;
-    }
-  } catch (e) {}
-
-  // Runtime warnings (FUND / Strict / Meta / Pred / RW learn)
-  report.warnings = report.warnings || [];
-  try {
-    if (window.__fundLastError) {
-      report.warnings.push('FUND: ' + window.__fundLastError + ' (سرور 5001/VPN)');
-      report.gaps.push('وتوی بنیادی قطع است: ' + window.__fundLastError + ' — Kronos :5001 یا VPN را چک کنید');
-    } else if (window.__fundFailCount >= 3) {
-      report.warnings.push('FUND چندبار ناموفق');
-      report.gaps.push('Fundamental Veto چند بار timeout/abort شده');
-    }
-  } catch (e) {}
-  try {
-    const st = window.getMetaStatus && window.getMetaStatus();
-    if (st && st.lastOOS && st.lastOOS.valid) {
-      report.meta = { oos: st.lastOOS.precision, n: st.lastOOS.n, ready: st.ready };
-      if (st.lastOOS.precision < 0.52) {
-        report.gaps.push('Meta OOS ضعیف: ' + (st.lastOOS.precision * 100).toFixed(1) + '% — Strict سیگنال را محدود می‌کند');
-      }
-    }
-  } catch (e) {}
-  try {
-    const strictOn = window.isStrictOn && window.isStrictOn();
-    report.strictOn = !!strictOn;
-    if (strictOn && report.meta && report.meta.oos != null && report.meta.oos < 0.575) {
-      report.gaps.push('Strict ON و OOS < 57.5٪ — اکثر سیگنال‌ها block می‌شوند (عمدی)');
-    }
-  } catch (e) {}
-  try {
-    const pr = window.getPredReport && window.getPredReport();
-    if (pr && pr.n > 0) {
-      report.pred = { n: pr.n, dirAcc: pr.dirAcc, samples: pr.cal && pr.cal.samples };
-      if (pr.dirAcc < 55) report.gaps.push('تستر پیش‌بینی: دقت جهت ' + pr.dirAcc.toFixed(1) + '% پایین است');
-      else report.strengths.push('تستر پیش‌بینی: دقت جهت ' + pr.dirAcc.toFixed(1) + '% · n=' + pr.n);
-    }
-  } catch (e) {}
-  try {
-    const raw = localStorage.getItem('tabdeal_rw_learn_v1');
-    if (raw) {
-      const L = JSON.parse(raw);
-      const lastOos = L && L.stats && L.stats.lastOos;
-      const bestOos = L && L.stats && L.stats.bestOos;
-      report.rwLearn = {
-        experiments: L && L.stats && L.stats.experiments,
-        wins: L && L.stats && L.stats.wins,
-        lastOos: lastOos,
-        bestOos: bestOos,
-        learnPct: L && L.learnPct
-      };
-      if (lastOos != null && lastOos < 0.52) {
-        report.gaps.push('یادگیری RW: lastOOS=' + (lastOos * 100).toFixed(1) + '% ضعیف — سیاست only_strong/آستانه بالاتر فعال است');
-      }
-      if ((L && L.stats && L.stats.experiments) > 100 && (L.stats.wins || 0) / L.stats.experiments < 0.35) {
-        report.gaps.push('نسبت برد آزمایش‌های RW پایین است (' + L.stats.wins + '/' + L.stats.experiments + ')');
-      }
-    }
-  } catch (e) {}
-  try {
-    if (report.auto && report.auto.learnTrades === 0) {
-      report.gaps.push('AUTO یادگیری: هنوز معامله‌ای ثبت نشده (دمو/اتو را اجرا کنید تا onlineUpdate کار کند)');
-    }
-  } catch (e) {}
-
-  // scoring 0-100 — logit محلی جایگزین عادلانه model-server است
-  let score = 0;
-  if (report.bookt.loaded) score += 16;
-  if (report.bookt.samples >= 40000) score += 12;
-  else if (report.bookt.samples >= 10000) score += 9;
-  else if (report.bookt.samples >= 800) score += 5;
-  if (report.bookt.bars >= 40000) score += 8;
-  else if (report.bookt.bars >= 1000) score += 4;
-  if (report.worker.ready) score += 8;
-  if (report.worker.learning) score += 4;
-  if (report.logit.tfs.length >= 7) score += 14;
-  else if (report.logit.tfs.length >= 5) score += 11;
-  else if (report.logit.tfs.length >= 1) score += 6;
-  // AI: سرور pkl یا logit+ModelBridge هر دو امتیاز کامل می‌گیرند
-  if (report.ai.server) score += 10;
-  else if (report.logit.tfs.length >= 5 && report.ai.modelOnline) score += 10;
-  else if (report.logit.tfs.length) score += 6;
-  if (report.ai.modelOnline) score += 4;
-  if (report.ai.hasVote) score += 3;
-  if (report.bt.bestCount >= 4) score += 8;
-  else if (report.bt.bestCount >= 2) score += 6;
-  else if (report.bt.bestCount >= 1) score += 3;
-  if (report.runtime.candles >= 100) score += 5;
-  if (report.engines.labSignal) score += 3;
-  if (report.engines.booktInLab) score += 2;
-  if (report.detective.status === 'green') score += 4;
-  else if (report.detective.status === 'yellow') score += 1;
-  if (report.bookt.rules >= 4) score += 2;
-  if (report.strat && report.strat.running) score += 3;
-  if (report.strat && report.strat.bestCount >= 1) score += 3;
-  if (report.smartTf && report.smartTf.bestTf) score += 2;
-  if (report.policy && report.policy.preferTf) score += 1;
-  // کسر بابت هشدارهای واقعی
-  try {
-    if (window.__fundLastError) score -= 4;
-    if (report.meta && report.meta.oos != null && report.meta.oos < 0.50) score -= 5;
-    else if (report.meta && report.meta.oos != null && report.meta.oos < 0.55) score -= 2;
-    if (report.pred && report.pred.dirAcc != null && report.pred.dirAcc < 52) score -= 3;
-    if (report.rwLearn && report.rwLearn.lastOos != null && report.rwLearn.lastOos < 0.48) score -= 3;
-  } catch (ePen) {}
-  score = Math.max(0, Math.min(100, score));
-  report.overall.score = score;
-
-  if (score >= 80) {
-    report.overall.level = 'full';
-    report.overall.title = 'سیستم در حالت کامل / خوب';
-  } else if (score >= 55) {
-    report.overall.level = 'partial';
-    report.overall.title = 'سیستم نیمه‌کاره / قابل استفاده';
-  } else if (score >= 30) {
-    report.overall.level = 'weak';
-    report.overall.title = 'سیستم ضعیف / ناقص';
-  } else {
-    report.overall.level = 'broken';
-    report.overall.title = 'سیستم ناقص جدی';
-  }
-
-  // strengths / gaps
-  if (report.bookt.loaded) {
-    report.strengths.push('تجربه bookt لود شده · samples=' + report.bookt.samples + ' · bars=' + report.bookt.bars);
-  } else {
-    report.gaps.push('bookt-experience لود نشده — پیش‌بینی تجربه محور ضعیف است');
-  }
-  if (report.bookt.bars > 0 && report.bookt.bars < 40000) {
-    report.gaps.push('داده آموزش کم است (≈ ' + report.bookt.bars + ') — py train_million.py --target 1000000');
-  } else if (report.bookt.bars > 0 && report.bookt.bars < 1000000) {
-    report.strengths.push('داده آموزش کافی برای کار روزمره (≈ ' + report.bookt.bars + ' کندل) · ارتقا تا 1M اختیاری');
-  }
-  if (report.logit.tfs.length) {
-    report.strengths.push('مدل logit محلی برای TF: ' + report.logit.tfs.join(', '));
-  } else {
-    report.gaps.push('فایل logit_*.json در analysis/models نیست');
-  }
-  if (report.ai.server) {
-    report.strengths.push('model-server روی :8790 پاسخ می‌دهد');
-  } else if (report.logit.tfs.length >= 5) {
-    report.strengths.push('AI با logit محلی فعال (model-server اختیاری برای .pkl)');
-  } else {
-    report.gaps.push('model-server خاموش است و logit هم کامل نیست');
-  }
-  if (report.worker.ready) report.strengths.push('Research Worker آماده است');
-  else report.gaps.push('Worker دانش را لود نکرده');
-  if (!report.worker.learning) report.gaps.push('یادگیری Worker خاموش است (اختیاری — از منوی WORKER روشن کن)');
-  if (report.bt.bestCount === 0) report.gaps.push('BT SCAN هنوز بهترین نتیجه ذخیره نکرده — یک دور BT SCAN روشن کن');
-  else report.strengths.push('BT SCAN دارای ' + report.bt.bestCount + ' نتیجه TF');
-  if (report.strat && report.strat.running) report.strengths.push('Strategy Evolver روشن · gen=' + report.strat.gen + ' · best=' + report.strat.bestCount);
-  else if (report.strat) report.gaps.push('Strategy Evolver خاموش — startStratEvo');
-  if (report.strat && report.strat.bestCount > 0) report.strengths.push('استراتژی برتر کشف‌شده برای ' + report.strat.bestCount + ' TF');
-  if (report.smartTf && report.smartTf.bestTf) report.strengths.push('Smart TF: ' + report.smartTf.bestTf + ' · ' + pct(report.smartTf.bestAcc));
-  if (report.policy && report.policy.preferTf) report.strengths.push('Policy TF: ' + report.policy.preferTf + (report.policy.onlyStrongBias >= 0.5 ? ' · onlySTRONG' : ''));
-
-  if (report.runtime.candles < 60) report.gaps.push('کندل کافی برای تحلیل نیست');
-  if (report.detective.issues > 0) report.gaps.push('کارآگاه ' + report.detective.issues + ' مورد باز دارد');
-
-  report.overall.summary =
-    report.overall.title + ' · امتیاز سلامت ' + score + '/100 · ' +
-    (report.gaps.length ? (report.gaps.length + ' نقص') : 'نقص بحرانی ثبت نشد');
-
-  console.log('[INTEGRITY]', report.overall.summary, report);
-  try { window.__lastIntegrity = report; } catch (e) {}
-  return report;
-}
-
-/** متن گزارش کامل فارسی */
-export function formatIntegrityReport(report) {
-  if (!report) report = window.__lastIntegrity;
-  if (!report) return 'گزارشی موجود نیست — اول ممیزی را اجرا کن.';
-  const lines = [];
-  const d = new Date(report.at || Date.now());
-  lines.push('══════════════════════════════════════════════════════');
-  lines.push('  گزارش سلامت سیستم · ♛ BitKing Pro');
-  lines.push('  تاریخ: ' + d.toLocaleString('fa-IR'));
-  lines.push('══════════════════════════════════════════════════════');
-  lines.push('');
-  lines.push('【 جمع‌بندی 】');
-  lines.push('  سطح: ' + report.overall.title);
-  lines.push('  امتیاز: ' + report.overall.score + ' از 100');
-  lines.push('  خلاصه: ' + report.overall.summary);
-  lines.push('');
-  lines.push('【 وضعیت کلی 】');
-  if (report.overall.level === 'full') {
-    lines.push('  سیستم در محدوده خوب کار می‌کند. لایه‌های داده، موتور و پایش فعال‌اند.');
-  } else if (report.overall.level === 'partial') {
-    lines.push('  سیستم نیمه‌کاره است: بخش‌هایی کار می‌کنند ولی AI کامل یا داده بزرگ یا BT هنوز کامل نیست.');
-  } else if (report.overall.level === 'weak') {
-    lines.push('  سیستم ضعیف است؛ بسیاری از لایه‌ها لود نشده یا سرورها خاموش‌اند.');
-  } else {
-    lines.push('  اتصال/داده بحرانی است؛ قبل از ترید واقعی باید رفع نقص شود.');
-  }
-  lines.push('');
-  lines.push('【 داده و تجربه (bookt) 】');
-  lines.push('  لود شده: ' + (report.bookt.loaded ? 'بله' : 'خیر'));
-  lines.push('  samples: ' + report.bookt.samples);
-  lines.push('  bars_total: ' + report.bookt.bars);
-  lines.push('  rules: ' + report.bookt.rules);
-  lines.push('  source: ' + (report.bookt.source || '—'));
-  lines.push('  نکته: اگر bars << 1000000 هنوز آموزش کامل ۱M نیست.');
-  lines.push('');
-  lines.push('【 Research Worker 】');
-  lines.push('  آماده: ' + (report.worker.ready ? 'بله' : 'خیر'));
-  lines.push('  یادگیری فعال: ' + (report.worker.learning ? 'بله' : 'خیر'));
-  lines.push('  درصد یادگیری UI: ' + (report.worker.learnPct || 0) + '%');
-  lines.push('');
-  lines.push('【 AI 】');
-  lines.push('  model-server :8790: ' + (report.ai.server ? 'روشن' : 'خاموش'));
-  lines.push('  ModelBridge آنلاین: ' + (report.ai.modelOnline ? 'بله' : 'خیر'));
-  lines.push('  رأی اخیر AI: ' + (report.ai.hasVote ? 'دارد' : 'ندارد'));
-  if (report.ai.brain) {
-    lines.push('  brain reviews=' + (report.ai.brain.reviews || 0) +
-      ' approves=' + (report.ai.brain.approves || 0) +
-      ' rejects=' + (report.ai.brain.rejects || 0));
-  }
-  lines.push('  توضیح: بدون model-server، AI با bookt + logit محلی نیمه‌فعال است.');
-  lines.push('');
-  lines.push('【 مدل logit محلی 】');
-  lines.push('  TFهای موجود: ' + (report.logit.tfs.join(', ') || 'هیچ'));
-  lines.push('');
-  lines.push('【 BT / BT SCAN 】');
-  lines.push('  تعداد TF با بهترین نتیجه: ' + report.bt.bestCount);
-  Object.keys(report.bt.best || {}).forEach(function (tf) {
-    const e = report.bt.best[tf];
-    lines.push('    - ' + tf + ' · acc=' + pct(e.acc) + ' · samples=' + (e.samples || '—'));
-  });
-  lines.push('');
-  lines.push('【 Strategy Evolver · ژنتیک 】');
-  lines.push('  روشن: ' + ((report.strat && report.strat.running) ? 'بله' : 'خیر'));
-  lines.push('  نسل (gen): ' + ((report.strat && report.strat.gen) || 0));
-  lines.push('  تعداد TF با استراتژی برتر: ' + ((report.strat && report.strat.bestCount) || 0));
-  if (report.strat && report.strat.lastMsg) lines.push('  آخرین پیام: ' + report.strat.lastMsg);
-  Object.keys((report.strat && report.strat.best) || {}).forEach(function (tf) {
-    const e = report.strat.best[tf];
-    if (!e) return;
-    lines.push('    - ' + tf + ' · ' + (e.name || e.id || '—') + ' · acc=' + pct(e.acc) +
-      ' · samples=' + (e.samples || '—') +
-      ' · minScore=' + (e.minScore != null ? e.minScore : (e.params && e.params.minScore) || '—') +
-      (e.onlyStrong || (e.params && e.params.onlyStrong) ? ' · STRONG' : ''));
-  });
-  lines.push('');
-  lines.push('【 Smart TF / Policy 】');
-  lines.push('  Smart TF: ' + ((report.smartTf && report.smartTf.bestTf) || '—') +
-    ' · acc=' + pct(report.smartTf && report.smartTf.bestAcc) +
-    ' · enabled=' + (report.smartTf && report.smartTf.enabled !== false ? 'بله' : 'خیر'));
-  lines.push('  Policy preferTf: ' + ((report.policy && report.policy.preferTf) || '—'));
-  lines.push('  onlyStrongBias: ' + ((report.policy && report.policy.onlyStrongBias) != null ? report.policy.onlyStrongBias : '—'));
-  lines.push('  minScoreBoost: ' + ((report.policy && report.policy.minScoreBoost) != null ? report.policy.minScoreBoost : '—'));
-  lines.push('  volumeWeight: ' + ((report.policy && report.policy.volumeWeight) != null ? report.policy.volumeWeight : '—'));
-  lines.push('');
-  lines.push('【 AUTO یادگیری 】');
-  lines.push('  معاملات ثبت‌شده: ' + ((report.auto && report.auto.learnTrades) || 0) +
-    ' · برد: ' + ((report.auto && report.auto.wins) || 0) +
-    ' · باخت: ' + ((report.auto && report.auto.losses) || 0));
-  lines.push('  PnL یادگیری: ' + ((report.auto && report.auto.learnPnl) != null ? Number(report.auto.learnPnl).toFixed(2) : '—'));
-  lines.push('');
-  lines.push('【 حالت کیفیت 】');
-  try {
-    const q = window.QualityMode || {};
-    lines.push('  روشن: ' + (q.enabled ? 'بله' : 'خیر') + ' · minConf=' + (q.minConf || '—') +
-      ' · STRONG=' + !!q.requireStrong + ' · MTF=' + !!q.requireMTF + ' · blockRange=' + !!q.blockRange);
-  } catch (e) { lines.push('  —'); }
-  lines.push('');
-  lines.push('【 تغذیه FeedBoost 】');
-  try {
-    const f = window.FeedBoost || {};
-    lines.push('  آماده: ' + !!f.ready + ' · rulesApplied=' + (f.rulesApplied || 0));
-    if (f.last) lines.push('  Meta best TF: ' + (f.last.bestTf || '—') + ' · prec=' + (f.last.bestP != null && f.last.bestP >= 0 ? (f.last.bestP * 100).toFixed(1) + '%' : '—'));
-  } catch (e) { lines.push('  —'); }
-  lines.push('');
-  lines.push('【 Meta-label تاریخچه 】');
-  try {
-    const m = (window.MetaHist && window.MetaHist.model) || {};
-    const aux = (window.MetaHist && window.MetaHist.aux) || {};
-    lines.push('  مدل: ' + (m.w ? 'آموزش‌دیده' : 'نیست') + ' · n=' + (m.n || 0) + ' · source=' + (m.source || '—'));
-    if (m.oos && m.oos.precision != null) lines.push('  OOS precision (قبول‌شده‌ها): ' + (m.oos.precision * 100).toFixed(1) + '% · n=' + m.oos.n);
-    lines.push('  Funding: ' + (aux.funding != null ? aux.funding : '—') + ' · OI: ' + (aux.oi != null ? aux.oi : '—'));
-  } catch (e) { lines.push('  —'); }
-
-  lines.push('');
-  lines.push('【 موتورها / Runtime 】');
-  lines.push('  نماد: ' + report.runtime.symbol + ' · TF: ' + report.runtime.tf + ' · حالت: ' + report.runtime.mode);
-  lines.push('  کندل‌ها: ' + report.runtime.candles + ' · قیمت: ' + report.runtime.price);
-  lines.push('  bookt در Lab: ' + (report.engines.booktInLab ? 'بله' : 'خیر'));
-  lines.push('  سیگنال Lab: ' + (report.engines.labSignal ? 'فعال' : 'خالی'));
-  lines.push('  Precision: ' + (report.engines.precision ? 'لود شده' : 'نیست'));
-  lines.push('');
-  lines.push('【 کارآگاه 】');
-  lines.push('  وضعیت چراغ: ' + report.detective.status + ' · موارد باز: ' + report.detective.issues);
-  lines.push('');
-  lines.push('【 هشدارهای Runtime 】');
-  if (report.warnings && report.warnings.length) {
-    report.warnings.forEach(function (w) { lines.push('  ⚠ ' + w); });
-  } else {
-    lines.push('  — مورد فوری در حافظه runtime نیست');
-  }
-  lines.push('  FUND last: ' + (window.__fundLastError || 'OK'));
-  lines.push('  Strict: ' + (report.strictOn ? 'ON' : 'OFF'));
-  if (report.meta) lines.push('  Meta OOS: ' + ((report.meta.oos || 0) * 100).toFixed(1) + '% · n=' + (report.meta.n || 0));
-  if (report.pred) lines.push('  Pred tester dirAcc: ' + (report.pred.dirAcc != null ? report.pred.dirAcc.toFixed(1) + '%' : '—') + ' · n=' + (report.pred.n || 0));
-  if (report.rwLearn) {
-    lines.push('  RW learn: exp=' + (report.rwLearn.experiments || 0) + ' wins=' + (report.rwLearn.wins || 0) +
-      ' lastOOS=' + (report.rwLearn.lastOos != null ? (report.rwLearn.lastOos * 100).toFixed(1) + '%' : '—') +
-      ' bestOOS=' + (report.rwLearn.bestOos != null ? (report.rwLearn.bestOos * 100).toFixed(1) + '%' : '—'));
-  }
-  lines.push('');
-  lines.push('【 نقاط قوت 】');
-  (report.strengths || []).forEach(function (s, i) { lines.push('  ' + (i + 1) + '. ' + s); });
-  if (!(report.strengths || []).length) lines.push('  —');
-  lines.push('');
-  lines.push('【 نواقص و کارهای باقی‌مانده 】');
-  (report.gaps || []).forEach(function (s, i) { lines.push('  ' + (i + 1) + '. ' + s); });
-  if (!(report.gaps || []).length) lines.push('  نقص ثبت‌شده‌ای نیست.');
-  lines.push('');
-  lines.push('【 محدودیت‌های صادقانه 】');
-  lines.push('  - دانش کتاب‌ها: structured claims + bookt CSV (PDF خام اختیاری با tools/ingest_books.py)');
-  lines.push('  - بدون models.zip/pkl مدل عمیق محدود به logit است');
-  lines.push('  - order flow: CVD تاریخی از کندل + depth زنده + aggTrades اختیاری (نه footprint کامل صرافی)');
-  lines.push('  - دقت پایدار >70٪ روی BTC تضمین نمی‌شود');
-  lines.push('');
-  lines.push('【 توصیه عملی 】');
-  lines.push('  1) py main.py  (UI + proxy + در صورت وجود model-server)');
-  lines.push('  2) در صورت نیاز: py model-server.py و models.zip در analysis/models');
-  lines.push('  3) برای داده بزرگ‌تر: py train_million.py --target 1000000');
-  lines.push('  4) BT SCAN یک دور کامل');
-  lines.push('  5) WORKER → یادگیری در صورت تمایل');
-  lines.push('  6) Strat Evo خودکار است — getAllBestStrats() در Console');
-  lines.push('  7) Smart TF badge برای سوییچ به بهترین TF');
-  lines.push('');
-  lines.push('══════════════════════════════════════════════════════');
-  lines.push('پایان گزارش');
-  lines.push('══════════════════════════════════════════════════════');
-  return lines.join('\n');
-}
-
-export async function downloadIntegrityReport() {
-  try {
-    toast('در حال تهیه گزارش سلامت…', 'ok');
-    const report = await runIntegrityCheck();
-    const text = formatIntegrityReport(report);
-    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-    const a = document.createElement('a');
-    const name = 'BitKing-System-Report-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.txt';
-    a.href = URL.createObjectURL(blob);
-    a.download = name;
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(function () {
-      URL.revokeObjectURL(a.href);
-      a.remove();
-    }, 2000);
-    toast('گزارش TXT دانلود شد · امتیاز ' + report.overall.score + '/100', 'ok');
-    console.log(text);
-    return report;
-  } catch (e) {
-    console.error(e);
-    toast('خطا در گزارش: ' + (e.message || e), 'er');
-    return null;
-  }
-}
-
-try {
-  window.runIntegrityCheck = runIntegrityCheck;
-  window.formatIntegrityReport = formatIntegrityReport;
-  window.downloadIntegrityReport = downloadIntegrityReport;
-  setTimeout(function () {
-    runIntegrityCheck().then(function (r) {
-      if (r && r.bookt.loaded) {
-        console.log('[INTEGRITY] score=', r.overall.score, 'samples=', r.bookt.samples, 'bars=', r.bookt.bars, 'logit=', r.logit.tfs.join(','));
-      } else {
-        console.warn('[INTEGRITY] bookt experience NOT loaded');
-      }
-    });
-  }, 4000);
-} catch (e) {}
-
-export default { runIntegrityCheck, formatIntegrityReport, downloadIntegrityReport };
-
-
-
-================================================================================
-FILE: js\lab\system-selftest.js
-SIZE: 2152
-SHA256: 7E81A7841478C5FFFEF7221D7A4F3467B832347357CD5AB43908BDFDF7722F93
-================================================================================
-/**
- * system-selftest.js — تست سلامت pipeline در بوت
- */
-import { booktDecide } from './bookt-engine.js';
-import { finalizePrecisionSignal, passesCostAndRR, Precision } from './lab-precision.js';
-
-function makeTrend(n, trend) {
-  const out = [];
-  let p = 80000;
-  for (let i = 0; i < n; i++) {
-    const o = p;
-    p = p * (1 + trend);
-    out.push({
-      time: 1700000000 + i * 900,
-      open: o,
-      high: Math.max(o, p) * 1.001,
-      low: Math.min(o, p) * 0.999,
-      close: p,
-      volume: 150
-    });
-  }
-  return out;
-}
-
-export function runSystemSelfTest() {
-  const report = { ok: true, checks: [] };
-  function check(name, pass, detail) {
-    report.checks.push({ name, pass: !!pass, detail: detail || '' });
-    if (!pass) report.ok = false;
-  }
-
-  try {
-    check('booktDecide', typeof booktDecide === 'function');
-    check('finalizePrecisionSignal', typeof finalizePrecisionSignal === 'function');
-    check('passesCostAndRR', typeof passesCostAndRR === 'function');
-
-    const up = makeTrend(120, 0.0012);
-    const dUp = booktDecide(up, { tf: '15m' });
-    check('bookt trend up decides', dUp && dUp.ok && dUp.score > 0, dUp && dUp.decision);
-
-    const dn = makeTrend(120, -0.0012);
-    const dDn = booktDecide(dn, { tf: '15m' });
-    check('bookt trend down decides', dDn && dDn.ok && dDn.score < 0, dDn && dDn.decision);
-
-    const rr = passesCostAndRR(80000, 'BUY', 120);
-    check('RR gate sane', rr && rr.ok === true, JSON.stringify(rr));
-
-    const fin = finalizePrecisionSignal({
-      data: up,
-      bookt: dUp,
-      ensDir: 0.5,
-      agree: 0.85,
-      baseSignal: 'BUY'
-    });
-    check('precision returns state', fin && fin.state, fin && fin.state);
-
-    check('Precision object', !!Precision);
-  } catch (e) {
-    report.ok = false;
-    report.error = String(e && e.message || e);
-    check('exception', false, report.error);
-  }
-
-  report.at = Date.now();
-  console.log(report.ok ? '✅ System self-test PASS' : '❌ System self-test FAIL', report);
-  return report;
-}
-
-if (typeof window !== 'undefined') {
-  window.runSystemSelfTest = runSystemSelfTest;
-}
-
-export default { runSystemSelfTest };
-
-
-
-================================================================================
-FILE: js\lab\veto-ai.js
-SIZE: 6511
-SHA256: 7A95A62C9240E65181900E9C1B19D03275C1402680382C0E19D6B42C2C739046
-================================================================================
-/**
- * js/lab/veto-ai.js
- * 🧠 VETO هوشمند واقعی: بر اساس برد/باخت لایه‌ها را روشن/خاموش می‌کند
- * - hysteresis تا هی خاموش/روشن نشود
- * - حداقل نمونه قبل از تصمیم
- * - کاربر می‌تواند از منوی VETO دستی override کند
- */
-import { S } from '../core/state.js';
-import { VETO_SWITCHES, saveSwitches, setSwitch } from './veto-switches.js';
-
-const SCORE_KEY = 'bitking_veto_ai_scores_v2';
-const MODE_KEY = 'bitking_veto_ai_auto_v1';
-
-const DEFAULT_SCORES = {
-  advanced: { wins: 0, losses: 0, score: 55 },
-  fundamental: { wins: 0, losses: 0, score: 55 },
-  bayesian: { wins: 0, losses: 0, score: 55 },
-  rl: { wins: 0, losses: 0, score: 55 }
-};
-
-function loadScores() {
-  try {
-    const raw = localStorage.getItem(SCORE_KEY);
-    if (!raw) return JSON.parse(JSON.stringify(DEFAULT_SCORES));
-    return Object.assign({}, DEFAULT_SCORES, JSON.parse(raw));
-  } catch (e) {
-    return JSON.parse(JSON.stringify(DEFAULT_SCORES));
-  }
-}
-
-const VETO_SCORES = loadScores();
-
-function saveScores() {
-  try { localStorage.setItem(SCORE_KEY, JSON.stringify(VETO_SCORES)); } catch (e) {}
-}
-
-/** auto mode پیش‌فرض روشن */
-function isAutoOn() {
-  try {
-    const v = localStorage.getItem(MODE_KEY);
-    if (v === null) return true;
-    return v === '1' || v === 'true';
-  } catch (e) { return true; }
-}
-
-export function setVetoAIAuto(on) {
-  try { localStorage.setItem(MODE_KEY, on ? '1' : '0'); } catch (e) {}
-  console.log('[VETO-AI] auto =', !!on);
-}
-
-export function getVetoAIAuto() { return isAutoOn(); }
-
-let lastSignalRecord = null;
-let lastApplyTs = 0;
-const APPLY_COOLDOWN_MS = 4 * 60 * 1000; // حداکثر هر ۴ دقیقه یک‌بار تغییر سوییچ
-const MIN_SAMPLES = 4; // حداقل برد+باخت قبل از تصمیم
-const OFF_SCORE = 32;
-const ON_SCORE = 62;
-
-function samples(id) {
-  const s = VETO_SCORES[id];
-  return (s.wins || 0) + (s.losses || 0);
-}
-
-/**
- * اعمال هوشمند سوییچ‌ها — فقط اگر auto روشن باشد
- */
-function applySmartSwitches() {
-  if (!isAutoOn()) {
-    console.log('[VETO-AI] auto خاموش · فقط امتیاز به‌روز شد');
-    return;
-  }
-  // اگر کاربر دستی فیلتر را عوض کرده، AI حق تغییر ندارد
-  try {
-    const locked = (typeof window.isVetoUserLocked === 'function' && window.isVetoUserLocked()) ||
-                   (window.__vetoUserLocked === true);
-    if (locked) {
-      console.log('[VETO-AI] user-lock فعال · تغییر خودکار متوقف');
-      return;
-    }
-  } catch (e) {}
-  const now = Date.now();
-  if (now - lastApplyTs < APPLY_COOLDOWN_MS) return;
-
-  let changed = [];
-  ['advanced', 'fundamental', 'bayesian', 'rl'].forEach(function (id) {
-    if (samples(id) < MIN_SAMPLES) return;
-    const sc = VETO_SCORES[id].score;
-    const on = !!VETO_SWITCHES[id];
-    if (on && sc <= OFF_SCORE) {
-      const activeCount = ['advanced', 'fundamental', 'bayesian', 'rl'].filter(function (k) { return !!VETO_SWITCHES[k]; }).length;
-      // Keep at least one protection layer alive; 0/4 makes Smart Veto ineffective.
-      if (activeCount <= 1) return;
-      try { setSwitch(id, false); } catch (e) { VETO_SWITCHES[id] = false; try { saveSwitches(); } catch (e2) {} }
-      changed.push(id + '→OFF score=' + sc);
-    } else if (!on && sc >= ON_SCORE) {
-      try { setSwitch(id, true); } catch (e) { VETO_SWITCHES[id] = true; try { saveSwitches(); } catch (e2) {} }
-      changed.push(id + '→ON score=' + sc);
-    }
-  });
-  if (changed.length) {
-    lastApplyTs = now;
-    console.log('[VETO-AI] 🔧 هوشمند اعمال شد:', changed.join(' · '));
-    try {
-      if (typeof window.updateVetoMenuUI === 'function') window.updateVetoMenuUI();
-    } catch (e) {}
-    try {
-      if (typeof window.labRun === 'function') setTimeout(function () { window.labRun(); }, 400);
-    } catch (e) {}
-  }
-}
-
-export function evaluateVetoPerformance() {
-  if (!S.labSignal || !S.labSignal.signal) return;
-
-  const currentSignal = String(S.labSignal.signal || '').toUpperCase();
-  // HOLD را برای ارزیابی جهت نادیده بگیر
-  if (currentSignal === 'HOLD' || currentSignal === 'WAIT' || currentSignal === 'NO_TRADE') {
-    return;
-  }
-  const currentPrice = S.last;
-  const currentTs = Date.now();
-
-  if (lastSignalRecord && lastSignalRecord.price > 0 && (currentTs - lastSignalRecord.ts) >= 45000) {
-    let isWin = null;
-    if (lastSignalRecord.signal === 'BUY' || lastSignalRecord.signal === 'STRONG_BUY') {
-      isWin = currentPrice > lastSignalRecord.price * 1.0003;
-    } else if (lastSignalRecord.signal === 'SELL' || lastSignalRecord.signal === 'STRONG_SELL') {
-      isWin = currentPrice < lastSignalRecord.price * 0.9997;
-    }
-    if (isWin !== null && lastSignalRecord.activeVetos && lastSignalRecord.activeVetos.length) {
-      lastSignalRecord.activeVetos.forEach(function (vetoId) {
-        if (!VETO_SCORES[vetoId]) return;
-        if (isWin) {
-          VETO_SCORES[vetoId].wins++;
-          VETO_SCORES[vetoId].score = Math.min(100, VETO_SCORES[vetoId].score + 4);
-        } else {
-          VETO_SCORES[vetoId].losses++;
-          VETO_SCORES[vetoId].score = Math.max(0, VETO_SCORES[vetoId].score - 5);
-        }
-      });
-      saveScores();
-      console.log('[VETO-AI] 📊', lastSignalRecord.signal, isWin ? 'برد ✅' : 'باخت ❌', VETO_SCORES);
-      applySmartSwitches();
-    }
-  }
-
-  const activeVetos = Object.keys(VETO_SWITCHES).filter(function (k) { return !!VETO_SWITCHES[k]; });
-  lastSignalRecord = {
-    signal: currentSignal.indexOf('BUY') >= 0 ? 'BUY' : currentSignal.indexOf('SELL') >= 0 ? 'SELL' : currentSignal,
-    price: currentPrice,
-    ts: currentTs,
-    activeVetos: activeVetos
-  };
-}
-
-let _timer = null;
-export function startVetoAI() {
-  if (_timer) return;
-  console.log('[VETO-AI] 🧠 هوشمند روشن · auto=' + isAutoOn() + ' · hysteresis ON');
-  evaluateVetoPerformance();
-  _timer = setInterval(evaluateVetoPerformance, 90000);
-  window.VETO_AI = {
-    scores: VETO_SCORES,
-    evaluate: evaluateVetoPerformance,
-    setAuto: setVetoAIAuto,
-    getAuto: getVetoAIAuto,
-    apply: applySmartSwitches
-  };
-}
-
-export function stopVetoAI() {
-  if (_timer) clearInterval(_timer);
-  _timer = null;
-}
-
-if (typeof window !== 'undefined') {
-  window.startVetoAI = startVetoAI;
-  window.setVetoAIAuto = setVetoAIAuto;
-  window.getVetoAIAuto = getVetoAIAuto;
-}
-
-
-
-================================================================================
-FILE: js\lab\veto-filter.js
-SIZE: 7549
-SHA256: F47801158E8245B68E30DC3058D2B207267293A9D7C1563C70677B3DF64E0E92
-================================================================================
-/**
- * js/lab/veto-filter.js
- * منوی FILTER · روشن/خاموش چهار لایه وتو
- * پیش‌فرض همه خاموش (قرمز) تا سیگنال هسته بدون نویز بماند
- */
-const KEY = 'bitking_veto_filter_v1';
-
-const DEFAULTS = {
-  advanced: false,   // HMM + Cross-Asset + OB
-  fundamental: false,
-  bayesian: false,
-  rl: false
-};
-
-function load() {
-  try {
-    const o = JSON.parse(localStorage.getItem(KEY) || '{}');
-    return { ...DEFAULTS, ...o };
-  } catch (e) {
-    return { ...DEFAULTS };
-  }
-}
-
-function save(cfg) {
-  try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch (e) {}
-}
-
-export const VetoFilter = {
-  cfg: load(),
-  isOn(name) {
-    return !!(this.cfg && this.cfg[name]);
-  },
-  set(name, on) {
-    this.cfg[name] = !!on;
-    save(this.cfg);
-    this._paint();
-    try {
-      window.dispatchEvent(new CustomEvent('VETO_FILTER_CHANGE', { detail: { ...this.cfg } }));
-    } catch (e) {}
-  },
-  toggle(name) {
-    this.set(name, !this.isOn(name));
-  },
-  allOff() {
-    Object.keys(DEFAULTS).forEach(k => { this.cfg[k] = false; });
-    save(this.cfg);
-    this._paint();
-  },
-  _paint() {
-    const map = {
-      advanced: 'vfAdv',
-      fundamental: 'vfFund',
-      bayesian: 'vfBayes',
-      rl: 'vfRl'
-    };
-    let any = false;
-    Object.keys(map).forEach(k => {
-      const el = document.getElementById(map[k]);
-      if (!el) return;
-      const on = this.isOn(k);
-      if (on) any = true;
-      el.classList.toggle('on', on);
-      el.classList.toggle('off', !on);
-      const lamp = el.querySelector('.vf-lamp');
-      if (lamp) lamp.style.background = on ? '#00e676' : '#ff1744';
-      const st = el.querySelector('.vf-state');
-      if (st) st.textContent = on ? 'روشن' : 'خاموش';
-    });
-    const badge = document.getElementById('btnVetoFilter');
-    if (badge) {
-      badge.classList.toggle('filter-active', any);
-      const meta = document.getElementById('vfBadgeMeta');
-      if (meta) {
-        const n = Object.keys(DEFAULTS).filter(k => this.isOn(k)).length;
-        meta.textContent = n ? (n + '/4') : 'OFF';
-      }
-    }
-  }
-};
-
-export function openVetoFilterPanel() {
-  let el = document.getElementById('vetoFilterPanel');
+  let el = document.getElementById('posAlertGlass');
   if (!el) {
     el = document.createElement('div');
-    el.id = 'vetoFilterPanel';
-    el.className = 'vf-panel';
-    el.innerHTML = `
-      <div class="vf-glass" onclick="event.stopPropagation()">
-        <div class="vf-head">
-          <span class="vf-title">🕹 FILTER · لایه‌های وتو</span>
-          <button type="button" class="vf-x" id="vfClose">✕</button>
-        </div>
-        <p class="vf-hint">پیش‌فرض همه <b>خاموش</b> است. فقط لایه‌هایی که می‌خواهی روی سیگنال اثر بگذارند را روشن کن.</p>
-        <div class="vf-list">
-          <button type="button" class="vf-row off" id="vfAdv" data-key="advanced">
-            <span class="vf-lamp"></span>
-            <span class="vf-txt"><b>Advanced</b><small>HMM · همبستگی · اردربوک</small></span>
-            <span class="vf-state">خاموش</span>
-          </button>
-          <button type="button" class="vf-row off" id="vfFund" data-key="fundamental">
-            <span class="vf-lamp"></span>
-            <span class="vf-txt"><b>Fundamental</b><small>On-Chain · احساسات</small></span>
-            <span class="vf-state">خاموش</span>
-          </button>
-          <button type="button" class="vf-row off" id="vfBayes" data-key="bayesian">
-            <span class="vf-lamp"></span>
-            <span class="vf-txt"><b>Bayesian</b><small>رژیم بیزی</small></span>
-            <span class="vf-state">خاموش</span>
-          </button>
-          <button type="button" class="vf-row off" id="vfRl" data-key="rl">
-            <span class="vf-lamp"></span>
-            <span class="vf-txt"><b>RL</b><small>Reinforcement Learning</small></span>
-            <span class="vf-state">خاموش</span>
-          </button>
-        </div>
-        <div class="vf-foot">
-          <button type="button" class="vf-alloff" id="vfAllOff">همه خاموش</button>
-        </div>
-      </div>`;
-    document.body.appendChild(el);
-    el.addEventListener('click', (e) => {
-      if (e.target === el) closeVetoFilterPanel();
-    });
-    el.querySelector('#vfClose').onclick = closeVetoFilterPanel;
-    el.querySelector('#vfAllOff').onclick = () => VetoFilter.allOff();
-    el.querySelectorAll('.vf-row').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const k = btn.getAttribute('data-key');
-        VetoFilter.toggle(k);
-      });
-    });
-    if (!document.getElementById('vfStyle')) {
-      const st = document.createElement('style');
-      st.id = 'vfStyle';
-      st.textContent = `
-.vf-panel{position:fixed;inset:0;z-index:9200;display:flex;align-items:flex-start;justify-content:center;padding-top:72px;background:rgba(0,8,20,.45);backdrop-filter:blur(4px)}
-.vf-glass{width:min(380px,94vw);background:rgba(12,20,36,.82);border:1px solid rgba(120,180,255,.25);border-radius:16px;box-shadow:0 12px 40px rgba(0,0,0,.5);padding:14px 16px;color:#e8eef7;backdrop-filter:blur(18px)}
-.vf-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
-.vf-title{font-weight:900;font-size:14px;letter-spacing:.3px}
-.vf-x{background:transparent;border:none;color:#9ab;font-size:18px;cursor:pointer}
-.vf-hint{font-size:11px;opacity:.8;line-height:1.5;margin:0 0 12px}
-.vf-list{display:flex;flex-direction:column;gap:8px}
-.vf-row{display:flex;align-items:center;gap:10px;width:100%;text-align:right;padding:10px 12px;border-radius:12px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.04);color:inherit;cursor:pointer;font-family:inherit}
-.vf-row:hover{background:rgba(255,255,255,.08)}
-.vf-row.on{border-color:rgba(0,230,118,.45);background:rgba(0,230,118,.08)}
-.vf-row.off{border-color:rgba(255,23,68,.35)}
-.vf-lamp{width:12px;height:12px;border-radius:50%;flex-shrink:0;box-shadow:0 0 8px currentColor;background:#ff1744}
-.vf-txt{flex:1;display:flex;flex-direction:column;gap:2px}
-.vf-txt b{font-size:13px}
-.vf-txt small{font-size:10px;opacity:.7}
-.vf-state{font-size:11px;font-weight:800;min-width:42px}
-.vf-row.on .vf-state{color:#69f0ae}
-.vf-row.off .vf-state{color:#ff8a80}
-.vf-foot{margin-top:12px;display:flex;justify-content:flex-end}
-.vf-alloff{background:#5c1a1a;color:#ffcdd2;border:1px solid #a33;border-radius:8px;padding:8px 12px;font-weight:800;cursor:pointer;font-family:inherit;font-size:12px}
-#btnVetoFilter.filter-active{background:#1a3a2a!important;color:#69f0ae!important;border-color:#2a7a4a!important}
-`;
-      document.head.appendChild(st);
-    }
-  }
-  el.style.display = 'flex';
-  VetoFilter._paint();
-}
-
-export function closeVetoFilterPanel() {
-  const el = document.getElementById('vetoFilterPanel');
-  if (el) el.style.display = 'none';
-}
-
-export function toggleVetoFilterPanel() {
-  const el = document.getElementById('vetoFilterPanel');
-  if (el && el.style.display === 'flex') closeVetoFilterPanel();
-  else openVetoFilterPanel();
-}
-
-if (typeof window !== 'undefined') {
-  window.VetoFilter = VetoFilter;
-  window.openVetoFilterPanel = openVetoFilterPanel;
-  window.closeVetoFilterPanel = closeVetoFilterPanel;
-  window.toggleVetoFilterPanel = toggleVetoFilterPanel;
-  // paint badge after DOM
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => VetoFilter._paint());
-  } else {
-    setTimeout(() => VetoFilter._paint(), 100);
-  }
-}
-
-
-
-================================================================================
-FILE: js\lab\veto-switches.js
-SIZE: 4651
-SHA256: F0C209BF28A49D0D8468826EA4CD5A1907E2B6E367BE602FE908B93A544559C8
-================================================================================
-/**
- * js/lab/veto-switches.js
- * وضعیت روشن/خاموش ۴ موتور وتو
- * اگر همه خاموش ذخیره شده باشند → بازیابی پیش‌فرض معقول
- */
-const KEY = 'bk_veto_switches_v1';
-const KEY_OLD = 'bitking_veto_switches_v1';
-
-export const VETO_DEFS = [
-  { id: 'advanced',    title: 'وتوی پیشرفته',  sub: 'HMM + Cross-Asset + Order Book' },
-  { id: 'fundamental', title: 'وتوی بنیادی',   sub: 'On-Chain + NLP / احساسات' },
-  { id: 'bayesian',    title: 'وتوی بیزی',      sub: 'Bayesian Regime' },
-  { id: 'rl',          title: 'وتوی RL',        sub: 'Reinforcement Learning (SOFT)' }
-];
-
-/** پیش‌فرض توصیه‌شده: fundamental اغلب نویز دارد → خاموش */
-const DEFAULTS = { advanced: true, fundamental: false, bayesian: true, rl: true };
-
-function load() {
-  try {
-    let raw = localStorage.getItem(KEY);
-    if (!raw) raw = localStorage.getItem(KEY_OLD);
-    if (!raw) return Object.assign({}, DEFAULTS);
-    const o = JSON.parse(raw);
-    const merged = Object.assign({}, DEFAULTS, o);
-    // اگر هر ۴ تا false باشد (حالت خراب/اشتباه) → بازیابی
-    const n = ['advanced', 'fundamental', 'bayesian', 'rl'].filter(function (k) { return !!merged[k]; }).length;
-    if (n === 0) {
-      console.warn('[VETO-SWITCHES] همه خاموش بود → بازیابی پیش‌فرض advanced+bayesian+rl');
-      return Object.assign({}, DEFAULTS);
-    }
-    return merged;
-  } catch (e) {
-    return Object.assign({}, DEFAULTS);
-  }
-}
-
-export const VETO_SWITCHES = load();
-
-export function saveSwitches() {
-  try {
-    localStorage.setItem(KEY, JSON.stringify(VETO_SWITCHES));
-    localStorage.setItem(KEY_OLD, JSON.stringify(VETO_SWITCHES));
-  } catch (e) {}
-  try {
-    window.dispatchEvent(new CustomEvent('VETO_SWITCH_CHANGED', { detail: Object.assign({}, VETO_SWITCHES) }));
-  } catch (e) {}
-  try { if (typeof window.updateVetoMenuUI === 'function') window.updateVetoMenuUI(); } catch (e) {}
-}
-
-const USER_LOCK_KEY = 'bitking_veto_user_lock_v1';
-
-export function isVetoUserLocked() {
-  try {
-    const raw = localStorage.getItem(USER_LOCK_KEY);
-    if (!raw) return false;
-    return !!JSON.parse(raw).locked;
-  } catch (e) { return false; }
-}
-
-export function setVetoUserLock(locked, reason) {
-  try {
-    localStorage.setItem(USER_LOCK_KEY, JSON.stringify({ locked: !!locked, reason: reason || '', at: Date.now() }));
-  } catch (e) {}
-  try { window.__vetoUserLocked = !!locked; } catch (e2) {}
-}
-
-export function setSwitch(id, on, opts) {
-  if (!(id in VETO_SWITCHES)) return;
-  opts = opts || {};
-  VETO_SWITCHES[id] = !!on;
-  saveSwitches();
-  if (opts.fromUser) setVetoUserLock(true, 'manual:' + id);
-  try {
-    window.dispatchEvent(new CustomEvent('VETO_SWITCH_CHANGED', { detail: { id: id, on: !!on } }));
-  } catch (e) {}
-}
-
-export function toggleSwitch(id) {
-  setSwitch(id, !VETO_SWITCHES[id], { fromUser: true });
-  console.log('[VETO] manual lock ON ·', id, '=', VETO_SWITCHES[id]);
-  return VETO_SWITCHES[id];
-}
-
-export function enabledCount() {
-  return VETO_DEFS.reduce(function (n, d) { return n + (VETO_SWITCHES[d.id] ? 1 : 0); }, 0);
-}
-
-export function setAll(on, opts) {
-  opts = opts || {};
-  VETO_DEFS.forEach(function (d) { VETO_SWITCHES[d.id] = !!on; });
-  saveSwitches();
-  if (opts.fromUser !== false) setVetoUserLock(true, on ? 'all_on' : 'all_off');
-}
-
-export function restoreDefaults() {
-  Object.keys(DEFAULTS).forEach(function (k) { VETO_SWITCHES[k] = DEFAULTS[k]; });
-  saveSwitches();
-  console.log('[VETO-SWITCHES] restoreDefaults', Object.assign({}, VETO_SWITCHES));
-}
-
-export function getSwitches() { return Object.assign({}, VETO_SWITCHES); }
-
-export function vetoAllOn() { setAll(true); }
-export function vetoAllOff() { setAll(false); }
-export function countOn() { return enabledCount(); }
-
-// ذخیره وضعیت سالم بعد از load (اگر بازیابی شد)
-try { saveSwitches(); } catch (e) {}
-
-if (typeof window !== 'undefined') {
-  window.VETO_SWITCHES = VETO_SWITCHES;
-  window.VETO_DEFS = VETO_DEFS;
-  window.setVetoSwitch = setSwitch;
-  window.toggleVetoSwitch = toggleSwitch;
-  window.saveVetoSwitches = saveSwitches;
-  window.enabledVetoCount = enabledCount;
-  window.setAllVetoSwitches = setAll;
-  window.restoreVetoDefaults = restoreDefaults;
-  window.vetoAllOn = vetoAllOn;
-  window.vetoAllOff = vetoAllOff;
-  window.isVetoUserLocked = isVetoUserLocked;
-  window.setVetoUserLock = setVetoUserLock;
-
-  const enabled = enabledCount();
-  console.log('[VETO-SWITCHES] ✅ enabled: ' + enabled + '/4', Object.assign({}, VETO_SWITCHES));
-}
-
-
-
-================================================================================
-FILE: js\lab\veto-ui.js
-SIZE: 8262
-SHA256: 1E6E9CFEAC6989C2A1F5D056EBB2074EC3E57A89C0E8C47CFAB5E27F2C5733EA
-================================================================================
-/**
- * js/lab/veto-ui.js
- * منوی شیشه‌ای فیلترهای وتو + پروفایل هوشمند جامع (Full Auto)
- */
-import { VETO_DEFS, VETO_SWITCHES, toggleSwitch, setAll, enabledCount } from './veto-switches.js';
-
-let _open = false;
-
-function applySmartVetoSwitchProfile(profile) {
-  try { if (window.setVetoUserLock) window.setVetoUserLock(false, 'smart_profile'); } catch (e) {}
-  Object.keys(profile).forEach(function (id) { VETO_SWITCHES[id] = !!profile[id]; });
-  console.log('[SMART-VETO] پروفایل اعمال شد · VETO ' + enabledCount() + '/4 فعال');
-  return true;
-}
-
-function positionMenu() {
-  const menu = document.getElementById('vetoMenu');
-  const btn = document.getElementById('btnVetoMenu');
-  if (!menu || !btn) return;
-  const r = btn.getBoundingClientRect();
-  menu.style.top = (r.bottom + 8) + 'px';
-  menu.style.right = Math.max(8, window.innerWidth - r.right) + 'px';
-  menu.style.left = 'auto';
-}
-
-function renderBody() {
-  const body = document.getElementById('vetoMenuBody');
-  if (!body) return;
-  
-  // 🆕 دکمه پروفایل هوشمند
-  const smartBtnHTML = `
-    <button type="button" class="veto-smart-btn" id="btnSmartVeto" onclick="window.applySmartVetoProfile && window.applySmartVetoProfile()">
-      🧠 پروفایل هوشمند (بهینه‌سازی کامل)
-    </button>
-  `;
-
-  body.innerHTML = smartBtnHTML + VETO_DEFS.map(d => {
-    const on = !!VETO_SWITCHES[d.id];
-    return `
-      <div class="veto-row" data-id="${d.id}">
-        <div class="info">
-          <div class="title">${d.title}</div>
-          <div class="sub">${d.sub}</div>
-        </div>
-        <button type="button"
-          class="veto-switch ${on ? 'on' : ''}"
-          data-id="${d.id}"
-          title="${on ? 'خاموش کن' : 'روشن کن'}"
-          aria-pressed="${on}"></button>
-      </div>`;
-  }).join('');
-
-  body.querySelectorAll('.veto-switch').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const id = btn.getAttribute('data-id');
-      toggleSwitch(id); // locks user
-      renderBody();
-      updateBadge();
-      try { if (typeof window.labRun === 'function') window.labRun(); } catch (e) {}
-    });
-  });
-}
-
-function updateBadge() {
-  const el = document.getElementById('vetoCount');
-  if (el) el.textContent = '(' + enabledCount() + '/4)';
-}
-
-export function openVetoMenu(ev) {
-  const menu = document.getElementById('vetoMenu');
-  if (!menu) return;
-  _open = true;
-  renderBody();
-  updateBadge();
-  positionMenu();
-  menu.style.display = 'block';
-}
-
-export function closeVetoMenu() {
-  const menu = document.getElementById('vetoMenu');
-  if (menu) menu.style.display = 'none';
-  _open = false;
-}
-
-export function toggleVetoMenu(ev) {
-  if (_open) closeVetoMenu();
-  else openVetoMenu(ev);
-}
-
-export function vetoAllOn()  { setAll(true, { fromUser: true });  renderBody(); updateBadge(); try { window.labRun && window.labRun(); } catch(e){} }
-export function vetoAllOff() { setAll(false, { fromUser: true }); renderBody(); updateBadge(); try { window.labRun && window.labRun(); } catch(e){} }
-
-// 🆕 پروفایل هوشمند جامع
-window.applySmartVetoProfile = function() {
-  try {
-    const data = window.S && window.S.candles;
-    if (!data || data.length < 50) {
-      console.warn('[SMART-VETO] داده کافی نیست');
-      return;
-    }
-
-    // محاسبه ADX
-    const period = 14;
-    let smoothTR = 0, smoothPlus = 0, smoothMinus = 0;
-    const dxArr = [];
-    for (let i = 1; i < data.length; i++) {
-      const tr = Math.max(
-        data[i].high - data[i].low,
-        Math.abs(data[i].high - data[i - 1].close),
-        Math.abs(data[i].low - data[i - 1].close)
-      );
-      const upMove = data[i].high - data[i - 1].high;
-      const dnMove = data[i - 1].low - data[i].low;
-      const plusDM = (upMove > dnMove && upMove > 0) ? upMove : 0;
-      const minusDM = (dnMove > upMove && dnMove > 0) ? dnMove : 0;
-      if (i <= period) {
-        smoothTR += tr; smoothPlus += plusDM; smoothMinus += minusDM;
-        if (i === period) {
-          const pdi = smoothTR ? (100 * smoothPlus / smoothTR) : 0;
-          const mdi = smoothTR ? (100 * smoothMinus / smoothTR) : 0;
-          const sum = pdi + mdi;
-          dxArr.push(sum ? 100 * Math.abs(pdi - mdi) / sum : 0);
-        }
-      } else {
-        smoothTR = smoothTR - smoothTR / period + tr;
-        smoothPlus = smoothPlus - smoothPlus / period + plusDM;
-        smoothMinus = smoothMinus - smoothMinus / period + minusDM;
-        const pdi = smoothTR ? (100 * smoothPlus / smoothTR) : 0;
-        const mdi = smoothTR ? (100 * smoothMinus / smoothTR) : 0;
-        const sum = pdi + mdi;
-        dxArr.push(sum ? 100 * Math.abs(pdi - mdi) / sum : 0);
-      }
-    }
-    let adx = 0;
-    if (dxArr.length >= period) {
-      const slice = dxArr.slice(-period);
-      adx = slice.reduce((a, b) => a + b, 0) / period;
-    } else if (dxArr.length) {
-      adx = dxArr.reduce((a, b) => a + b, 0) / dxArr.length;
-    }
-
-    let regime = 'range';
-    if (adx >= 25) regime = 'trend';
-    else if (adx >= 18) regime = 'weak_trend';
-
-    console.log(`[SMART-VETO] ADX=${adx.toFixed(1)} → رژیم: ${regime}`);
-
-    // تنظیم فیلترها و آستانه‌ها
-    if (regime === 'trend') {
-      applySmartVetoSwitchProfile({ advanced: true, fundamental: false, bayesian: true, rl: true });
-      try {
-        const a = document.getElementById('labMinAgree');
-        const p = document.getElementById('labMinProb');
-        if (a) a.value = "0.45";
-        if (p) p.value = "0.50";
-      } catch (e) {}
-      console.log('[SMART-VETO] ✅ بازار رونددار → آستانه‌ها کاهش یافت (سیگنال‌های قوی بیشتر)');
-    } else if (regime === 'weak_trend') {
-      applySmartVetoSwitchProfile({ advanced: true, fundamental: false, bayesian: true, rl: false });
-      try {
-        const a = document.getElementById('labMinAgree');
-        const p = document.getElementById('labMinProb');
-        if (a) a.value = "0.50";
-        if (p) p.value = "0.52";
-      } catch (e) {}
-      console.log('[SMART-VETO] ⚠️ روند ضعیف → آستانه‌ها متعادل شد');
-    } else {
-      // رنج: آستانه‌ها سخت‌تر؛ اگر VETO-AI روشن است سوییچ‌ها را دستکاری نکن.
-      applySmartVetoSwitchProfile({ advanced: true, fundamental: false, bayesian: true, rl: true });
-      try {
-        const a = document.getElementById('labMinAgree');
-        const p = document.getElementById('labMinProb');
-        if (a) a.value = "0.55";
-        if (p) p.value = "0.55";
-      } catch (e) {}
-      console.log('[SMART-VETO] 🔄 بازار رنج → آستانه سخت‌تر · VETO ' + enabledCount() + '/4 فعال');
-    }
-
-    try {
-      if (typeof window.saveVetoSwitches === 'function') window.saveVetoSwitches();
-      else localStorage.setItem('bk_veto_switches_v1', JSON.stringify(VETO_SWITCHES));
-    } catch (e) {
-      localStorage.setItem('bk_veto_switches_v1', JSON.stringify(VETO_SWITCHES));
-    }
-    renderBody();
-    updateBadge();
-    
-    try {
-      if (typeof window.toast === 'function') {
-        window.toast(`پروفایل هوشمند: ${regime === 'trend' ? 'رونددار (تهاجمی)' : regime === 'weak_trend' ? 'روند ضعیف (متعادل)' : 'رنج (محافظه‌کار)'}`, 'ok');
-      }
-    } catch (e) {}
-
-    try { if (typeof window.labRun === 'function') window.labRun(); } catch (e) {}
-
-  } catch (err) {
-    console.warn('[SMART-VETO] خطا:', err);
-  }
-};
-
-window.toggleVetoMenu = toggleVetoMenu;
-window.closeVetoMenu  = closeVetoMenu;
-window.vetoAllOn      = vetoAllOn;
-window.vetoAllOff     = vetoAllOff;
-
-document.addEventListener('click', (e) => {
-  const menu = document.getElementById('vetoMenu');
-  const btn = document.getElementById('btnVetoMenu');
-  if (!menu || menu.style.display === 'none') return;
-  if (menu.contains(e.target) || (btn && btn.contains(e.target))) return;
-  closeVetoMenu();
-});
-
-window.addEventListener('VETO_SWITCH_CHANGED', updateBadge);
-window.addEventListener('resize', () => { if (_open) positionMenu(); });
-document.addEventListener('DOMContentLoaded', updateBadge);
-
-
-
-================================================================================
-FILE: js\lab\whale-danger.js
-SIZE: 6507
-SHA256: 4DFF854333759BD308D26E95420A0F69E0E2AB3968AAC588950C16A007C612C9
-================================================================================
-/**
- * whale-danger.js — هشدار نهنگ + لیکوییدیتی خطرناک
- * نمایش واضح: خرید/صعودی ▲ سبز  یا  فروش/نزولی ▼ قرمز + درصد
- */
-import { S } from '../core/state.js';
-
-let _lastAlertAt = 0;
-const COOLDOWN = 40000;
-
-function showWhaleGlass(html, level, side) {
-  let el = document.getElementById('whaleDangerGlass');
-  if (!el) {
-    el = document.createElement('div');
-    el.id = 'whaleDangerGlass';
-    el.style.cssText = 'position:fixed;top:70px;left:50%;transform:translateX(-50%);z-index:9998;min-width:300px;max-width:94vw;padding:14px 20px;border-radius:14px;backdrop-filter:blur(12px);font-weight:800;font-size:15px;text-align:center;pointer-events:none;display:none;box-shadow:0 12px 40px rgba(0,0,0,.45);line-height:1.45';
+    el.id = 'posAlertGlass';
     document.body.appendChild(el);
   }
-  const isBuy = side === 'BUY';
-  const isSell = side === 'SELL';
-  const isHigh = level === 'high';
-
-  if (isBuy) {
-    el.style.background = isHigh ? 'rgba(6,78,59,.92)' : 'rgba(6,95,70,.88)';
+  if (kind === 'tp') {
+    el.style.background = 'rgba(6,78,59,.94)';
     el.style.border = '2px solid #22c55e';
     el.style.color = '#bbf7d0';
-  } else if (isSell) {
-    el.style.background = isHigh ? 'rgba(127,29,29,.92)' : 'rgba(127,29,29,.85)';
-    el.style.border = '2px solid #ef4444';
-    el.style.color = '#fecaca';
   } else {
-    el.style.background = isHigh ? 'rgba(127,29,29,.88)' : 'rgba(120,53,15,.88)';
-    el.style.border = isHigh ? '2px solid #ef4444' : '2px solid #f59e0b';
-    el.style.color = isHigh ? '#fecaca' : '#fde68a';
+    el.style.background = 'rgba(127,29,29,.95)';
+    el.style.border = '3px solid #ef4444';
+    el.style.color = '#fecaca';
   }
-
-  el.style.display = 'block';
-  el.style.animation = 'whaleBlink 0.7s ease-in-out infinite';
   el.innerHTML = html;
-
-  if (!document.getElementById('whaleBlinkStyle')) {
-    const st = document.createElement('style');
-    st.id = 'whaleBlinkStyle';
-    st.textContent = '@keyframes whaleBlink{0%,100%{opacity:1}50%{opacity:.55}}';
-    document.head.appendChild(st);
-  }
-  clearTimeout(showWhaleGlass._t);
-  showWhaleGlass._t = setTimeout(function () { el.style.display = 'none'; }, 9000);
+  el.style.display = 'block';
+  clearTimeout(showGlass._t);
+  showGlass._t = setTimeout(function () { el.style.display = 'none'; }, kind === 'tp' ? 10000 : 7000);
 }
 
-function pctFromWhale(whale, score) {
-  // درصد قدرت 0–100
-  let p = Math.round(Math.min(99, Math.max(1, Math.abs(+score || 0) * 100)));
-  // اگر در detail درصد orderbook هست همان را ترجیح بده
+function beep(kind) {
   try {
-    const d = String((whale && whale.detail) || '');
-    const m = d.match(/(\d{1,3})\s*%/);
-    if (m) {
-      const v = +m[1];
-      if (v >= 1 && v <= 100) p = v;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!window.__posAlertCtx) window.__posAlertCtx = new AC();
+    const ctx = window.__posAlertCtx;
+    if (ctx.state === 'suspended') ctx.resume();
+    const now = ctx.currentTime;
+    function tone(freq, t0, dur, type, gain) {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = type || 'sine';
+      o.frequency.value = freq;
+      g.gain.setValueAtTime(gain || 0.12, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+      o.connect(g); g.connect(ctx.destination);
+      o.start(t0); o.stop(t0 + dur + 0.02);
+    }
+    if (kind === 'tp') {
+      tone(523, now, 0.12, 'sine', 0.14);
+      tone(659, now + 0.12, 0.12, 'sine', 0.14);
+      tone(784, now + 0.24, 0.22, 'sine', 0.16);
+    } else if (kind === 'cry') {
+      tone(180, now, 0.25, 'sawtooth', 0.1);
+      tone(140, now + 0.28, 0.35, 'sawtooth', 0.12);
+      tone(110, now + 0.65, 0.4, 'square', 0.08);
+    } else {
+      // خطر لیکویید — سه بوق تند
+      tone(240, now, 0.12, 'square', 0.12);
+      tone(200, now + 0.15, 0.12, 'square', 0.12);
+      tone(160, now + 0.30, 0.22, 'square', 0.14);
     }
   } catch (e) {}
-  return p;
 }
 
-function buildWhaleMsg(whale, score, whaleSide, posAgainst, nearLiq) {
-  const pct = pctFromWhale(whale, score);
-  const isBuy = whaleSide === 'BUY';
-  const isSell = whaleSide === 'SELL';
+function posLiqPrice(p) {
+  if (!p) return 0;
+  if (p.liq > 0) return +p.liq;
+  if (p.liquidationPrice > 0) return +p.liquidationPrice;
+  const entry = +p.entry || 0;
+  const lev = Math.max(1, +p.leverage || 10);
+  const mmr = 0.004;
+  if (!(entry > 0)) return 0;
+  if (p.qty > 0) return entry * (1 - 1 / lev + mmr);
+  return entry * (1 + 1 / lev - mmr);
+}
 
-  let arrow = isBuy ? '▲' : isSell ? '▼' : '◆';
-  let arrowColor = isBuy ? '#4ade80' : isSell ? '#f87171' : '#fbbf24';
-  let title = isBuy
-    ? 'فعالیت نهنگ خرید · صعودی'
-    : isSell
-      ? 'فعالیت نهنگ فروش · نزولی'
-      : 'فعالیت نهنگ';
+/** استیکر گریه بعد از لیکویید کامل دمو */
+export function showLiquidationCry(info) {
+  ensureStyle();
+  info = info || {};
+  let el = document.getElementById('posCryGlass');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'posCryGlass';
+    document.body.appendChild(el);
+  }
+  const before = info.before != null ? Number(info.before).toFixed(2) : '—';
+  el.innerHTML =
+    '<div style="font-size:64px;line-height:1;margin-bottom:8px">😭</div>' +
+    '<div style="font-size:22px;color:#fca5a5">لیکویید شدی</div>' +
+    '<div style="margin-top:10px;font-size:16px">تمام موجودی دمو سوخت</div>' +
+    '<div style="margin-top:6px;font-size:13px;opacity:.9">قبل: ' + before + ' USDT → الان: 0</div>' +
+    '<div style="margin-top:12px;font-size:14px;color:#fde68a">از منوی موجودی دوباره شارژ کن</div>';
+  el.style.display = 'block';
+  el.style.animation = 'cryShake 0.4s ease-in-out 4';
+  beep('cry');
+  clearTimeout(showLiquidationCry._t);
+  showLiquidationCry._t = setTimeout(function () { el.style.display = 'none'; }, 14000);
+}
 
-  let extra = '';
-  if (posAgainst) extra = '<div style="margin-top:6px;font-size:13px">🚨 خلاف پوزیشن باز شما</div>';
-  else if (nearLiq) extra = '<div style="margin-top:6px;font-size:13px">⚠ نزدیک ناحیه لیکویید</div>';
+/**
+ * فاصله باقی‌مانده تا لیکویید ≤ ۱۰٪ → هشدار مکرر صوتی/تصویری
+ */
+export function checkNearLiquidation(price) {
+  const px = price || S.mark || S.last;
+  if (!(px > 0) || !S.positions || !S.positions.length) return;
 
-  const detail = (whale && whale.detail) ? String(whale.detail) : '';
-  const detailLine = detail
-    ? '<div style="margin-top:4px;font-size:12px;font-weight:600;opacity:.9">' + detail + '</div>'
+  S.positions.forEach(function (p) {
+    if (!p || !p.qty) return;
+    const mark = (p.symbol === S.symbol) ? px : (S.mark || S.last || p.entry);
+    const entry = +p.entry || 0;
+    const liq = posLiqPrice(p);
+    if (!(entry > 0) || !(liq > 0)) return;
+
+    const totalDist = Math.abs(entry - liq);
+    if (!(totalDist > 0)) return;
+    const remain = p.qty > 0 ? (mark - liq) : (liq - mark);
+    if (remain <= 0) return;
+    const remainPct = remain / totalDist;
+
+    if (remainPct <= 0.10) {
+      const id = String(p.id || p.symbol);
+      const now = Date.now();
+      if (LIQ_WARN_KEY[id] && now - LIQ_WARN_KEY[id] < LIQ_COOLDOWN) return;
+      LIQ_WARN_KEY[id] = now;
+
+      const pctShow = Math.max(1, Math.round(remainPct * 100));
+      const html =
+        '<div style="font-size:28px;margin-bottom:4px">😱⚠</div>' +
+        '<div style="font-size:18px;color:#fecaca">خطر بدبخت شدی</div>' +
+        '<div style="margin-top:6px">موجودیت داره می‌ره · فقط <span style="color:#fde68a;font-size:22px">' + pctShow + '%</span> تا لیکویید</div>' +
+        '<div style="font-size:12px;opacity:.9;margin-top:6px">' + (p.symbol || '') +
+        ' · قیمت ' + mark.toFixed(2) + ' → لیق ' + liq.toFixed(2) + '</div>';
+
+      showGlass(html, 'liq');
+      beep('liq');
+      try {
+        if (typeof window.toast === 'function') {
+          window.toast('⚠ خطر بدبخت شدی · ' + pctShow + '% تا لیکویید · موجودیت می‌سوزد', 'er');
+        }
+      } catch (e) {}
+      console.warn('[POS-ALERT] near-liq DANGER', id, pctShow + '%', { mark: mark, liq: liq });
+    }
+  });
+}
+
+export function celebrateTP(posOrSym, tpPrice, pnlHint) {
+  const sym = (posOrSym && posOrSym.symbol) || posOrSym || (S.symbol || '');
+  const key = String(sym) + '_' + String(tpPrice || '');
+  const now = Date.now();
+  if (TP_CELEB_KEY[key] && now - TP_CELEB_KEY[key] < TP_COOLDOWN) return;
+  TP_CELEB_KEY[key] = now;
+
+  const pnlTxt = (pnlHint != null && isFinite(pnlHint))
+    ? (' · PnL ' + (pnlHint >= 0 ? '+' : '') + Number(pnlHint).toFixed(2) + ' USDT')
     : '';
 
   const html =
-    '<div style="display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap">' +
-      '<span style="font-size:22px;color:' + arrowColor + '">' + arrow + '</span>' +
-      '<span>🐋 ' + title + '</span>' +
-      '<span style="font-size:20px;color:' + arrowColor + '">' + pct + '%</span>' +
-      '<span style="font-size:22px;color:' + arrowColor + '">' + arrow + '</span>' +
-    '</div>' +
-    detailLine + extra;
+    '<div style="font-size:24px;margin-bottom:4px">🎉 مبارک باشه</div>' +
+    '<div style="font-size:18px;color:#86efac">نوش جانت · TP خورد</div>' +
+    '<div style="font-size:13px;margin-top:6px;opacity:.95">' + sym +
+    (tpPrice ? (' @ ' + Number(tpPrice).toFixed(2)) : '') + pnlTxt + '</div>';
 
-  const plain =
-    (isBuy ? '▲ ' : isSell ? '▼ ' : '') +
-    '🐋 ' + title + ' ' + pct + '%' +
-    (posAgainst ? ' · خلاف پوزیشن' : '') +
-    (nearLiq ? ' · نزدیک لیکویید' : '');
-
-  return { html: html, plain: plain, pct: pct };
+  showGlass(html, 'tp');
+  beep('tp');
+  try {
+    if (typeof window.toast === 'function') {
+      window.toast('🎉 مبارک باشه · TP · نوش جانت', 'ok');
+    }
+  } catch (e) {}
+  console.log('[POS-ALERT] TP celebrate', sym, tpPrice);
 }
 
-export function checkWhaleDanger(engines, signal) {
-  try {
-    const now = Date.now();
-    if (now - _lastAlertAt < COOLDOWN) return;
-    const whale = (engines || []).find(function (e) {
-      return e && (e.whale || (e.name && String(e.name).indexOf('نهنگ') >= 0) || (e.name && String(e.name).toLowerCase().indexOf('whale') >= 0));
-    });
-    const rawScore = whale ? (+whale.dir || +whale.whaleScore || 0) : 0;
-    const score = Math.abs(rawScore);
-    const active = whale && (whale.valid || whale.whale || score >= 0.18);
-    if (!active && score < 0.15) return;
-
-    const wDir = rawScore;
-    let whaleSide = wDir > 0.12 ? 'BUY' : wDir < -0.12 ? 'SELL' : '';
-    // اگر detail بگوید ask↑ یا bid↑
-    try {
-      const d = String((whale && whale.detail) || '');
-      if (!whaleSide) {
-        if (/ask↑|توزیع|فروش|نزولی/i.test(d)) whaleSide = 'SELL';
-        else if (/bid↑|انباشت|خرید|صعودی/i.test(d)) whaleSide = 'BUY';
-      }
-    } catch (e) {}
-
-    const pos = (S.positions || []).find(function (p) { return p.symbol === (S.symbol || 'BTCUSDT'); });
-    let posAgainst = false;
-    if (pos && whaleSide) {
-      const posSide = pos.qty > 0 ? 'BUY' : 'SELL';
-      posAgainst = posSide !== whaleSide;
-    }
-
-    const zones = (signal && signal.liquidationZones) || [];
-    const nearLiq = zones.some(function (z) { return z && (+z.proximity < 0.008 || +z.distancePct < 0.8); });
-
-    let level = 'mid';
-    if (posAgainst || nearLiq || score >= 0.45) level = 'high';
-
-    const built = buildWhaleMsg(whale, score, whaleSide, posAgainst, nearLiq);
-    _lastAlertAt = now;
-    showWhaleGlass(built.html, level, whaleSide);
-
-    try {
-      if (typeof window.toast === 'function') {
-        window.toast(built.plain, level === 'high' ? 'er' : (whaleSide === 'BUY' ? 'ok' : 'er'));
-      }
-    } catch (e) {}
-
-    try {
-      window.__lastWhaleDanger = {
-        at: Date.now(),
-        score: score,
-        side: whaleSide,
-        pct: built.pct,
-        posAgainst: posAgainst,
-        nearLiq: nearLiq
-      };
-    } catch (eW) {}
-
-    console.warn('[WHALE-DANGER]', built.plain, { score: score, whaleSide: whaleSide, pct: built.pct, posAgainst: posAgainst, nearLiq: nearLiq });
-  } catch (e) {
-    console.warn('[WHALE-DANGER]', e);
-  }
+export function onPriceTick(price) {
+  try { checkNearLiquidation(price); } catch (e) {}
 }
 
 if (typeof window !== 'undefined') {
-  window.checkWhaleDanger = checkWhaleDanger;
+  window.checkNearLiquidation = checkNearLiquidation;
+  window.celebrateTP = celebrateTP;
+  window.onPosAlertTick = onPriceTick;
+  window.showLiquidationCry = showLiquidationCry;
 }
 
 
 
 ================================================================================
-FILE: js\main.js
-SIZE: 30405
-SHA256: F5262709B769E0EB208E9CAABC5CCFDF2D0ED1B99D2195337AE8980929AD8E07
+FILE: js\trading\positions.js
+SIZE: 30217
+SHA256: DFE025601FA4611283F58A2C6768CBDDB9DEC8932C09CAF457CACD79422F99DB
 ================================================================================
-import { runIntegrityCheck, downloadIntegrityReport, formatIntegrityReport } from './lab/system-integrity.js';
-// js/main.js
-import { S } from './core/state.js';
-import './core/offline-guard.js';
-import './lab/whale-danger.js';
-import './lab/brain-bridge.js';
-import { initTheme, toggleTheme } from './core/theme.js';
-import { loadDemoWallet, saveDemoWallet, toast, fmt, applyHourlyFunding } from './core/utils.js';
-import { CFG } from './config/constants.js';
-import { FUT_SYMS } from './config/symbols.js';
+/**
+ * js/trading/positions.js
+ * Tabdeal Pro Terminal — مدیریت پوزیشن‌ها (نسخه نهایی)
+ */
 
-// Market
-import { fetchTicker, updTick, startTickerPolling } from './market/ticker.js';
-import { setP } from './market/orderbook.js';
-import { loadCandles } from './market/candles.js';
+import { S } from '../core/state.js';
+import { fmt, toast, saveDemoWallet, calcTradeFee } from '../core/utils.js';
+import { emit, EV } from '../core/events.js';
+import { cancelOrder as cancelTdOrder } from '../api/tabdeal-order.js';
+import { attachTPSL, cancelTPSL } from './tpsl.js';
 
-// Chart
-import { initChart, setTF as originalSetTF, zoomChart, resetZoom } from './chart/main-chart.js';
-import { applyIndicators, toggleInd } from './chart/indicators.js';
+// ═══════════════════════════════════════════
+// ─── State ───
+// ═══════════════════════════════════════════
+let currentTab = 'pos';
 
-// Trading
-import { placeOrder, cancelOrder } from './trading/orders.js';
-import {
-  fillFut, fillSpotLimit, renderAll,
-  openPosDrawer, closeDrawer, applyDrawerTPSL, closePosFromDrawer,
-  partialClose, closePos, showTab
-} from './trading/positions.js';
-import { checkStops, attachTPSL, cancelTPSL } from './trading/tpsl.js';
-import './trading/position-alerts.js';
-import { riskCheckOrder } from './trading/risk.js';
+// ═══════════════════════════════════════════
+// ─── رندر اصلی ───
+// ═══════════════════════════════════════════
+export function renderAll() {
+  renderPositions();
+  renderOrders();
+  renderHistory();
+  renderTPSL();
+  updateWalletInfo();
+  // ⭐ ذخیره خودکار وضعیت دمو بعد از هر تغییر
+  try { saveDemoWallet(); } catch (e) {}
+  try {
+    if (typeof window.schedulePositionLinesRefresh === 'function') window.schedulePositionLinesRefresh();
+    else if (typeof window.refreshAllPositionLines === 'function') window.refreshAllPositionLines();
+  } catch (e) {}
+}
 
-// UI - Order Form
-import {
-  setSide, setType, setMargin, setPosMode, setLev, updLev,
-  setPct, updBtn, updNotional
-} from './ui/order-form.js';
+function updateWalletInfo() {
+  const w = document.getElementById('walletBalance');
+  const a = document.getElementById('availableBalance');
 
-// UI - Analysis Modal
-import { openAnalysis, closeAnalysis } from './ui/analysis-modal.js';
-import './ui/trend-alert.js';
+  let total = Number(S.wallet) || 0;
+  let avail = total;
 
-// Chart - Focus
-import {
-  openFocusChart, closeFocusChart,
-  fcZoom, fcReset, fcTogglePred, fcToggleInd, fcSetTF
-} from './chart/focus-chart.js';
-import { refreshAllPositionLines, schedulePositionLinesRefresh } from './chart/position-lines.js';
-import './chart/pred-tester.js';
-
-// Lab
-import { openLab, closeLab, labRun } from './lab/lab-core.js?v=1204-of2';
-import {
-  openWalkForwardPanel,
-  closeWalkForwardPanel,
-  executeWalkForwardFromUI,
-  runWalkForward,
-  runLeakageAudit,
-  setBacktestSticker
-} from './lab/lab-walkforward.js';
-import { checkModels, modelStatusText, ModelBridge } from './lab/model-bridge.js';
-import { startBTScan, stopBTScan, toggleBTScan, BTScan, SCAN_TFS, getBtHistory, getBtStats } from './lab/bt-scanner.js';
-import './lab/smart-bt-scanner.js?v=1204-local';
-import('./lab/smart-bt-scanner.js?v=1204-local').then(m => {
-  if (m) {
-    window.startSmartBT = m.startSmartBT;
-    window.stopSmartBT = m.stopSmartBT;
-    window.toggleSmartBT = m.toggleSmartBT;
-    window.getSmartStats = m.getSmartStats;
-    window.getAllSmartBest = m.getAllSmartBest;
-    window.compareBestWithCurrent = m.compareBestWithCurrent;
-    window.getSmartHistory = m.getSmartHistory;
-    console.log('[SMART-BT] linked to window');
+  if (S.mode === 'live') {
+    const x = (S.assets && S.assets.USDT) ? S.assets.USDT : {};
+    total = Math.max(
+      Number(x.walletBalance) || 0,
+      Number(x.marginBalance) || 0,
+      Number(x.availableBalance) || 0,
+      Number(x.futures) || 0,
+      Number(x.total) || 0,
+      Number(x.free) || 0,
+      Number(S.wallet) || 0
+    );
+    avail = Math.max(
+      Number(x.availableBalance) || 0,
+      Number(x.available) || 0,
+      Number(x.futures) || 0,
+      Number(x.free) || 0,
+      total
+    );
+    S.wallet = total;
+  } else {
+    // دمو: قابل استفاده = موجودی − مارجین پوزیشن‌ها
+    const usedMargin = (S.positions || []).reduce((sum, p) => {
+      return sum + Math.abs(p.qty * p.entry) / (p.leverage || 1);
+    }, 0);
+    avail = Math.max(0, total - usedMargin);
   }
-}).catch(e => console.warn('[SMART-BT] link failed', e));
-import { initSmartTf, updateSmartTfBadge, isCurrentTfAcceptable, switchToBestTf, SmartTF } from './lab/smart-tf.js';
-import { startStratEvo, StratEvo, getStratHistory, getStratStats } from './lab/strategy-evolver.js';
-import { applyActiveStrategy } from './lab/strategy-evolver.js';
-import { initQualityMode, QualityMode, qualityGate } from './lab/quality-mode.js';
-import { initMetaHist, trainMetaFromHistory, MetaHist } from './lab/meta-train-hist.js?v=1204-local';
-import { initFeedBoost, FeedBoost } from './lab/feed-boost.js';
-import { startBooktTrainer, getBooktHistory, getBooktStats, BooktTrainer } from './lab/bookt-trainer.js';
-import { initSmartBootstrap, runSmartBootstrap } from './lab/smart-bootstrap.js';
-import { initUiZoom, uiZoomStep, uiZoomReset } from './ui/ui-zoom.js';
-import { openResearchPanel, closeResearchPanel, loadKnowledgeBase, runResearchExperiment, startWorkerLearning, stopWorkerLearning, toggleWorkerLearning, updateWorkerButton, refreshResearchUI } from './lab/research-worker.js';
-import { startDetective, openDetectivePanel, closeDetectivePanel, runDetectiveAudit, clearDetectiveIssues, exportLearningLog, renderDetectivePanel } from './lab/system-detective.js';
-import { newEngines } from './lab/lab-engines.js';
-import { enginesV6 } from './lab/lab-engines-v6.js';
-import { startVetoAI } from './lab/veto-ai.js';
-import {
-  initSymSearch, fillSymbols, changeSymbol,
-  pickSymbol, renderSymDropdown
-} from './ui/symbol-search.js';
-import {
-  startVolRadar, volScanNow, onVolSelect,
-  volTradeSelected, toggleVolRadar as _toggleVolRadar
-} from './bots/vol-radar.js';
-import {
-  startSignalWatch, stopSignalWatch, testSigAlert
-} from './bots/signal-watch.js';
-import { onLabSignalUpdate, StrongBot } from './bots/strong-signal-bot.js';
-import { calibrateBTC, BooktCal, loadCalibration } from './lab/bookt-calibrate.js';
-import { finalizePrecisionSignal, recordTradeResult, Precision, getLearningLog, loadLearning } from './lab/lab-precision.js';
-import { buildHistoricalFlow, histFlowSummary, enrichWithAggTrades, OrderFlowHist } from './lab/order-flow-hist.js';
-import { runSystemSelfTest } from './lab/system-selftest.js';
-import { runCandleAutoTest, openAdvancedPanel, updateAdvUI, startForwardTest, trainMetaFromOutcomes, Advanced, recordForwardOutcome } from './lab/lab-advanced.js';
-import { connectAI, generateWeeklyReport, openAIOpsPanel, startAIOpsSchedulers, exportLearningBackup, checkMTFAlignment, AIOps, aiReviewCurrent, aiVoteOnSetup, aiGateSignal } from './lab/lab-ai-ops.js';
-import {
-  connectAPI, switchToDemo, refreshTdBalance, saveApiKeys, initApiPanel, openApiConnectPanel, closeApiConnectPanel, saveApiKeysFromModal, connectAPIFromModal, setApiStatusUI
-} from './ui/api-panel.js';
-import { EV, on } from './core/events.js';
-import './bots/auto-trader.js';
-import './bots/auto-mini.js';
 
-console.log('🚀 ♛ BitKing Pro booting...');
-
-const setTF = function(...args) {
-  if (typeof originalSetTF === 'function') {
-    originalSetTF(...args);
+  if (w) {
+    w.textContent = fmt(total, 2);
+    w.style.color = total > 0 ? 'var(--ac)' : 'var(--rd)';
   }
-  setTimeout(() => {
-    if (window.__currentSignal && typeof window.updateNextCandlePrediction === 'function') {
-      window.updateNextCandlePrediction(window.__currentSignal);
+  if (a) {
+    a.textContent = fmt(avail, 2);
+    a.style.color = avail > 0 ? 'var(--tx)' : 'var(--rd)';
+  }
+
+  const usedMargin = (S.positions || []).reduce((sum, p) => {
+    return sum + Math.abs(p.qty * p.entry) / (p.leverage || 1);
+  }, 0);
+  const mEl = document.getElementById('marginUsed');
+  if (mEl) mEl.textContent = fmt(usedMargin, 2);
+  const pnlEl = document.getElementById('unrealizedPnl');
+  if (pnlEl) {
+    const upnl = (S.positions || []).reduce((s, p) => s + posPnl(p), 0);
+    pnlEl.textContent = (upnl >= 0 ? '+' : '') + fmt(upnl, 2);
+    pnlEl.className = upnl >= 0 ? 'sig-buy' : 'sig-sell';
+  }
+}
+
+// ═══════════════════════════════════════════
+// ─── PNL / ROE ───
+// ═══════════════════════════════════════════
+function posPnl(p) {
+  const mark = (p.symbol === S.symbol ? S.mark : S.last) || p.entry;
+  return p.qty * (mark - p.entry);
+}
+
+function posRoe(p) {
+  const pnl = posPnl(p);
+  const margin = Math.abs(p.qty * p.entry) / p.leverage;
+  return margin > 0 ? (pnl / margin) * 100 : 0;
+}
+
+function posLiq(p) {
+  if (!p.qty || !p.entry) return 0;
+  const lev = p.leverage || 10;
+  const mmr = 0.005; // maintenance margin ratio ~0.5%
+  if (p.qty > 0) {
+    return p.entry * (1 - 1 / lev + mmr);
+  } else {
+    return p.entry * (1 + 1 / lev - mmr);
+  }
+}
+
+/** آیا قیمت فعلی به لیکویید رسیده؟ */
+function isLiquidated(p, mark) {
+  if (!p || !p.qty || !mark) return false;
+  const liq = posLiq(p);
+  if (!(liq > 0)) return false;
+  if (p.qty > 0) return mark <= liq;   // Long
+  return mark >= liq;                  // Short
+}
+
+/**
+ * بررسی لیکویید همه پوزیشن‌ها — با هر آپدیت قیمت
+ * قانون: اگر mark به قیمت لیکویید برسد → بستن اجباری با کارمزد
+ */
+export function checkLiquidations(price) {
+  const px = price || S.mark || S.last;
+  if (!(px > 0)) return;
+  if (!S.positions || !S.positions.length) return;
+
+  const toLiq = [];
+  S.positions.forEach(p => {
+    // برای نماد فعلی از px، برای بقیه از last/mark همان نماد (فعلاً همان S.last)
+    const mark = (p.symbol === S.symbol) ? px : (S.mark || S.last || p.entry);
+    if (isLiquidated(p, mark)) toLiq.push({ p, mark });
+  });
+
+  toLiq.forEach(({ p, mark }) => {
+    liquidatePosition(p, mark);
+  });
+}
+
+function liquidatePosition(pos, mark) {
+  if (!pos || !pos.id) {
+    // fallback find by symbol
+    const idx = (S.positions || []).findIndex(x => x === pos || (x.symbol === pos.symbol && x.entry === pos.entry));
+    if (idx < 0) return;
+    pos = S.positions[idx];
+  }
+  const fillPx = mark || S.last || pos.entry;
+  const pnl = pos.qty > 0
+    ? Math.abs(pos.qty) * (fillPx - pos.entry)
+    : Math.abs(pos.qty) * (pos.entry - fillPx);
+  let fee = 0;
+  if (S.mode === 'demo') {
+    fee = calcTradeFee(Math.abs(pos.qty) * fillPx, 'futures', false) || 0;
+    fee += Math.abs(pos.qty * pos.entry) * 0.0005;
+  }
+  const before = S.wallet;
+
+  S.history.unshift({
+    ts: Date.now(),
+    symbol: pos.symbol,
+    side: pos.qty > 0 ? 'SELL' : 'BUY',
+    price: fillPx,
+    qty: Math.abs(pos.qty),
+    pnl: pnl - fee,
+    fee,
+    market: 'futures',
+    note: 'LIQUIDATION'
+  });
+
+  // حذف این پوزیشن + TP/SL مرتبط
+  S.positions = (S.positions || []).filter(x => x.id !== pos.id);
+  S.tpsl = (S.tpsl || []).filter(t => !(t.posId === pos.id || (t.symbol === pos.symbol && t.status === 'ACTIVE' && !t.posId)));
+
+  // ═══ دمو: لیکویید = باخت تمام موجودی ═══
+  if (S.mode === 'demo') {
+    // بستن همه پوزیشن‌های باقی‌مانده بدون برگرداندن مارجین
+    S.positions = [];
+    S.tpsl = (S.tpsl || []).filter(t => t.status !== 'ACTIVE');
+    S.wallet = 0;
+    try { if (typeof saveDemoWallet === 'function') saveDemoWallet(); } catch (eW) {}
+    console.log('💀 LIQUIDATED DEMO TOTAL · before=', before, '→ wallet=0');
+    try {
+      toast('💀 لیکویید · تمام موجودی دمو سوخت · از نو شارژ کنید', 'err');
+    } catch (e) {}
+    try {
+      if (typeof window.showLiquidationCry === 'function') {
+        window.showLiquidationCry({ symbol: pos.symbol, before: before, mark: fillPx });
+      }
+    } catch (eC) {}
+  } else {
+    S.wallet = +(S.wallet + pnl - fee).toFixed(8);
+    if (S.wallet < 0) S.wallet = 0;
+    console.log('💀 LIQUIDATED', pos.symbol, 'id=', pos.id, 'mark=', fillPx, 'liq=', posLiq(pos), 'pnl=', pnl, 'fee=', fee, before, '→', S.wallet);
+    try {
+      toast('💀 لیکویید شد · ' + (pos.symbol || '').replace('USDT', '') +
+        ' · ' + (pos.qty > 0 ? 'Long' : 'Short') +
+        ' @ ' + fmt(fillPx) + ' · PnL ' + (pnl >= 0 ? '+' : '') + fmt(pnl - fee, 4), 'err');
+    } catch (e) {}
+  }
+
+  // یادگیری
+  try {
+    if (typeof window.recordTradeResult === 'function') {
+      window.recordTradeResult({
+        symbol: pos.symbol, side: pos.qty > 0 ? 'BUY' : 'SELL',
+        pnl: S.mode === 'demo' ? -Math.abs(before || 0) : (pnl - fee),
+        win: false, decision: 'LIQUIDATION'
+      });
     }
-  }, 100);
-};
+  } catch (e) {}
 
-// 🆕 همگام‌سازی وضعیت دکمه‌های اندیکاتور با S.inds
-function syncIndicatorButtons() {
-  document.querySelectorAll('.ind-bar button[data-ind]').forEach(btn => {
-    const indName = btn.getAttribute('data-ind');
-    if (indName && S.inds[indName] !== undefined) {
-      btn.classList.toggle('on', S.inds[indName]);
-      btn.setAttribute('aria-pressed', String(!!S.inds[indName]));
+  renderAll();
+
+}
+
+// ═══════════════════════════════════════════
+// ─── جدول پوزیشن‌ها ───
+// ═══════════════════════════════════════════
+function renderPositions() {
+  const body = document.getElementById('posBody');
+  if (!body) return;
+
+  const positions = S.positions || [];
+  if (!positions.length) {
+    body.innerHTML = '<tr><td colspan="11" style="text-align:center;color:var(--tx2);padding:20px">بدون پوزیشن</td></tr>';
+    return;
+  }
+
+  body.innerHTML = positions.map(p => {
+    const mark = (p.symbol === S.symbol ? S.mark : S.last) || p.entry;
+    const pnl = p.qty * (mark - p.entry);
+    const roe = posRoe(p);
+    const liq = posLiq(p);
+    const sideCls = p.qty > 0 ? 'sig-buy' : 'sig-sell';
+    const sideTxt = p.qty > 0 ? 'Long' : 'Short';
+
+    const symStr = typeof p.symbol === 'string' ? p.symbol : (p.symbol?.symbol || '???');
+    const pid = p.id || symStr;
+    const manageBtn = `<button class="btn" style="padding:2px 6px;font-size:10px;margin-right:4px" onclick="openPosDrawer('${pid}')">مدیریت</button>`;
+    const closeBtn = `<button class="btn btn-rd" style="padding:2px 6px;font-size:10px" onclick="closePos('${pid}')">بستن</button>`;
+
+    return `<tr>
+      <td><b>${symStr.replace('USDT','')}</b><span style="opacity:.5;font-size:9px"> #${String(pid).slice(-4)}</span></td>
+      <td class="${sideCls}">${sideTxt} ${fmt(Math.abs(p.qty), 4)}</td>
+      <td>${fmt(p.entry)}</td>
+      <td>${fmt(mark)}</td>
+      <td style="color:var(--rd)">${fmt(liq)}</td>
+      <td class="${pnl >= 0 ? 'sig-buy' : 'sig-sell'}">${pnl >= 0 ? '+' : ''}${fmt(pnl, 4)}</td>
+      <td class="${roe >= 0 ? 'sig-buy' : 'sig-sell'}">${roe >= 0 ? '+' : ''}${fmt(roe, 2)}%</td>
+      <td>${p.leverage}x</td>
+      <td class="sig-buy">${p.tp ? fmt(p.tp) : '—'}</td>
+      <td class="sig-sell">${p.sl ? fmt(p.sl) : '—'}</td>
+      <td style="white-space:nowrap">${manageBtn}${closeBtn}</td>
+    </tr>`;
+  }).join('');
+}
+
+// ═══════════════════════════════════════════
+// ─── جدول سفارشات باز ───
+// ═══════════════════════════════════════════
+function renderOrders() {
+  const body = document.getElementById('ordBody');
+  if (!body) return;
+
+  const orders = S.orders || [];
+  if (!orders.length) {
+    body.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--tx2);padding:20px">بدون سفارش باز</td></tr>';
+    return;
+  }
+
+  body.innerHTML = orders.map(o => {
+    const sideCls = o.side === 'BUY' ? 'sig-buy' : 'sig-sell';
+    const sideTxt = o.side === 'BUY' ? 'خرید' : 'فروش';
+    const typeTxt = o.type;
+    const statusTxt = o.status || 'NEW';
+
+    return `<tr>
+      <td><b>${(o.symbol || '').replace('USDT','')}</b></td>
+      <td>${o.market === 'spot' ? 'اسپات' : 'فیوچرز'}</td>
+      <td>${typeTxt}</td>
+      <td class="${sideCls}">${sideTxt}</td>
+      <td>${o.price ? fmt(o.price) : '—'}</td>
+      <td>${o.stopPrice ? fmt(o.stopPrice) : '—'}</td>
+      <td>${fmt(o.qty, 4)}</td>
+      <td>${statusTxt}</td>
+      <td>
+        <button class="btn" style="padding:4px 8px;font-size:11px" onclick="cancelOrder('${o.id || o.orderId}')">لغو</button>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+// ═══════════════════════════════════════════
+// ─── جدول تاریخچه ───
+// ═══════════════════════════════════════════
+function renderHistory() {
+  const body = document.getElementById('hisBody');
+  if (!body) return;
+
+  const history = (S.history || []).slice(0, 50);
+  if (!history.length) {
+    body.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--tx2);padding:20px">بدون تاریخچه</td></tr>';
+    return;
+  }
+
+  body.innerHTML = history.map(h => {
+    const sideCls = h.side === 'BUY' ? 'sig-buy' : 'sig-sell';
+    const sideTxt = h.side === 'BUY' ? 'خرید' : 'فروش';
+    const pnl = h.pnl || 0;
+    const pnlCls = pnl >= 0 ? 'sig-buy' : 'sig-sell';
+
+    return `<tr>
+      <td>${new Date(h.ts).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })}</td>
+      <td><b>${(h.symbol || '').replace('USDT','')}</b></td>
+      <td>${h.market === 'spot' ? 'اسپات' : 'فیوچرز'}</td>
+      <td class="${sideCls}">${sideTxt}</td>
+      <td>${fmt(h.price)}</td>
+      <td>${fmt(h.qty, 4)}</td>
+      <td class="${pnlCls}">${pnl !== 0 ? (pnl > 0 ? '+' : '') + fmt(pnl, 4) : '—'}</td>
+    </tr>`;
+  }).join('');
+}
+
+// ═══════════════════════════════════════════
+// ─── جدول TP/SL ───
+// ═══════════════════════════════════════════
+function renderTPSL() {
+  const body = document.getElementById('tpslBody');
+  if (!body) return;
+
+  const tpsl = (S.tpsl || []).filter(t => t.status === 'ACTIVE');
+  if (!tpsl.length) {
+    body.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--tx2);padding:20px">بدون TP/SL فعال</td></tr>';
+    return;
+  }
+
+  body.innerHTML = tpsl.map(t => {
+    const typeTxt = t.type === 'TP' ? 'Take Profit' : 'Stop Loss';
+    const typeCls = t.type === 'TP' ? 'sig-buy' : 'sig-sell';
+    const sideTxt = t.side === 'BUY' ? 'خرید' : 'فروش';
+
+    return `<tr>
+      <td><b>${(t.symbol || '').replace('USDT','')}</b></td>
+      <td class="${typeCls}">${typeTxt}</td>
+      <td>${fmt(t.trigger)}</td>
+      <td>${sideTxt}</td>
+      <td>${fmt(t.qty, 4)}</td>
+      <td>
+        <button class="btn" style="padding:4px 8px;font-size:11px" onclick="cancelTPSL('${t.id}')">لغو</button>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+// ═══════════════════════════════════════════
+// ─── Drawer پوزیشن ───
+// ═══════════════════════════════════════════
+export function openPosDrawer(symOrId) {
+  let key = symOrId;
+  if (typeof key === 'object' && key !== null) {
+    key = key.id || key.symbol;
+  }
+  if (key == null || key === '') {
+    console.error('openPosDrawer: invalid key', symOrId);
+    return;
+  }
+  key = String(key);
+
+  // اول با id، بعد با symbol (آخرین)
+  let pos = (S.positions || []).find(p => String(p.id) === key);
+  if (!pos) {
+    const list = (S.positions || []).filter(p => p.symbol === key);
+    pos = list.length ? list[list.length - 1] : null;
+  }
+  if (!pos) {
+    toast('پوزیشن پیدا نشد: ' + key, 'er');
+    return;
+  }
+
+  const sym = pos.symbol;
+  S.selectedPos = pos;
+
+  const drawer = document.getElementById('drawer');
+  if (!drawer) {
+    console.error('❌ Drawer not found! Check index.html for <div class="drawer" id="drawer">');
+    toast('خطا: Drawer پیدا نشد', 'er');
+    return;
+  }
+
+  const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+  setTxt('drawerSym', (sym || '').replace('USDT', ''));
+  setTxt('drawerSide', pos.qty > 0 ? 'Long' : 'Short');
+  const sideEl = document.getElementById('drawerSide');
+  if (sideEl) sideEl.className = pos.qty > 0 ? 'sig-buy' : 'sig-sell';
+  setTxt('drawerQty', fmt(Math.abs(pos.qty), 4));
+  setTxt('drawerEntry', fmt(pos.entry));
+  setTxt('drawerMark', fmt((sym === S.symbol ? S.mark : S.last) || pos.entry));
+  setTxt('drawerLev', (pos.leverage || 10) + 'x');
+
+  const pnl = posPnl(pos);
+  const roe = posRoe(pos);
+  document.getElementById('drawerPnl').textContent = (pnl >= 0 ? '+' : '') + fmt(pnl, 4);
+  document.getElementById('drawerPnl').className = pnl >= 0 ? 'sig-buy' : 'sig-sell';
+  document.getElementById('drawerRoe').textContent = (roe >= 0 ? '+' : '') + fmt(roe, 2) + '%';
+  document.getElementById('drawerRoe').className = roe >= 0 ? 'sig-buy' : 'sig-sell';
+
+  const tpInput = document.getElementById('drawerTP');
+  const slInput = document.getElementById('drawerSL');
+  const applyBtn = document.getElementById('drawerApplyTPSL');
+  const closeBtn = document.getElementById('drawerCloseBtn');
+  const partialBtn = document.getElementById('drawerPartialBtn');
+
+  if (tpInput) { tpInput.value = pos.tp || ''; tpInput.disabled = false; }
+  if (slInput) { slInput.value = pos.sl || ''; slInput.disabled = false; }
+  if (applyBtn) { applyBtn.disabled = false; applyBtn.onclick = () => applyDrawerTPSL(); }
+  if (closeBtn) { closeBtn.disabled = false; closeBtn.onclick = () => closePosFromDrawer(); }
+  if (partialBtn) { partialBtn.disabled = false; partialBtn.onclick = () => partialClose(); }
+
+  drawer.classList.add('open');
+  console.log('✅ Drawer opened for:', sym);
+}
+
+export function closeDrawer() {
+  const drawer = document.getElementById('drawer');
+  if (drawer) drawer.classList.remove('open');
+  S.selectedPos = null;
+}
+
+export function applyDrawerTPSL() {
+  const pos = S.selectedPos;
+  if (!pos) return;
+
+  const tpEl = document.getElementById('drawerTP');
+  const slEl = document.getElementById('drawerSL');
+  const tp = tpEl ? parseFloat(tpEl.value) : 0;
+  const sl = slEl ? parseFloat(slEl.value) : 0;
+
+  // پاک کردن TP/SL قبلی این نماد
+  S.tpsl = (S.tpsl || []).filter(t => !(t.symbol === pos.symbol && t.status === 'ACTIVE'));
+
+  if (tp > 0) {
+    pos.tp = tp;
+  } else {
+    pos.tp = null;
+  }
+  if (sl > 0) {
+    pos.sl = sl;
+  } else {
+    pos.sl = null;
+  }
+
+  // attachTPSL(sym, tp, sl, side, qty) — side = جهت پوزیشن اصلی
+  const side = pos.qty > 0 ? 'BUY' : 'SELL';
+  attachTPSL(pos.symbol, tp || 0, sl || 0, side, Math.abs(pos.qty));
+
+  toast('TP/SL تنظیم شد');
+  renderAll();
+}
+
+export function closePosFromDrawer() {
+  const pos = S.selectedPos;
+  if (!pos) return;
+  if (confirm('پوزیشن ' + pos.symbol + ' بسته شود؟')) {
+    closePos(pos.id || pos.symbol);
+    closeDrawer();
+  }
+}
+
+/** قیمت زنده برای تسویه — هرگز 0 برنگرداند */
+function liveMark(sym, fallbackEntry) {
+  let px = 0;
+  if (sym === S.symbol) {
+    px = S.last || S.mark || 0;
+  } else {
+    px = S.last || S.mark || 0;
+  }
+  if (!px || px <= 0) px = fallbackEntry || 0;
+  return px;
+}
+
+/** PnL محقق‌شده: qty مثبت = Long */
+function realizedPnl(pos, exitPrice) {
+  // Long:  (exit - entry) * qty
+  // Short: (entry - exit) * |qty|  ≡ qty * (exit - entry) وقتی qty منفی است
+  return pos.qty * (exitPrice - pos.entry);
+}
+
+export function partialClose() {
+  const pos = S.selectedPos;
+  if (!pos) return;
+  const maxQ = Math.abs(pos.qty);
+  const qtyStr = prompt('مقدار برای بستن (از ' + fmt(maxQ, 4) + '):', String(maxQ / 2));
+  if (!qtyStr) return;
+  let qty = parseFloat(qtyStr);
+  if (isNaN(qty) || qty <= 0) {
+    toast('مقدار نامعتبر', 'er');
+    return;
+  }
+  qty = Math.min(qty, maxQ);
+
+  const exitPx = liveMark(pos.symbol, pos.entry);
+  const closeSigned = pos.qty > 0 ? qty : -qty;
+  const pnl = pos.qty > 0
+    ? qty * (exitPx - pos.entry)
+    : qty * (pos.entry - exitPx);
+
+  const before = S.wallet;
+  S.wallet = +(S.wallet + pnl).toFixed(8);
+
+  if (qty >= maxQ - 1e-12) {
+    // بستن کامل
+    S.positions = (S.positions || []).filter(p => p.symbol !== pos.symbol);
+    (S.tpsl || []).filter(t => t.symbol === pos.symbol && t.status === 'ACTIVE')
+      .forEach(t => { t.status = 'CANCELLED'; });
+  } else {
+    pos.qty = pos.qty > 0 ? pos.qty - qty : pos.qty + qty;
+  }
+
+  S.history.unshift({
+    ts: Date.now(),
+    symbol: pos.symbol,
+    side: pos.qty > 0 || closeSigned > 0 ? 'SELL' : 'BUY',
+    price: exitPx,
+    qty,
+    pnl,
+    market: 'futures'
+  });
+
+  console.log('💰 partialClose · pnl=', pnl, 'wallet', before, '→', S.wallet);
+  toast('بستن جزئی · PnL: ' + (pnl >= 0 ? '+' : '') + fmt(pnl, 4) +
+    ' · موجودی: ' + fmt(S.wallet, 2));
+  closeDrawer();
+  renderAll();
+}
+
+export function closePos(symOrId) {
+  let sym = symOrId;
+  if (typeof sym === 'object' && sym !== null) sym = sym.id || sym.symbol;
+  sym = String(sym || '');
+  if (!sym) {
+    toast('نماد نامعتبر', 'er');
+    return;
+  }
+
+  let idx = (S.positions || []).findIndex(p => String(p.id) === sym);
+  if (idx < 0) idx = (S.positions || []).findIndex(p => p.symbol === sym);
+  if (idx < 0) {
+    toast('پوزیشن پیدا نشد: ' + sym, 'er');
+    return;
+  }
+
+  const pos = S.positions[idx];
+  const exitPx = liveMark(pos.symbol, pos.entry);
+  const pnl = realizedPnl(pos, exitPx);
+  const before = S.wallet;
+
+  S.history.unshift({
+    ts: Date.now(),
+    symbol: sym,
+    side: pos.qty > 0 ? 'SELL' : 'BUY',
+    price: exitPx,
+    qty: Math.abs(pos.qty),
+    pnl,
+    market: S.market || 'futures'
+  });
+
+  S.positions.splice(idx, 1);
+  S.wallet = +(S.wallet + pnl).toFixed(8);
+
+  // یادگیری از برد/باخت
+  try {
+    if (typeof window.recordTradeResult === 'function') {
+      const side0 = pos.qty > 0 ? 'BUY' : 'SELL';
+      window.recordTradeResult({
+        symbol: sym,
+        side: side0,
+        pnl: pnl,
+        entry: pos.entry,
+        exit: exitPx,
+        tf: S.tf,
+        decision: (S.labSignal && S.labSignal.state) || (S.labSignal && S.labSignal.signal) || '',
+        regime: (window.Precision && window.Precision.regime) || '',
+        metaAccept: !!(S.labSignal && S.labSignal.meta && S.labSignal.meta.accept)
+      });
+    }
+    if (typeof window.recordForwardOutcome === 'function') {
+      window.recordForwardOutcome({
+        symbol: sym,
+        side: pos.qty > 0 ? 'BUY' : 'SELL',
+        pnl: pnl,
+        entry: pos.entry,
+        exit: exitPx,
+        tf: S.tf,
+        score: S.labSignal && S.labSignal.booktScore,
+        confirms: S.labSignal && S.labSignal.bookt && S.labSignal.bookt.confirms,
+        regime: window.Precision && window.Precision.regime
+      });
+    }
+    // آزاد کردن قفل STRONG بعد از بستن
+    try { if (window.Advanced) window.Advanced.strongLock = null; } catch (e) {}
+  } catch (eLearn) { console.warn('learn', eLearn); }
+
+
+  // لغو TP/SL
+  (S.tpsl || []).filter(t => t.symbol === sym && t.status === 'ACTIVE')
+    .forEach(t => {
+      try { cancelTPSL(t.id); } catch (e) { t.status = 'CANCELLED'; }
+    });
+
+  console.log('💰 closePos', sym,
+    'entry=', pos.entry, 'exit=', exitPx,
+    'qty=', pos.qty, 'pnl=', pnl,
+    'wallet', before, '→', S.wallet);
+
+  toast('پوزیشن بسته شد · PnL: ' + (pnl >= 0 ? '+' : '') + fmt(pnl, 4) +
+    ' · موجودی: ' + fmt(S.wallet, 2));
+  renderAll();
+}
+
+export function showTab(tab, btn) {
+  currentTab = tab;
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('on'));
+  if (btn) btn.classList.add('on');
+  ['pos', 'ord', 'his', 'tpsl'].forEach(t => {
+    const el = document.getElementById('tab-' + t);
+    if (el) el.classList.toggle('on', t === tab);
+  });
+}
+
+/**
+ * پر کردن پوزیشن از سفارش (order object) یا فقط تغییر نماد (string)
+ * ⚠️ قبلاً فقط symbol را ست می‌کرد و object می‌گرفت → S.symbol = [object Object]
+ */
+export function fillFut(orderOrSym) {
+  // ─── حالت ۱: فقط تغییر نماد (string) ───
+  if (typeof orderOrSym === 'string') {
+    const sym = orderOrSym;
+    const hidden = document.getElementById('symbolSelect');
+    const input = document.getElementById('symbolSearch');
+    if (hidden) hidden.value = sym;
+    if (input) input.value = sym;
+    S.symbol = sym;
+    toast('نماد: ' + sym.replace('USDT', ''));
+    return;
+  }
+
+  // ─── حالت ۲: پر کردن پوزیشن از order object ───
+  const o = orderOrSym;
+  if (!o || typeof o !== 'object' || !o.symbol) {
+    console.error('fillFut: invalid order', o);
+    toast('خطا در پر کردن پوزیشن', 'er');
+    return;
+  }
+
+  const sym = String(o.symbol);
+  const qty = parseFloat(o.qty) || 0;
+  if (!qty) {
+    toast('مقدار نامعتبر', 'er');
+    return;
+  }
+
+  const side = (o.side || 'BUY').toUpperCase();
+  const signedQty = side === 'BUY' ? qty : -qty;
+  const entry = parseFloat(o.price) || S.last || 0;
+  const lev = parseFloat(o.leverage) || S.leverage || 10;
+  const reduceOnly = !!o.reduceOnly || !!o.closePos;
+
+  // ─── حالت چندپوزیشنی: هر سفارش باز = پوزیشن جدا (id یکتا)
+  // reduceOnly / closePos → بستن یک پوزیشن (با id یا آخرین هم‌نماد)
+
+  const fillPx = entry > 0 ? entry : liveMark(sym, 0);
+  if (!fillPx || fillPx <= 0) {
+    toast('قیمت نامعتبر برای تسویه', 'er');
+    return;
+  }
+
+  const isMaker = (o.type === 'LIMIT');
+  const applyFee = (tradeQty) => {
+    if (S.mode !== 'demo') return 0;
+    const fee = calcTradeFee(Math.abs(tradeQty) * fillPx, 'futures', isMaker);
+    if (fee > 0) S.wallet = +(S.wallet - fee).toFixed(8);
+    return fee;
+  };
+
+  if (!Array.isArray(S.positions)) S.positions = [];
+
+  // بستن / کاهش
+  if (reduceOnly || o.closePos) {
+    let pos = null;
+    if (o.posId) pos = S.positions.find(p => String(p.id) === String(o.posId));
+    if (!pos) {
+      // آخرین پوزیشن هم‌نماد با جهت مخالف سفارش بستن
+      const cands = S.positions.filter(p => p.symbol === sym);
+      // ترجیح: خلاف جهت signedQty
+      pos = cands.slice().reverse().find(p => (p.qty > 0) !== (signedQty > 0)) || cands[cands.length - 1];
+    }
+    if (!pos) {
+      toast('پوزیشنی برای بستن وجود ندارد', 'er');
+      return;
+    }
+    const closeQty = Math.min(Math.abs(signedQty), Math.abs(pos.qty));
+    const pnl = pos.qty > 0
+      ? closeQty * (fillPx - pos.entry)
+      : closeQty * (pos.entry - fillPx);
+    const beforeW = S.wallet;
+    const fee = applyFee(closeQty);
+    S.wallet = +(S.wallet + pnl).toFixed(8);
+
+    if (Math.abs(pos.qty) <= closeQty + 1e-12) {
+      S.history.unshift({
+        ts: Date.now(), symbol: sym,
+        side: pos.qty > 0 ? 'SELL' : 'BUY',
+        price: fillPx, qty: Math.abs(pos.qty), pnl: pnl - fee, fee, market: 'futures'
+      });
+      S.positions = S.positions.filter(p => p.id !== pos.id);
+      (S.tpsl || []).filter(t => t.posId === pos.id || (t.symbol === sym && t.status === 'ACTIVE'))
+        .forEach(t => { t.status = 'CANCELED'; });
+      console.log('💰 fillFut close full · pnl=', pnl, 'fee=', fee, beforeW, '→', S.wallet);
+      try {
+        if (typeof window.onAutoTradeClosed === 'function') {
+          window.onAutoTradeClosed(pnl, (pos.side || (qty > 0 ? 'BUY' : 'SELL')));
+        }
+      } catch (eLearn) {}
+      toast('پوزیشن بسته شد · PnL: ' + (pnl >= 0 ? '+' : '') + fmt(pnl, 4) +
+        (fee ? ' · کارمزد ' + fmt(fee, 4) : '') +
+        ' · موجودی: ' + fmt(S.wallet, 2));
+    } else {
+      pos.qty = pos.qty > 0 ? pos.qty - closeQty : pos.qty + closeQty;
+      S.history.unshift({
+        ts: Date.now(), symbol: sym,
+        side: pos.qty > 0 ? 'SELL' : 'BUY',
+        price: fillPx, qty: closeQty, pnl: pnl - fee, fee, market: 'futures'
+      });
+      console.log('💰 fillFut close partial · pnl=', pnl, 'fee=', fee, beforeW, '→', S.wallet);
+      toast('بستن جزئی · PnL: ' + (pnl >= 0 ? '+' : '') + fmt(pnl, 4));
+    }
+    renderAll();
+    return;
+  }
+
+  // باز کردن پوزیشن جدید (همیشه جدا — بدون ادغام)
+  const fee = applyFee(Math.abs(signedQty));
+  const newPos = {
+    id: 'P' + Date.now() + '_' + Math.floor(Math.random() * 1e6),
+    symbol: sym,
+    qty: signedQty,
+    entry: fillPx,
+    leverage: lev,
+    margin: Math.abs(signedQty * fillPx) / lev,
+    tp: o.tp || null,
+    sl: o.sl || null,
+    openedAt: Date.now()
+  };
+  // چک مارجین دمو
+  if (S.mode === 'demo') {
+    const used = S.positions.reduce((s, p) => s + Math.abs(p.qty * p.entry) / (p.leverage || 1), 0);
+    const need = newPos.margin;
+    if (need > (S.wallet - used) + 1e-8) {
+      toast('مارجین کافی نیست · نیاز ' + fmt(need, 2) + ' · آزاد ' + fmt(Math.max(0, S.wallet - used), 2), 'er');
+      // بازگردانی کارمزد
+      if (fee > 0) S.wallet = +(S.wallet + fee).toFixed(8);
+      return;
+    }
+  }
+  S.positions.push(newPos);
+  // TP/SL اگر در سفارش بود
+  if (newPos.tp || newPos.sl) {
+    try {
+      attachTPSL(sym, newPos.tp || 0, newPos.sl || 0, side, Math.abs(signedQty));
+      // لینک به posId
+      (S.tpsl || []).slice(-2).forEach(t => { t.posId = newPos.id; });
+    } catch (e) {}
+  }
+  console.log('💰 fillFut OPEN multi · id=', newPos.id, side, '@', fillPx, 'qty=', signedQty, 'positions=', S.positions.length);
+  toast((side === 'BUY' ? 'Long' : 'Short') + ' باز شد @ ' + fmt(fillPx) +
+    ' · #' + String(newPos.id).slice(-4) +
+    (fee ? ' · کارمزد ' + fmt(fee, 4) : '') +
+    ' · پوزیشن‌ها: ' + S.positions.length);
+  renderAll();
+}
+
+export function fillSpotLimit(orderOrSym) {
+  // اگر string بود فقط نماد را ست کن
+  if (typeof orderOrSym === 'string') {
+    fillFut(orderOrSym);
+    const priceInput = document.getElementById('orderPrice');
+    if (priceInput) priceInput.value = (S.last || 0).toFixed(S.last < 10 ? 4 : 2);
+    return;
+  }
+  // اگر order بود، فعلاً مثل قبل نماد را ست می‌کنیم (منطق اسپات در placeSpot است)
+  fillFut(orderOrSym.symbol || orderOrSym);
+}
+
+// ─── تزریق به window ───
+Object.assign(window, {
+  renderAll,
+  openPosDrawer,
+  closeDrawer,
+  applyDrawerTPSL,
+  closePosFromDrawer,
+  partialClose,
+  closePos,
+  showTab,
+  fillFut,
+  fillSpotLimit
+});
+if (typeof window !== 'undefined') {
+  window.checkLiquidations = checkLiquidations;
+  window.closePos = closePos;
+  window.openPosDrawer = openPosDrawer;
+}
+
+
+
+================================================================================
+FILE: js\trading\risk.js
+SIZE: 3889
+SHA256: F55C8BB37478C76E26A445D412AB2B9867CB49AAC32523AD8C2AAD88A717A56A
+================================================================================
+/**
+ * js/trading/risk.js
+ * Tabdeal Pro Terminal — دروازه ریسک
+ */
+
+import { S } from '../core/state.js';
+import { CFG } from '../config/constants.js';
+import { fmt } from '../core/utils.js';
+
+/**
+ * چک ریسک قبل از ارسال سفارش واقعی
+ * @returns {{ok: boolean, issues: string[], bal: number, notional: number, maxNotional: number, maxQty: number, clampQty: number|null}}
+ */
+export function riskCheckOrder(side, qty, price, market) {
+  const issues = [];
+  const px = price || S.last || S.mark || 0;
+  const notional = qty * px;
+
+  if (!qty || qty <= 0) issues.push('مقدار نامعتبر');
+  if (!px || px <= 0) issues.push('قیمت نامعتبر');
+
+  const bal = market === 'spot'
+    ? getSpotQuoteFree()
+    : getFuturesAvail();
+
+  // 95٪ از ظرفیت اهرم — کمی فضای امن
+  const maxNotional = market === 'futures'
+    ? bal * (S.leverage || 1) * 0.95
+    : bal * 0.95;
+
+  const maxQty = px > 0 ? maxNotional / px : 0;
+  let clampQty = null;
+
+  if (notional > maxNotional && maxQty > 0) {
+    // اگر فقط کمی بیشتر است → پیشنهاد clamp
+    const overPct = (notional - maxNotional) / maxNotional;
+    clampQty = maxQty * 0.98;
+
+    if (overPct <= 0.08) {
+      // تا ۸٪ بیشتر → فقط هشدار نرم، قابل clamp خودکار
+      issues.push(
+        'مقدار کمی بیش از سقف · حداکثر ≈ ' +
+        (clampQty >= 0.01 ? clampQty.toFixed(4) : clampQty.toFixed(6)) +
+        ' (آزاد ' + fmt(bal, 2) + ' · اهرم ' + (S.leverage || 1) + 'x)'
+      );
+    } else {
+      issues.push(
+        'حجم بیش از موجودی · سقف ≈ ' + fmt(maxNotional, 2) +
+        ' USDT · آزاد: ' + fmt(bal, 2) +
+        ' · اهرم: ' + (S.leverage || 1) + 'x' +
+        ' · حداکثر مقدار ≈ ' + (maxQty >= 0.01 ? maxQty.toFixed(4) : maxQty.toFixed(6)) +
+        ' · مقدار را کم کن'
+      );
+    }
+  }
+
+  if (notional < CFG.MIN_NOTIONAL_USDT && side === 'BUY' && notional > 0) {
+    issues.push('ارزش سفارش کمتر از حداقل ' + CFG.MIN_NOTIONAL_USDT + ' USDT');
+  }
+
+  if (S._lastTickAt && Date.now() - S._lastTickAt > 180000) {
+    issues.push('قیمت کهنه — معامله مسدود');
+  }
+
+  const statusEl = document.getElementById('priceStatus');
+  if (statusEl && statusEl.textContent === 'آفلاین') {
+    issues.push('بازار آفلاین — سفارش واقعی مجاز نیست');
+  }
+
+  // soft = فقط نیاز به clamp دارد (نه خطای سخت)
+  const softOnly = issues.length === 1 && clampQty != null &&
+    notional > maxNotional && ((notional - maxNotional) / maxNotional) <= 0.08;
+
+  return {
+    ok: issues.length === 0,
+    softOnly,
+    issues,
+    bal,
+    notional,
+    maxNotional,
+    maxQty,
+    clampQty
+  };
+}
+
+function getSpotQuoteFree() {
+  if (S.assets && S.assets.USDT) {
+    const x = S.assets.USDT;
+    const v = Number(x.spot);
+    if (!isNaN(v) && v > 0) return v;
+    if (S.market === 'spot' && x.spot != null) return Number(x.spot) || 0;
+    return Number(x.free) || 0;
+  }
+  return Number(S.wallet) || 0;
+}
+
+function getFuturesAvail() {
+  // اولویت: availableBalance واقعی
+  if (S.assets && S.assets.USDT) {
+    const x = S.assets.USDT;
+    const prefer = ['availableBalance', 'available', 'futures', 'free'];
+    for (const k of prefer) {
+      const v = Number(x[k]);
+      if (!isNaN(v) && v > 0) return v;
+    }
+    // fallback
+    for (const k of ['walletBalance', 'crossWalletBalance', 'marginBalance', 'total']) {
+      const v = Number(x[k]);
+      if (!isNaN(v) && v > 0) return v;
+    }
+  }
+  if (S.mode !== 'live') {
+    const w = Number(S.wallet);
+    if (!isNaN(w) && w > 0) return w;
+  }
+  return 0;
+}
+
+
+
+================================================================================
+FILE: js\trading\tpsl.js
+SIZE: 3966
+SHA256: EE0EA6E946B71AB69868D604485A82E03BE35D337B08E90350F1B3BD23995938
+================================================================================
+/**
+ * js/trading/tpsl.js
+ * Tabdeal Pro Terminal — مدیریت TP/SL
+ */
+
+import { S } from '../core/state.js';
+import { fmt, toast } from '../core/utils.js';
+import { fillFut } from './positions.js';
+import { checkNearLiquidation, celebrateTP } from './position-alerts.js';
+
+/**
+ * اتصال TP و SL به یک سفارش
+ */
+export function attachTPSL(sym, tp, sl, side, qty) {
+  const closeSide = side === 'BUY' ? 'SELL' : 'BUY';
+
+  if (tp > 0) {
+    S.tpsl.push({
+      id: ++S.oid,
+      symbol: sym,
+      type: 'TP',
+      trigger: tp,
+      side: closeSide,
+      qty,
+      status: 'ACTIVE'
+    });
+  }
+  if (sl > 0) {
+    S.tpsl.push({
+      id: ++S.oid,
+      symbol: sym,
+      type: 'SL',
+      trigger: sl,
+      side: closeSide,
+      qty,
+      status: 'ACTIVE'
+    });
+  }
+}
+
+/**
+ * بررسی فعال شدن TP/SL و سفارش‌های معطل
+ * از ticker با هر آپدیت صدا زده می‌شه
+ */
+export function checkStops() {
+  const price = S.last;
+  if (!price) return;
+
+  // قانون لیکویید
+  try {
+    if (typeof window.checkLiquidations === 'function') window.checkLiquidations(price);
+  } catch (e) {}
+  try { checkNearLiquidation(price); } catch (e2) {}
+
+  // چک سفارش‌های معطل
+  S.orders.slice().forEach(o => {
+    if (o.status !== 'NEW') return;
+
+    // اسپات Limit
+    if (o.market === 'spot') {
+      if (o.type === 'LIMIT') {
+        const hitBuy = o.side === 'BUY' && price <= o.price;
+        const hitSell = o.side === 'SELL' && price >= o.price;
+        if (hitBuy || hitSell) {
+          o.price = price;
+          if (typeof fillSpotLimit === 'function') fillSpotLimit(o);
+          renderAll();
+        }
+      }
+      return;
+    }
+
+    // فیوچرز
+    if (o.type === 'LIMIT') {
+      const hitBuy = o.side === 'BUY' && price <= o.price;
+      const hitSell = o.side === 'SELL' && price >= o.price;
+      if (hitBuy || hitSell) {
+        o.price = price;
+        o.status = 'FILLED';
+        fillFut(o);
+        toast('Limit #' + o.id + ' اجرا');
+        renderAll();
+      }
+    } else if (o.type === 'STOP' || o.type === 'STOP_MARKET') {
+      if (trig(o.side, o.stop, price)) {
+        o.price = price;
+        o.status = 'FILLED';
+        fillFut(o);
+        toast('Stop تریگر');
+        renderAll();
+      }
+    } else if (o.type === 'TAKE_PROFIT_MARKET') {
+      if (trigTP(o.side, o.stop, price)) {
+        o.price = price;
+        o.status = 'FILLED';
+        fillFut(o);
+        try { celebrateTP(o.symbol, o.stop || price); } catch (eC) {}
+        toast('🎉 TP اجرا · مبارک باشه');
+        renderAll();
+      }
+    }
+  });
+
+  // چک TP/SL
+  S.tpsl.slice().forEach(t => {
+    if (t.status !== 'ACTIVE') return;
+    const hit = t.type === 'TP'
+      ? (t.side === 'SELL' ? price >= t.trigger : price <= t.trigger)
+      : (t.side === 'SELL' ? price <= t.trigger : price >= t.trigger);
+
+    if (hit) {
+      fillFut({
+        id: t.id, symbol: t.symbol, side: t.side, type: 'MARKET',
+        price, qty: t.qty, leverage: 10,
+        reduceOnly: true, closePos: true,
+        status: 'FILLED', time: Date.now()
+      });
+      t.status = 'FILLED';
+      if (t.type === 'TP') {
+        try { celebrateTP(t.symbol, t.trigger); } catch (eC) {}
+        toast('🎉 TP اجرا · مبارک باشه');
+      } else {
+        toast(t.type + ' اجرا');
+      }
+      renderAll();
     }
   });
 }
 
-document.addEventListener('visibilitychange', function () {
-  if (document.hidden) {
-    try { if (window.BTScan && window.BTScan.running && typeof window.stopBTScan === 'function') {} } catch (e) {}
-  }
-});
-
-window.toggleVolRadar = function () {
-  const el = document.getElementById('volRadar');
-  if (!el) return;
-  const isHidden = el.style.display === 'none' || !el.style.display;
-  if (isHidden) {
-    el.style.display = 'block';
-    el.classList.remove('collapsed');
-  } else {
-    el.style.display = 'none';
-  }
-};
-
-console.log('✅ toggleVolRadar force-bound');
-
-initTheme();
-loadDemoWallet();
-window.newEngines = [...(newEngines || []), ...(enginesV6 || [])];
-window.enginesV6 = enginesV6;
-
-const themeBtn = document.getElementById('themeBtn');
-if (themeBtn) {
-  themeBtn.textContent = document.documentElement.getAttribute('data-theme') === 'dark' ? '🌙' : '☀️';
+/**
+ * حذف TP/SL
+ */
+export function cancelTPSL(id) {
+  S.tpsl = S.tpsl.filter(t => t.id !== id);
+  toast('حذف شد');
+  renderAll();
 }
 
-window.setMarket = function (m) {
-  S.market = m;
-  document.body.classList.remove('mode-futures', 'mode-spot');
-  document.body.classList.add(m === 'futures' ? 'mode-futures' : 'mode-spot');
+// ─── helpers ───
+function trig(side, stop, px) {
+  return side === 'BUY' ? px >= stop : px <= stop;
+}
 
-  const btnFut = document.getElementById('btnFut');
-  const btnSpot = document.getElementById('btnSpot');
-  if (btnFut)  btnFut.className  = m === 'futures' ? 'on' : '';
-  if (btnSpot) btnSpot.className = m === 'spot'    ? 'on' : '';
+function trigTP(side, stop, px) {
+  return side === 'BUY' ? px <= stop : px >= stop;
+}
 
-  const badge = document.getElementById('modeBadgeLabel');
-  if (badge) {
-    badge.textContent = m === 'futures' ? 'فیوچرز' : 'اسپات';
-    badge.className = 'badge ' + (m === 'futures' ? 'fut' : 'spt');
+// برای onclick در HTML
+window.cancelTPSL = cancelTPSL;
+if (typeof window !== "undefined") { window.attachTPSL = attachTPSL; window.checkStops = checkStops; window.cancelTPSL = cancelTPSL; }
+
+
+
+================================================================================
+FILE: js\ui\analysis-modal.js
+SIZE: 22436
+SHA256: D13B871F9B3CCBEEA9C28C5FB3C1498A3EBB1B84AE6E3C726963D6D05476B124
+================================================================================
+/**
+ * js/ui/analysis-modal.js
+ * Tabdeal Pro Terminal — مودال تحلیل (نسخه 5.5)
+ * ⭐ نمایش Confidence Score
+ */
+
+import { S } from '../core/state.js';
+import { fmt } from '../core/utils.js';
+import { toast } from '../core/utils.js';
+import { sma, ema, rsi, macdCalc, stochastic, atr, bollinger } from '../chart/indicators.js';
+import { buildAdvancedTA2 } from '../chart/advanced-ta2.js';
+
+// ═══════════════════════════════════════════
+// ─── اندیکاتورها → سیگنال ───
+// ═══════════════════════════════════════════
+function indicatorSignals(data) {
+  if (!data || data.length < 60) return [];
+
+  const n = data.length;
+  const last = data[n - 1];
+
+  const ma7   = sma(data, 7);
+  const ma25  = sma(data, 25);
+  const ma99  = sma(data, 99);
+  const ema21 = ema(data, 21);
+  const rsiV  = rsi(data, 14);
+  const st    = stochastic(data, 14, 3);
+  const macd  = macdCalc(data);
+  const atrV  = atr(data, 14);
+  const bb    = bollinger(data, 20, 2);
+
+  const lastMA7   = ma7.length   ? ma7[ma7.length - 1].value   : last.close;
+  const lastMA25  = ma25.length  ? ma25[ma25.length - 1].value : last.close;
+  const lastMA99  = ma99.length  ? ma99[ma99.length - 1].value : last.close;
+  const lastEMA   = ema21.length ? ema21[ema21.length - 1].value : last.close;
+  const lastRSI   = rsiV.length  ? rsiV[rsiV.length - 1].value : 50;
+  const lastK     = st.k.length  ? st.k[st.k.length - 1].value : 50;
+  const lastD     = st.d.length  ? st.d[st.d.length - 1].value : 50;
+  const lastMacd  = macd.line.length   ? macd.line[macd.line.length - 1].value     : 0;
+  const lastSig   = macd.signal.length ? macd.signal[macd.signal.length - 1].value : 0;
+  const lastAtr   = atrV.length  ? atrV[atrV.length - 1].value : 0;
+  const lastBBup  = bb.up.length  ? bb.up[bb.up.length - 1].value  : last.close;
+  const lastBBlo  = bb.lo.length  ? bb.lo[bb.lo.length - 1].value  : last.close;
+
+  function sig(buy, sell) {
+    return buy ? 'buy' : sell ? 'sell' : 'neu';
   }
 
-  const title = document.getElementById('accTitle');
-  if (title) title.textContent = m === 'futures' ? 'ثبت سفارش فیوچرز' : 'ثبت سفارش اسپات';
-
-  if (typeof updBtn === 'function') updBtn();
-  if (typeof updNotional === 'function') updNotional();
-
-  if (typeof fillSymbols === 'function') {
-    try { fillSymbols(); } catch (e) {}
+  function strength(val, buyT, sellT) {
+    if (val >= buyT) return 'قوی';
+    if (val <= sellT) return 'قوی';
+    if (val >= buyT - 10 || val <= sellT + 10) return 'متوسط';
+    return 'ضعیف';
   }
 
-  if (m === 'spot') {
-    const ordBtn = document.querySelectorAll('.tabs button')[1];
-    if (typeof showTab === 'function') showTab('ord', ordBtn);
-  } else {
-    const posBtn = document.getElementById('tabPosBtn');
-    if (typeof showTab === 'function') showTab('pos', posBtn);
+  return [
+    {
+      name: 'MA 7/25',
+      val: fmt(lastMA7) + ' / ' + fmt(lastMA25),
+      signal: sig(lastMA7 > lastMA25, lastMA7 < lastMA25),
+      power: Math.abs(lastMA7 - lastMA25) / last.close > 0.005 ? 'قوی' : 'متوسط',
+      desc: lastMA7 > lastMA25 ? 'تقاطع صعودی میانگین کوتاه' : 'تقاطع نزولی'
+    },
+    {
+      name: 'MA 25/99',
+      val: fmt(lastMA25) + ' / ' + fmt(lastMA99),
+      signal: sig(lastMA25 > lastMA99, lastMA25 < lastMA99),
+      power: 'متوسط',
+      desc: lastMA25 > lastMA99 ? 'روند میان‌مدت صعودی' : 'روند میان‌مدت نزولی'
+    },
+    {
+      name: 'EMA 21',
+      val: fmt(lastEMA),
+      signal: sig(last.close > lastEMA, last.close < lastEMA),
+      power: Math.abs(last.close - lastEMA) / last.close > 0.01 ? 'قوی' : 'متوسط',
+      desc: last.close > lastEMA ? 'قیمت بالای EMA' : 'قیمت زیر EMA'
+    },
+    {
+      name: 'Bollinger',
+      val: fmt(lastBBlo) + ' … ' + fmt(lastBBup),
+      signal: sig(last.close < lastBBlo, last.close > lastBBup),
+      power: (last.close > lastBBup || last.close < lastBBlo) ? 'قوی' : 'ضعیف',
+      desc: last.close > lastBBup ? 'اشباع خرید' : last.close < lastBBlo ? 'اشباع فروش' : 'داخل باند'
+    },
+    {
+      name: 'RSI 14',
+      val: fmt(lastRSI, 1),
+      signal: sig(lastRSI < 30, lastRSI > 70),
+      power: strength(lastRSI, 70, 30),
+      desc: lastRSI > 70 ? 'اشباع خرید' : lastRSI < 30 ? 'اشباع فروش' : 'محدوده خنثی'
+    },
+    {
+      name: 'Stochastic',
+      val: 'K=' + fmt(lastK, 1) + ' D=' + fmt(lastD, 1),
+      signal: sig(lastK < 20 && lastK > lastD, lastK > 80 && lastK < lastD),
+      power: (lastK > 80 || lastK < 20) ? 'قوی' : 'متوسط',
+      desc: lastK > 80 ? 'اشباع خرید' : lastK < 20 ? 'اشباع فروش' : 'خنثی'
+    },
+    {
+      name: 'MACD',
+      val: fmt(lastMacd, 2) + ' / Sig ' + fmt(lastSig, 2),
+      signal: sig(lastMacd > lastSig, lastMacd < lastSig),
+      power: Math.abs(lastMacd - lastSig) > Math.abs(lastSig) * 0.1 ? 'قوی' : 'متوسط',
+      desc: lastMacd > lastSig ? 'MACD بالای سیگنال' : 'MACD زیر سیگنال'
+    },
+    {
+      name: 'ATR 14',
+      val: fmt(lastAtr, 2),
+      signal: 'neu',
+      power: lastAtr / last.close > 0.02 ? 'نوسان بالا' : 'نوسان پایین',
+      desc: 'میانگین دامنه واقعی · مدیریت ریسک'
+    },
+    {
+      name: 'قیمت / MA99',
+      val: fmt((last.close / lastMA99 - 1) * 100, 2) + '%',
+      signal: sig(last.close > lastMA99, last.close < lastMA99),
+      power: Math.abs(last.close / lastMA99 - 1) > 0.03 ? 'قوی' : 'متوسط',
+      desc: last.close > lastMA99 ? 'بالای روند بلندمدت' : 'زیر روند بلندمدت'
+    }
+  ];
+}
+
+// ═══════════════════════════════════════════
+// ─── محاسبه Pivot + Fib + SR + ADX ───
+// ═══════════════════════════════════════════
+function pivots(data) {
+  if (!data || data.length < 2) return null;
+  const c = data[data.length - 2];
+  const pp = (c.high + c.low + c.close) / 3;
+  return {
+    pp,
+    r1: 2 * pp - c.low,
+    r2: pp + (c.high - c.low),
+    r3: c.high + 2 * (pp - c.low),
+    s1: 2 * pp - c.high,
+    s2: pp - (c.high - c.low),
+    s3: c.low - 2 * (c.high - pp)
+  };
+}
+
+function fibLevels(data, lookback = 50) {
+  const slice = data.slice(-lookback);
+  if (slice.length < 5) return null;
+  let hi = -Infinity, lo = Infinity;
+  slice.forEach(c => {
+    hi = Math.max(hi, c.high);
+    lo = Math.min(lo, c.low);
+  });
+  const diff = hi - lo;
+  const levels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1].map(r => ({
+    r, price: hi - diff * r
+  }));
+  return {
+    hi, lo, levels,
+    trend: data[data.length - 1].close > slice[0].close ? 'up' : 'dn'
+  };
+}
+
+function findSR(data, window = 5) {
+  const supports = [];
+  const resistances = [];
+
+  for (let i = window; i < data.length - window; i++) {
+    let isLow = true, isHigh = true;
+    for (let j = i - window; j <= i + window; j++) {
+      if (j === i) continue;
+      if (data[j].low <= data[i].low) isLow = false;
+      if (data[j].high >= data[i].high) isHigh = false;
+    }
+    if (isLow) supports.push(data[i].low);
+    if (isHigh) resistances.push(data[i].high);
   }
 
-  toast('بازار: ' + (m === 'futures' ? 'فیوچرز' : 'اسپات'));
-};
-
-window.resetDemo = function () {
-  if (!confirm('ریست کامل دمو؟ موجودی، پوزیشن‌ها، تاریخچه و آمار سود/زیان AUTO پاک می‌شود.')) return;
-
-  try { if (typeof window.stopAutoTrade === 'function') window.stopAutoTrade(); } catch (e) {}
-
-  S.wallet = 10000;
-  S.baseBal = {};
-  S.positions = [];
-  S.orders = [];
-  S.history = [];
-  S.tpsl = [];
-  S.assets = {};
-  S.selectedPos = null;
-  S.oid = 1000;
-
-  try {
-    localStorage.removeItem('td_demo_state_v1');
-    localStorage.removeItem('td_demo_wallet');
-    localStorage.removeItem('at_learn_v1');
-  } catch (e) {}
-  saveDemoWallet(10000);
-
-  try {
-    if (typeof window.resetAutoStats === 'function') window.resetAutoStats();
-    else if (typeof window.resetAutoLearn === 'function') window.resetAutoLearn();
-  } catch (e) {}
-
-  if (typeof renderAll === 'function') renderAll();
-  if (typeof closeDrawer === 'function') {
-    try { closeDrawer(); } catch (e) {}
+  function cluster(arr, tol) {
+    if (!arr.length) return [];
+    arr = [...arr].sort((a, b) => a - b);
+    const out = [];
+    let group = [arr[0]];
+    for (let i = 1; i < arr.length; i++) {
+      if (arr[i] - group[group.length - 1] < tol) group.push(arr[i]);
+      else {
+        out.push(group.reduce((s, x) => s + x, 0) / group.length);
+        group = [arr[i]];
+      }
+    }
+    out.push(group.reduce((s, x) => s + x, 0) / group.length);
+    return out.slice(-4);
   }
 
-  window.setMarket(S.market);
-  toast('ریست دمو · موجودی 10,000 · PnL/آموزش صفر شد');
-};
+  const last = data[data.length - 1].close;
+  const tol = last * 0.003;
+  return {
+    supports: cluster(supports, tol),
+    resistances: cluster(resistances, tol)
+  };
+}
 
-window.openBalanceModal = function () {
-  if (S.mode !== 'demo') { toast('در حالت Live موجودی از صرافی میاد', 'er'); return; }
-  const modal = document.getElementById('balanceModal');
-  if (!modal) return;
-  const input = document.getElementById('balInput');
-  const cur = document.getElementById('balCurrent');
-  if (input) {
-    input.value = S.wallet;
-    setTimeout(() => { input.focus(); input.select(); }, 60);
+function adxLike(data, period = 14) {
+  if (data.length < period + 2) return { adx: 0, plusDI: 0, minusDI: 0, trend: 'خنثی', strength: 'ضعیف' };
+
+  const plusDM = [], minusDM = [], trArr = [];
+  for (let i = 1; i < data.length; i++) {
+    const up = data[i].high - data[i - 1].high;
+    const dn = data[i - 1].low - data[i].low;
+    plusDM.push(up > dn && up > 0 ? up : 0);
+    minusDM.push(dn > up && dn > 0 ? dn : 0);
+    trArr.push(Math.max(
+      data[i].high - data[i].low,
+      Math.abs(data[i].high - data[i - 1].close),
+      Math.abs(data[i].low - data[i - 1].close)
+    ));
   }
-  if (cur) {
-    cur.textContent = Number(S.wallet).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  function sm(arr, n) {
+    let s = 0;
+    for (let i = arr.length - n; i < arr.length; i++) s += arr[i];
+    return s / n;
   }
-  modal.classList.add('open');
-};
 
-window.closeBalanceModal = function () {
-  const modal = document.getElementById('balanceModal');
-  if (modal) modal.classList.remove('open');
-};
+  const n = Math.min(period, plusDM.length);
+  const atrS = sm(trArr, n);
+  const pd = sm(plusDM, n);
+  const md = sm(minusDM, n);
+  const plusDI = atrS ? 100 * pd / atrS : 0;
+  const minusDI = atrS ? 100 * md / atrS : 0;
+  const dx = plusDI + minusDI ? 100 * Math.abs(plusDI - minusDI) / (plusDI + minusDI) : 0;
 
-window.setBalPreset = function (val) {
-  const input = document.getElementById('balInput');
-  if (input) { input.value = val; input.focus(); }
-};
+  return {
+    adx: dx,
+    plusDI,
+    minusDI,
+    trend: plusDI > minusDI ? 'صعودی' : 'نزولی',
+    strength: dx > 40 ? 'قوی' : dx > 20 ? 'متوسط' : 'ضعیف'
+  };
+}
 
-window.adjustBal = function (delta) {
-  const input = document.getElementById('balInput');
-  if (!input) return;
-  const cur = parseFloat(input.value) || 0;
-  const next = Math.max(0, cur + delta);
-  input.value = next;
-  input.focus();
-};
+function volumeTrend(data) {
+  if (!data || data.length < 20) return { bias: 'خنثی', ratio: 1 };
+  const recent = data.slice(-10);
+  const prev = data.slice(-20, -10);
+  const rV = recent.reduce((s, c) => s + (c.volume || 0), 0) / 10;
+  const pV = prev.reduce((s, c) => s + (c.volume || 0), 0) / 10 || 1;
+  const ratio = rV / pV;
+  const priceUp = recent[recent.length - 1].close > recent[0].close;
+  let bias = 'خنثی';
+  if (ratio > 1.2 && priceUp) bias = 'خرید قوی';
+  else if (ratio > 1.2 && !priceUp) bias = 'فروش قوی';
+  else if (ratio < 0.8) bias = 'حجم پایین';
+  return { bias, ratio };
+}
 
-window.applyBalanceModal = function () {
-  const input = document.getElementById('balInput');
-  if (!input) return;
-  const n = parseFloat(input.value);
-  if (isNaN(n) || n < 0) { toast('عدد نامعتبر', 'er'); return; }
-  S.wallet = n;
-  saveDemoWallet(n);
-  if (typeof renderAll === 'function') renderAll();
-  toast('💰 موجودی دمو: ' + n.toLocaleString('en-US') + ' USDT');
-  closeBalanceModal();
-};
-
-window.toggleDebugPanel = function () {
-  const panel = document.getElementById('debugPanel');
-  if (!panel) return;
-  if (panel.style.display === 'none' || !panel.style.display) {
-    panel.style.display = 'block';
-    refreshDebug();
-  } else {
-    panel.style.display = 'none';
+// ═══════════════════════════════════════════
+// ─── ساخت محتوای Analysis ───
+// ═══════════════════════════════════════════
+function buildAnalysis() {
+  const data = S.candles || [];
+  if (data.length < 60) {
+    toast('داده کافی نیست', 'er');
+    return;
   }
-};
 
-window.refreshDebug = function () {
-  const el = document.getElementById('debugContent');
+  const rows = indicatorSignals(data);
+  let buy = 0, sell = 0;
+  rows.forEach(r => {
+    if (r.signal === 'buy') buy++;
+    if (r.signal === 'sell') sell++;
+  });
+
+  const bias = buy > sell + 1 ? 'صعودی' : sell > buy + 1 ? 'نزولی' : 'خنثی';
+  const biasCls = bias === 'صعودی' ? 'pp' : bias === 'نزولی' ? 'pn' : '';
+
+  // ⭐⭐ Lab = منبع حقیقت نهایی | اندیکاتورهای ساده فقط سوگیری محلی
+  const labSig = S.labSignal;
+  const currentPrice = S.last || (data[data.length - 1].close);
+  
+  let target = currentPrice;
+  let sigLabel = 'HOLD';
+  let sigClass = '';
+  let confScore = 0;
+  let confLevel = 'ضعیف';
+  let confChecks = [];
+  let softDir = 'خنثی';
+  let dirNum = 0;
+  let conflictNote = '';
+  
+  if (labSig) {
+    target = labSig.target || currentPrice;
+    sigLabel = labSig.signal;
+    sigClass = labSig.signal === 'BUY' ? 'pp' : labSig.signal === 'SELL' ? 'pn' : '';
+    confScore = labSig.confidence || 0;
+    confLevel = labSig.confidenceLevel || 'ضعیف';
+    confChecks = labSig.confidenceChecks || [];
+    dirNum = typeof labSig.dir === 'number' ? labSig.dir : 0;
+    softDir = labSig.softDirection === 'bullish' ? 'صعودی'
+      : labSig.softDirection === 'bearish' ? 'نزولی' : 'خنثی';
+
+    // تناقض: اندیکاتورهای ساده vs Lab
+    const labLeanUp = dirNum > 0.05 || labSig.direction === 'bullish';
+    const labLeanDn = dirNum < -0.05 || labSig.direction === 'bearish';
+    if ((bias === 'صعودی' && labLeanDn) || (bias === 'نزولی' && labLeanUp)) {
+      conflictNote = '<div style="font-size:10px;color:var(--yl);margin-top:6px">⚠️ اندیکاتورهای ساده با Lab در تناقض‌اند — Lab اولویت دارد</div>';
+    }
+  }
+
+  // ⭐ Summary Cards
+  document.getElementById('anSummary').innerHTML = `
+    <div class="an-card" style="background:${sigLabel === 'BUY' ? 'var(--gnb)' : sigLabel === 'SELL' ? 'var(--rdb)' : ''}">
+      <div class="lb">🎯 سیگنال نهایی (Lab)</div>
+      <div class="vl ${sigClass}">${sigLabel}</div>
+      <div style="font-size:10px;color:var(--tx2);margin-top:4px">${confScore}/100 (${confLevel}) · lean: ${softDir}</div>
+      ${conflictNote}
+    </div>
+    <div class="an-card"><div class="lb">سوگیری اندیکاتورها (محلی)</div><div class="vl ${biasCls}">${bias}</div>
+      <div style="font-size:9px;color:var(--tx2);margin-top:2px">فقط MA/RSI/MACD — نه تصمیم نهایی</div></div>
+    <div class="an-card"><div class="lb">خرید / فروش</div><div class="vl"><span class="pp">${buy}</span> / <span class="pn">${sell}</span></div></div>
+    <div class="an-card"><div class="lb">هدف Lab</div><div class="vl">${fmt(target)}</div></div>
+  `;
+
+  // ── Table ──
+  document.getElementById('anTableBody').innerHTML = rows.map(r => `
+    <tr>
+      <td>${r.name}</td>
+      <td>${r.val}</td>
+      <td class="${r.signal === 'buy' ? 'sig-buy' : r.signal === 'sell' ? 'sig-sell' : 'sig-neu'}">
+        ${r.signal === 'buy' ? 'خرید' : r.signal === 'sell' ? 'فروش' : 'خنثی'}
+      </td>
+      <td>${r.power}</td>
+      <td style="color:var(--tx2);font-weight:500">${r.desc}</td>
+    </tr>
+  `).join('');
+
+  // ── Advanced TA ──
+  buildAdvancedTASection(data, confChecks);
+}
+
+function buildAdvancedTASection(data, confChecks) {
+  const el = document.getElementById('advTA');
   if (!el) return;
 
-  const upnl = (S.positions || []).reduce((sum, p) => {
-    const mark = (p.symbol === S.symbol ? S.mark : S.last) || p.entry;
-    return sum + p.qty * (mark - p.entry);
-  }, 0);
+  const pv = pivots(data);
+  const fib = fibLevels(data, 50);
+  const sr = findSR(data, 4);
+  const adx = adxLike(data, 14);
+  const vol = volumeTrend(data);
 
-  const used = (S.positions || []).reduce((sum, p) => {
-    return sum + Math.abs(p.qty * p.entry) / p.leverage;
-  }, 0);
-
-  const row = (label, value, color) =>
-    '<div style="display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px dashed var(--bd)">' +
-      '<span style="color:var(--tx2)">' + label + '</span>' +
-      '<b style="color:' + (color || 'var(--tx)') + '">' + value + '</b>' +
-    '</div>';
-
-  let html = '';
-
-  html += '<div style="color:var(--ac);font-weight:800;margin-bottom:6px">💰 حساب</div>';
-  html += row('موجودی', fmt(S.wallet, 4), 'var(--ac)');
-  html += row('PnL باز', (upnl >= 0 ? '+' : '') + fmt(upnl, 4), upnl >= 0 ? 'var(--gn)' : 'var(--rd)');
-  html += row('مارجین', fmt(used, 4), 'var(--yl)');
-
-  html += '<div style="color:var(--ac);font-weight:800;margin:10px 0 6px">📊 معاملات</div>';
-  html += row('پوزیشن‌ها', (S.positions || []).length, S.positions.length > 0 ? 'var(--gn)' : 'var(--tx2)');
-  html += row('سفارشات باز', (S.orders || []).length, S.orders.length > 0 ? 'var(--yl)' : 'var(--tx2)');
-  html += row('تاریخچه', (S.history || []).length, 'var(--tx)');
-  html += row('TP/SL فعال', (S.tpsl || []).filter(t => t.status === 'ACTIVE').length, 'var(--tx)');
-
-  html += '<div style="color:var(--ac);font-weight:800;margin:10px 0 6px">🌐 بازار</div>';
-  html += row('نماد', typeof S.symbol === 'string' ? S.symbol : (S.symbol?.symbol || String(S.symbol)), 'var(--tx)');
-  html += row('قیمت', fmt(S.last, S.last < 10 ? 4 : 2), 'var(--gn)');
-  html += row('منبع قیمت', S.mode === 'live' ? 'Live' : 'Binance', S.mode === 'live' ? 'var(--gn)' : 'var(--tx)');
-  html += row('بازار', S.market === 'futures' ? 'فیوچرز' : 'اسپات', 'var(--tx)');
-  html += row('حالت', S.mode === 'demo' ? 'دمو' : 'Live', S.mode === 'demo' ? 'var(--yl)' : 'var(--gn)');
-
-  html += '<div style="color:var(--tx3);font-weight:800;margin:10px 0 6px">🔌 API غیرفعال (BitKing Pro)</div>';
-  const statusEl = document.getElementById('apiStatus');
-  html += row('وضعیت', statusEl ? statusEl.textContent : '—',
-    statusEl && statusEl.textContent.includes('متصل') ? 'var(--gn)' : 'var(--tx2)');
-  html += row('اتصال', window.TD && window.TD.connected ? '✅' : '❌',
-    window.TD && window.TD.connected ? 'var(--gn)' : 'var(--rd)');
-  html += row('Base فعال', window.TD && window.TD.activeBase ? window.TD.activeBase.replace('https://','') : '—', 'var(--tx)');
-
-  html += '<div style="color:var(--ac);font-weight:800;margin:10px 0 6px">🔔 Signal Watch</div>';
-  html += row('وضعیت', 'فعال', 'var(--gn)');
-
-  html += '<div style="color:var(--ac);font-weight:800;margin:10px 0 6px">🔬 Lab Engines</div>';
-  const engCount = Array.isArray(window.newEngines) ? window.newEngines.length : 0;
-  html += row('newEngines', engCount > 0 ? '✅ ' + engCount + ' موتور' : '❌ undefined',
-    engCount > 0 ? 'var(--gn)' : 'var(--rd)');
-
+  let adv2 = null;
   try {
-    const btStats = window.getBtStats ? window.getBtStats() : null;
-    if (btStats) {
-      html += '<div style="color:var(--ac);font-weight:800;margin:10px 0 6px">📊 BT-SCAN</div>';
-      html += row('وضعیت', btStats.running ? 'روشن' : 'خاموش', btStats.running ? 'var(--gn)' : 'var(--tx2)');
-      html += row('دورها', btStats.rounds, 'var(--tx)');
-      html += row('Promotes', btStats.promotes, 'var(--gn)');
-      html += row('Rejects', btStats.rejects, 'var(--rd)');
-    }
-  } catch (e) {}
-
-  try {
-    const seStats = window.getStratStats ? window.getStratStats() : null;
-    if (seStats) {
-      html += '<div style="color:var(--ac);font-weight:800;margin:10px 0 6px">🧬 STRAT-EVO</div>';
-      html += row('Gen', seStats.gen, 'var(--tx)');
-      html += row('Promotes', seStats.promotes, 'var(--gn)');
-      html += row('Rejects', seStats.rejects, 'var(--rd)');
-      html += row('Last Eval', (seStats.lastEvalMs || 0) + 'ms', 'var(--tx)');
-    }
-  } catch (e) {}
-
-  try {
-    const btStats2 = window.getBooktStats ? window.getBooktStats() : null;
-    if (btStats2) {
-      html += '<div style="color:var(--ac);font-weight:800;margin:10px 0 6px">🧠 BOOKT-TRAINER</div>';
-      html += row('آخرین آموزش', btStats2.lastTrain ? new Date(btStats2.lastTrain).toLocaleTimeString('fa-IR') : '—', 'var(--tx)');
-      html += row('آخرین دقت', btStats2.lastAcc != null ? (btStats2.lastAcc * 100).toFixed(1) + '%' : '—', 'var(--gn)');
-    }
-  } catch (e) {}
-
-  if (S._lastError) {
-    html += '<div style="color:var(--ac);font-weight:800;margin:10px 0 6px">⚠️ آخرین خطا</div>';
-    html += '<div style="padding:6px 8px;background:var(--rdb);border-radius:5px;color:var(--rd);font-size:10px">' + S._lastError + '</div>';
+    adv2 = buildAdvancedTA2(data);
+    console.log('✅ adv2:', adv2);
+  } catch (e) {
+    console.error('❌ buildAdvancedTA2 FAILED:', e);
+    console.error('Stack:', e.stack);
+    toast('خطا در تحلیل v2: ' + (e.message || e), 'er');
   }
 
-  el.innerHTML = html;
-};
+  const checksHtml = confChecks.map(c => `
+    <tr>
+      <td style="font-size:11px">${c.name}${c.detail ? '<div style="opacity:.65;font-size:10px">' + c.detail + '</div>' : ''}</td>
+      <td style="color:${c.ok ? 'var(--gn)' : 'var(--rd)'};font-weight:800">${c.ok ? '✅' : '❌'}</td>
+      <td style="font-size:11px;color:var(--tx2)">${c.value}</td>
+    </tr>
+  `).join('');
 
-window.debugClearAll = function () {
-  if (!confirm('همه پوزیشن‌ها، سفارشات و تاریخچه پاک شود؟ (موجودی حفظ می‌شود)')) return;
-  S.positions = []; S.orders = []; S.history = []; S.tpsl = [];
-  saveDemoWallet();
-  if (typeof renderAll === 'function') renderAll();
-  refreshDebug();
-  toast('همه معاملات پاک شد · موجودی: ' + fmt(S.wallet, 2));
-};
+  el.innerHTML = `
+    <h4>📐 تکنیکال پیشرفته</h4>
+    
+    <!-- ⭐ بخش جدید: تأییدهای اطمینان -->
+    <div style="background:var(--bg3);border:1px solid var(--bd);border-radius:8px;padding:10px;margin-bottom:10px">
+      <div style="font-weight:800;font-size:12px;margin-bottom:6px;color:var(--ac)">🎯 تأییدهای اطمینان (Confidence)</div>
+      <table class="an-table" style="font-size:11px">
+        <thead><tr><th>فیلتر</th><th>وضعیت</th><th>امتیاز</th></tr></thead>
+        <tbody>${checksHtml || '<tr><td colspan="3">داده‌ای نیست</td></tr>'}</tbody>
+      </table>
+    </div>
+    
+    <!-- ... بقیه کد قبلی (regime, mtf, vp, fundOi, ...) ... -->
+    
+    <div class="cd-grid" style="margin-bottom:10px">
+      <div class="cd-item"><div class="lb">قدرت روند (ADX)</div><div class="vl">${fmt(adx.adx, 1)} · ${adx.strength}</div></div>
+      <div class="cd-item"><div class="lb">جهت DI</div><div class="vl ${adx.trend === 'صعودی' ? 'pp' : 'pn'}">${adx.trend}</div></div>
+      <div class="cd-item"><div class="lb">+DI / −DI</div><div class="vl">${fmt(adx.plusDI, 1)} / ${fmt(adx.minusDI, 1)}</div></div>
+      <div class="cd-item"><div class="lb">حجم</div><div class="vl" style="font-size:12px">${vol.bias}</div></div>
+    </div>
 
-window.debugQuickTest = async function () {
-  const qtyEl = document.getElementById('orderQty');
-  const oldQty = qtyEl ? qtyEl.value : null;
-  if (qtyEl) qtyEl.value = '0.001';
-  const oldSide = S.side;
-  const oldType = S.type;
-  S.side = 'BUY';
-  S.type = 'MARKET';
+    ${adv2 && adv2.regime ? `
+    <div style="background:var(--bg3);border:1px solid var(--bd);border-radius:8px;padding:10px;margin-bottom:10px">
+      <div style="font-weight:800;font-size:12px;margin-bottom:6px;color:var(--ac)">🎯 رژیم بازار</div>
+      <div class="cd-grid">
+        <div class="cd-item"><div class="lb">رژیم</div><div class="vl" style="color:var(--${adv2.regime.color})">${adv2.regime.regimeLabel}</div></div>
+        <div class="cd-item"><div class="lb">ADX</div><div class="vl">${adv2.regime.di}</div></div>
+        <div class="cd-item"><div class="lb">شیب EMA21</div><div class="vl ${adv2.regime.e21Slope > 0 ? 'pp' : 'pn'}">${adv2.regime.e21Slope}%</div></div>
+        <div class="cd-item"><div class="lb">نوسان ATR</div><div class="vl">×${adv2.regime.volRatio}</div></div>
+      </div>
+      <div style="font-size:11px;color:var(--tx2);margin-top:6px">
+        💡 <b>توصیه:</b> ${adv2.regime.advice}
+      </div>
+    </div>
+    ` : ''}
+
+    ${adv2 && adv2.mtf && adv2.mtf.results.length ? `
+    <div style="background:var(--bg3);border:1px solid var(--bd);border-radius:8px;padding:10px;margin-bottom:10px">
+      <div style="font-weight:800;font-size:12px;margin-bottom:6px;color:var(--ac)">🔄 هم‌راستایی تایم‌فریم‌ها</div>
+      <div style="display:grid;grid-template-columns:repeat(${adv2.mtf.results.length},1fr);gap:6px;margin-bottom:6px">
+        ${adv2.mtf.results.map(r => `
+          <div class="cd-item" style="text-align:center">
+            <div class="lb">${r.tf}</div>
+            <div class="vl" style="color:var(--${r.sig === 'up' ? 'gn' : r.sig === 'dn' ? 'rd' : 'tx2'})">
+              ${r.sig === 'up' ? '▲' : r.sig === 'dn' ? '▼' : '◆'}
+            </div>
+          </div>
+        `).join('')}
+      </div>
+      <div style="font-size:11px;color:var(--tx2);text-align:center;padding:4px;background:var(--bg2);border-radius:5px">
+        <b style="color:var(--${adv2.mtf.verdict === 'صعودی' ? 'gn' : adv2.mtf.verdict === 'نزولی' ? 'rd' : 'tx2'})">
+          ${adv2.mtf.verdict}
+        </b>
+        · قدرت: ${adv2.mtf.strength}
+        · توافق: ${(adv2.mtf.agreement * 100).toFixed(0)}%
+      </div>
+    </div>
+    ` : ''}
+
+    ${adv2 && adv2.vp ? `
+    <div style="background:var(--bg3);border:1px solid var(--bd);border-radius:8px;padding:10px;margin-bottom:10px">
+      <div style="font-weight:800;font-size:12px;margin-bottom:6px;color:var(--ac)">📊 Volume Profile (VPVR)</div>
+      <table class="an-table" style="font-size:11px">
+        <tbody>
+          <tr><td>POC (نقطه کنترل)</td><td style="color:var(--yl);font-weight:800">${fmt(adv2.vp.poc)}</td></tr>
+          <tr><td>VAH (سقف ارزش)</td><td class="sig-sell">${fmt(adv2.vp.vah)}</td></tr>
+          <tr><td>VAL (کف ارزش)</td><td class="sig-buy">${fmt(adv2.vp.val)}</td></tr>
+          <tr><td>بایاس خرید/فروش</td><td style="color:var(--${adv2.vp.buySellRatio > 1 ? 'gn' : 'rd'})">${adv2.vp.buySellRatio.toFixed(2)}</td></tr>
+        </tbody>
+      </table>
+      ${adv2.vp.hvn && adv2.vp.hvn.length ? `
+        <div style="font-size:11px;margin-top:6px">
+          <b style="color:var(--rd)">مقاومت‌های حجمی (HVN):</b>
+          ${adv2.vp.hvn.map(h => `<span style="color:var(--tx);margin-left:6px">${fmt(h.price)}</span>`).join(' · ')}
+        </div>
+      ` : ''}
+    </div>
+    ` : ''}
+
+    ${adv2 && adv2.fundOi ? `
+    <div style="background:var(--bg3);border:1px solid var(--bd);border-radius:8px;padding:10px;margin-bottom:10px">
+      <div style="font-weight:800;font-size:12px;margin-bottom:6px;color:var(--ac)">💰 Funding & OI</div>
+      <div class="cd-grid">
+        <div class="cd-item">
+          <div class="lb">Funding Rate</div>
+          <div class="vl ${adv2.fundOi.fund > 0 ? 'pn' : 'pp'}">${adv2.fundOi.fundPct}</div>
+        </div>
+        <div class="cd-item">
+          <div class="lb">Open Interest</div>
+          <div class="vl">${adv2.fundOi.oiFmt}</div>
+        </div>
+      </div>
+      <div style="font-size:11px;color:var(--${adv2.fundOi.fundColor});margin-top:6px;font-weight:700">
+        ${adv2.fundOi.fundBias}
+      </div>
+    </div>
+    ` : ''}
+
+    ${pv ? `<table class="an-table" style="margin-bottom:10px">
+      <thead>
+        <tr><th colspan="4">Pivot Points</th></tr>
+        <tr><th>R3</th><th>R2</th><th>R1</th><th>PP</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="sig-sell">${fmt(pv.r3)}</td>
+          <td class="sig-sell">${fmt(pv.r2)}</td>
+          <td class="sig-sell">${fmt(pv.r1)}</td>
+          <td style="font-weight:800">${fmt(pv.pp)}</td>
+        </tr>
+        <tr><th>S1</th><th>S2</th><th>S3</th><th></th></tr>
+        <tr>
+          <td class="sig-buy">${fmt(pv.s1)}</td>
+          <td class="sig-buy">${fmt(pv.s2)}</td>
+          <td class="sig-buy">${fmt(pv.s3)}</td>
+          <td></td>
+        </tr>
+      </tbody>
+    </table>` : ''}
+
+    ${fib ? `<table class="an-table" style="margin-bottom:10px">
+      <thead>
+        <tr><th colspan="2">Fibonacci (${fib.trend === 'up' ? 'صعودی' : 'نزولی'})</th></tr>
+        <tr><th>سطح</th><th>قیمت</th></tr>
+      </thead>
+      <tbody>
+        ${fib.levels.map(l => `<tr><td>${(l.r * 100).toFixed(1)}%</td><td>${fmt(l.price)}</td></tr>`).join('')}
+      </tbody>
+    </table>` : ''}
+
+    <div class="cd-grid">
+      <div class="cd-item">
+        <div class="lb">مقاومت‌ها</div>
+        <div class="vl" style="font-size:12px;color:var(--rd)">${(sr.resistances || []).slice().reverse().map(x => fmt(x)).join(' · ') || '—'}</div>
+      </div>
+      <div class="cd-item">
+        <div class="lb">حمایت‌ها</div>
+        <div class="vl" style="font-size:12px;color:var(--gn)">${(sr.supports || []).map(x => fmt(x)).join(' · ') || '—'}</div>
+      </div>
+    </div>
+  `;
+}
+
+// ═══════════════════════════════════════════
+// ─── Open / Close ───
+// ═══════════════════════════════════════════
+export function openAnalysis() {
+  const modal = document.getElementById('analysisModal');
+  if (!modal) {
+    toast('مودال تحلیل پیدا نشد', 'er');
+    return;
+  }
+
+  const sym = document.getElementById('anSymbol');
+  if (sym) sym.textContent = S.symbol;
+
+  modal.classList.add('open');
+
+  setTimeout(() => {
+    try {
+      buildAnalysis();
+    } catch (e) {
+      console.warn('buildAnalysis', e);
+      toast('خطا در تحلیل: ' + (e.message || e), 'er');
+    }
+  }, 80);
+}
+
+export function closeAnalysis() {
+  const modal = document.getElementById('analysisModal');
+  if (modal) modal.classList.remove('open');
+}
+
+// ─── تزریق به window ───
+Object.assign(window, {
+  openAnalysis,
+  closeAnalysis
+});
+
+
+================================================================================
+FILE: js\ui\api-panel.js
+SIZE: 17894
+SHA256: 0EFCDC4A978BBA1938A27B0D15205480EC4837A93EA622D281A509DD32DED0DC
+================================================================================
+/* ♛ BitKing Pro — منوی API صرافی تب‌دیل کاملاً غیرفعال */
+const BITKING_API_DISABLED = true;
+function _apiDisabledMsg() {
   try {
-    if (typeof placeOrder === 'function') {
-      await placeOrder();
-      toast('⚡ سفارش تست Market اجرا شد');
+    if (typeof toast === 'function') toast('منوی API در BitKing Pro غیرفعال است', 'info');
+    else console.info('[BitKing] API menu disabled');
+  } catch (e) {}
+  return false;
+}
+/**
+ * js/ui/api-panel.js
+ * Tabdeal Pro Terminal — اتصال به API
+ */
+
+import { S } from '../core/state.js';
+import { toast, loadDemoWallet } from '../core/utils.js';
+import { TD, setKeys, loadKeys, saveKeys, clearKeys, tdPing, tdSigned } from '../api/tabdeal-client-v2.js';
+import { loadSymbols } from '../api/tabdeal-market-v2.js';
+import { loadAssetsWhitelist, refreshAccount } from '../api/tabdeal-account.js';
+import { renderAll } from '../trading/positions.js';
+import { startTickerPolling } from '../market/ticker.js';
+
+// ─── اتصال ───
+async function connectAPI_DISABLED_ORIG() {
+  const keyEl = document.getElementById('apiKey');
+  const secEl = document.getElementById('apiSecret');
+  const btn = document.getElementById('apiConnectBtn');
+  const status = document.getElementById('apiStatus');
+  const statusBar = document.getElementById('apiStatusBar');
+
+  if (!keyEl || !secEl) return;
+
+  const key = keyEl.value.trim();
+  const secret = secEl.value.trim();
+
+  if (!key || !secret) {
+    toast('API Key و Secret را وارد کنید', 'er');
+    return;
+  }
+
+  setKeys(key, secret);
+
+  if (btn) { btn.disabled = true; btn.textContent = 'اتصال...'; }
+  if (status) { status.textContent = 'در حال اتصال...'; status.style.color = 'var(--yl)'; }
+
+  try {
+    // ۱) ping
+    const p = await tdPing();
+    if (!p.ok) throw new Error(p.error || 'ping fail');
+
+    // ۲) تست signed — طبق docs رسمی: /r/fapi/v3/account سپس balance
+    let account = null;
+    let lastErr = null;
+    const tryPaths = [
+      '/r/fapi/v3/account',
+      '/r/fapi/v2/account',
+      '/r/fapi/v1/account',
+      '/r/fapi/v1/balance',
+      '/r/fapi/v2/balance',
+      '/fapi/v3/account',
+      '/fapi/v1/account',
+      '/r/api/v1/account',
+      '/r/api/v3/account'
+    ];
+    for (const path of tryPaths) {
+      try {
+        account = await tdSigned('GET', path, {});
+        console.log('[API] signed OK', path);
+        lastErr = null;
+        break;
+      } catch (e) {
+        lastErr = e;
+        console.warn('[API] signed fail', path, e.message || e);
+      }
+    }
+    if (!account) {
+      throw new Error(
+        'حساب Tabdeal پاسخ نداد. ' +
+        (lastErr && lastErr.message ? lastErr.message : '') +
+        ' · پروکسی (پورت 8787) و فعال بودن فیوچرز روی کلید را چک کنید'
+      );
+    }
+
+    // ⭐ ذخیره مجوز ترید
+    S.permissions = S.permissions || {};
+    if (account) {
+      if (account.canTrade != null) S.permissions.canTrade = !!account.canTrade;
+      if (account.canDeposit != null) S.permissions.canDeposit = !!account.canDeposit;
+      if (account.canWithdraw != null) S.permissions.canWithdraw = !!account.canWithdraw;
+      console.log('[API] permissions:', S.permissions, 'canTrade=', S.permissions.canTrade);
+    }
+
+    TD.connected = true;
+    S.mode = 'live';
+    try { setApiStatusUI(true); } catch (eUi) {}
+
+    // استخراج فوری موجودی از همان پاسخ account (docs: assets[])
+    try {
+      if (!S.assets) S.assets = {};
+      const assetsArr = (account && account.assets) || (account && account.balances) || null;
+      if (Array.isArray(assetsArr)) {
+        assetsArr.forEach(row => {
+          if (!row || !row.asset) return;
+          const a = String(row.asset).toUpperCase();
+          const avail = parseFloat(row.availableBalance ?? row.available ?? row.crossWalletBalance ?? 0) || 0;
+          const wallet = parseFloat(row.walletBalance ?? row.balance ?? avail) || 0;
+          const margin = parseFloat(row.marginBalance ?? wallet) || 0;
+          S.assets[a] = Object.assign(S.assets[a] || {}, {
+            free: avail,
+            availableBalance: avail,
+            walletBalance: wallet,
+            marginBalance: margin,
+            futures: Math.max(avail, wallet),
+            total: Math.max(wallet, avail),
+            locked: parseFloat(row.locked || 0) || 0
+          });
+        });
+      }
+      // اگر خود account سطح بالا موجودی داشت
+      if (account && account.availableBalance != null && !S.assets.USDT) {
+        const avail = parseFloat(account.availableBalance) || 0;
+        S.assets.USDT = { free: avail, availableBalance: avail, futures: avail, total: avail, walletBalance: avail };
+      }
+    } catch (eParse) { console.warn('[API] parse account assets', eParse); }
+
+    // قیمت/کندل عمومی: Binance WS — حساب از Tabdeal
+    console.log('✅ [API] Live mode · market data stays on public WS · account via Tabdeal');
+
+    // ۳) نمادها (خطا نباید اتصال را بشکند)
+    try { await loadSymbols(); } catch (e) { console.warn('loadSymbols', e); }
+    try { await loadAssetsWhitelist(); } catch (e) {}
+
+    // ۴) refresh کامل
+    try { await refreshAccount(); } catch (eAcc) {
+      console.warn('[API] refreshAccount soft fail', eAcc.message || eAcc);
+    }
+
+    try {
+      const u = S.assets && S.assets.USDT ? S.assets.USDT : {};
+      const total = Math.max(
+        Number(u.walletBalance) || 0,
+        Number(u.marginBalance) || 0,
+        Number(u.availableBalance) || 0,
+        Number(u.futures) || 0,
+        Number(u.free) || 0,
+        Number(u.total) || 0
+      );
+      S.wallet = total;
+      console.log('[API] Live balance USDT:', u, '→ wallet=', S.wallet);
+    } catch (e) {}
+
+    // ۵) UI — حتماً بج Live
+    const tradeOk = !(S.permissions && S.permissions.canTrade === false);
+    if (status) {
+      status.textContent = tradeOk
+        ? ('متصل ✓ · ' + (Number(S.wallet) || 0).toFixed(2) + ' USDT')
+        : 'متصل · ترید غیرفعال!';
+      status.style.color = tradeOk ? 'var(--gn)' : 'var(--yl)';
+    }
+
+    const badge = document.getElementById('modeBadge');
+    if (badge) {
+      badge.textContent = 'Live';
+      badge.style.background = '#00c853';
+      badge.style.color = '#fff';
+      badge.title = 'متصل به Tabdeal · canTrade=' + tradeOk;
+    }
+    const demoBtn = document.getElementById('btnDemoMode');
+    if (demoBtn) demoBtn.style.display = '';
+
+    if (S.permissions && S.permissions.canTrade === false) {
+      toast('API وصل شد ولی canTrade=false — در پنل Tabdeal برای کلید، دسترسی Futures/Trade را فعال کن', 'er');
+    } else {
+      toast('اتصال Live برقرار · canTrade=' + (S.permissions.canTrade != null ? S.permissions.canTrade : 'OK'), 'ok');
+    }
+
+    // ۶) دکمه‌های اضافی + مخفی‌کردن فیلدهای API
+    const rfb = document.getElementById('btnRefreshBal');
+    if (rfb) rfb.style.display = '';
+    const svk = document.getElementById('btnSaveApi');
+    if (svk) svk.style.display = '';
+    const dm = document.getElementById('btnDemoMode');
+    if (dm) dm.style.display = '';
+
+    // مخفی‌شدن فیلدهای API بعد از اتصال موفق
+    hideApiFields(true); setApiStatusUi(true, 'API: متصل');
+
+    saveKeys();
+
+    // ریستارت polling با بازه Live (سریع)
+    try { startTickerPolling(); } catch (e) {}
+
+    toast('✅ اتصال Live · موجودی از Tabdeal خوانده شد');
+
+    renderAll();
+    return true;
+  } catch (e) {
+    TD.connected = false;
+    const msg = String(e.message || e);
+    let hint = msg;
+    if (/Failed to fetch|NetworkError|network/i.test(msg)) {
+      hint = 'شبکه بلاک · پروکسی محلی روشن کن';
+    } else if (/Invalid|signature|key/i.test(msg)) {
+      hint = 'کلید اشتباه یا بدون دسترسی Futures';
+    }
+    if (status) { status.textContent = 'خطا'; status.style.color = 'var(--rd)'; }
+    toast('اتصال API: ' + hint, 'er');
+    console.warn('[connectAPI]', e);
+    return false;
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'اتصال API'; }
+  }
+}
+
+/** مخفی/نمایش فیلدهای API Key و Secret بعد از اتصال */
+function setApiStatusUi(connected, msg) {
+  const status = document.getElementById('apiStatus');
+  const statusBar = document.getElementById('apiStatusBar');
+  const text = msg || (connected ? 'API: متصل' : 'API: قطع');
+  if (status) {
+    status.textContent = text;
+    status.className = 'api-status-badge ' + (connected ? 'on' : 'off');
+  }
+  if (statusBar) {
+    statusBar.textContent = connected ? 'API متصل' : 'API قطع';
+    statusBar.className = 'api-status-badge ' + (connected ? 'on' : 'off');
+  }
+}
+
+function hideApiFields(connected) {
+  const keyEl = document.getElementById('apiKey');
+  const secEl = document.getElementById('apiSecret');
+  const btn = document.getElementById('apiConnectBtn');
+  if (connected) {
+    if (keyEl) keyEl.style.display = 'none';
+    if (secEl) secEl.style.display = 'none';
+    if (btn) {
+      btn.textContent = '🔑 کلیدها';
+      btn.title = 'نمایش/ویرایش کلیدها';
+      btn.onclick = function () {
+        // اجازه ویرایش دوباره
+        if (keyEl) keyEl.style.display = '';
+        if (secEl) secEl.style.display = '';
+        btn.textContent = '🔌 اتصال';
+        btn.title = 'اتصال به Tabdeal';
+        btn.onclick = function () { connectAPI(); };
+      };
+    }
+  } else {
+    if (keyEl) keyEl.style.display = '';
+    if (secEl) secEl.style.display = '';
+    if (btn) {
+      btn.textContent = '🔌 اتصال';
+      btn.title = 'اتصال به Tabdeal';
+      btn.onclick = function () { connectAPI(); };
+    }
+  }
+}
+
+// ─── قطع و بازگشت به دمو ───
+export function switchToDemo() {
+  S.mode = 'demo';
+  try { setApiStatusUI(false); } catch (eUi) {}
+  TD.connected = false;
+
+  const badge = document.getElementById('modeBadge');
+  if (badge) {
+    badge.textContent = 'دمو';
+    badge.style.background = 'var(--yl)';
+  }
+
+  const status = document.getElementById('apiStatus');
+  const statusBar = document.getElementById('apiStatusBar');
+  if (status) { status.textContent = 'قطع'; status.style.color = 'var(--tx2)'; }
+
+  const rfb = document.getElementById('btnRefreshBal');
+  if (rfb) rfb.style.display = 'none';
+  const dm = document.getElementById('btnDemoMode');
+  if (dm) dm.style.display = 'none';
+  const svk = document.getElementById('btnSaveApi');
+  if (svk) svk.style.display = 'none';
+
+  // نمایش دوباره فیلدهای API
+  hideApiFields(false); setApiStatusUi(false, 'API: قطع');
+
+  // ⭐ بازیابی کامل حافظه دمو (موجودی + پوزیشن‌های باز)
+  loadDemoWallet();
+  if (!S.baseBal) S.baseBal = {};
+  S.assets = { USDT: { free: S.wallet, spot: S.wallet, futures: S.wallet, total: S.wallet } };
+
+  // ریستارت polling با بازه دمو
+  try { startTickerPolling(); } catch (e) {}
+
+  renderAll();
+  toast('حالت دمو · موجودی ' + Number(S.wallet).toLocaleString('en-US') +
+    ((S.positions || []).length ? ' · ' + S.positions.length + ' پوزیشن باز' : ''));
+}
+
+// ─── refresh موجودی ───
+export async function refreshTdBalance() {
+  if (!TD.connected) {
+    toast('ابتدا اتصال API', 'er');
+    return;
+  }
+  try {
+    toast('دریافت موجودی...');
+    await refreshAccount();
+    const u = S.assets.USDT || {};
+    const total = Math.max(
+      Number(u.walletBalance) || 0,
+      Number(u.marginBalance) || 0,
+      Number(u.futures) || 0,
+      Number(u.free) || 0
+    );
+    if (total > 0) S.wallet = total;
+    renderAll();
+    toast('USDT · کل: ' + total.toFixed(2) +
+          ' · آزاد: ' + (Number(u.availableBalance) || Number(u.futures) || 0).toFixed(2) +
+          ' · اسپات: ' + (Number(u.spot) || 0).toFixed(2));
+  } catch (e) {
+    toast('خطا: ' + (e.message || e), 'er');
+  }
+}
+
+// ─── ذخیره API ───
+function saveApiKeys_DISABLED_ORIG() {
+  const keyEl = document.getElementById('apiKey');
+  const secEl = document.getElementById('apiSecret');
+  if (!keyEl || !secEl) return;
+  setKeys(keyEl.value, secEl.value);
+  if (saveKeys()) {
+    toast('کلیدها ذخیره شد');
+  } else {
+    toast('خطا در ذخیره', 'er');
+  }
+}
+
+// ─── load در startup ───
+export function initApiPanel() {
+  const keys = loadKeys();
+  const keyEl = document.getElementById('apiKey');
+  const secEl = document.getElementById('apiSecret');
+  if (keyEl && keys.key) keyEl.value = keys.key;
+  if (secEl && keys.secret) secEl.value = keys.secret;
+
+  if (keys.key && keys.secret) {
+    const status = document.getElementById('apiStatus');
+    const statusBar = document.getElementById('apiStatusBar');
+    if (status) status.textContent = 'ذخیره‌شده';
+  }
+}
+
+
+// ─── پایش اتصال ───
+let _apiHealthTimer = null;
+export function startApiHealthWatch() {
+  if (_apiHealthTimer) return;
+  _apiHealthTimer = setInterval(async () => {
+    if (!TD.connected) {
+      setApiStatusUI(false);
+      return;
+    }
+    try {
+      const p = await tdPing();
+      if (!p.ok) {
+        TD.connected = false;
+        setApiStatusUI(false);
+      } else {
+        setApiStatusUI(true);
+      }
+    } catch (e) {
+      setApiStatusUI(false);
+    }
+  }, 30000);
+}
+
+/** پنل اختصاصی اتصال API */
+function openApiConnectPanel_DISABLED_ORIG() {
+  const m = document.getElementById('apiConnectModal');
+  if (!m) {
+    console.warn('[API] apiConnectModal missing');
+    return;
+  }
+  try {
+    const k = document.getElementById('apiKey');
+    const s = document.getElementById('apiSecret');
+    const km = document.getElementById('apiKeyModal');
+    const sm = document.getElementById('apiSecretModal');
+    if (km && k && k.value) km.value = k.value;
+    if (sm && s && s.value) sm.value = s.value;
+    try {
+      const saved = JSON.parse(localStorage.getItem('tabdeal_api_keys_v1') || localStorage.getItem('td_api_keys') || '{}');
+      const key = saved.key || saved.apiKey || '';
+      const secret = saved.secret || saved.apiSecret || '';
+      if (km && key && !km.value) km.value = key;
+      if (sm && secret && !sm.value) sm.value = secret;
+    } catch (e) {}
+  } catch (e) {}
+  m.style.display = 'flex';
+  const hint = document.getElementById('apiModalHint');
+  if (hint) hint.textContent = '';
+}
+
+export function closeApiConnectPanel() {
+  try {
+    const m = document.getElementById('apiConnectModal');
+    if (m) { m.style.display = 'none'; m.style.visibility = 'hidden'; }
+  } catch (e) {}
+}
+
+function syncModalKeysToHidden() {
+  const km = document.getElementById('apiKeyModal');
+  const sm = document.getElementById('apiSecretModal');
+  const k = document.getElementById('apiKey');
+  const s = document.getElementById('apiSecret');
+  if (km && k) k.value = (km.value || '').trim();
+  if (sm && s) s.value = (sm.value || '').trim();
+}
+
+function saveApiKeysFromModal_DISABLED_ORIG() {
+  syncModalKeysToHidden();
+  try { saveApiKeys(); } catch (e) {}
+  const hint = document.getElementById('apiModalHint');
+  if (hint) hint.textContent = '✅ کلید ذخیره شد';
+  try { toast('API ذخیره شد', 'ok'); } catch (e) {}
+}
+
+async function connectAPIFromModal_DISABLED_ORIG() {
+  syncModalKeysToHidden();
+  const hint = document.getElementById('apiModalHint');
+  if (hint) hint.textContent = 'در حال اتصال…';
+  try {
+    await connectAPI();
+    const live = (typeof S !== 'undefined' && S.mode === 'live') || (TD && TD.connected);
+    if (live) {
+      setApiStatusUI(true);
+      closeApiConnectPanel();
+      try { toast('API متصل شد', 'ok'); } catch (e) {}
+    } else {
+      if (hint) hint.textContent = 'اتصال کامل نشد — پروکسی :8787 و کلید را چک کن';
     }
   } catch (e) {
-    console.warn(e);
-    toast('خطا در تست: ' + (e.message || e), 'er');
+    if (hint) hint.textContent = 'خطا: ' + (e.message || e);
   }
-  S.side = oldSide;
-  S.type = oldType;
-  if (qtyEl && oldQty !== null) qtyEl.value = oldQty;
-  refreshDebug();
-};
+}
 
+export function setApiStatusUI(connected) {
+  const els = [
+    document.getElementById('apiStatus'),
+    document.getElementById('apiStatusBar')
+  ];
+  els.forEach(function (el) {
+    if (!el) return;
+    if (connected) {
+      el.classList.add('on');
+      el.classList.remove('off');
+      el.textContent = 'API وصل';
+      el.title = 'API تب‌دیل متصل';
+    } else {
+      el.classList.remove('on');
+      el.classList.add('off');
+      el.textContent = 'API قطع';
+      el.title = 'API قطع';
+    }
+  });
+  const demoBtn = document.getElementById('btnDemoMode');
+  if (demoBtn) demoBtn.style.display = connected ? '' : 'none';
+  const mode = document.getElementById('modeBadge');
+  if (mode) {
+    if (connected) {
+      mode.textContent = 'لایو';
+      mode.classList.remove('mode-demo');
+      mode.classList.add('mode-live');
+      mode.style.background = '#0d5c2e';
+      mode.style.color = '#7dffa6';
+    } else {
+      mode.textContent = 'دمو';
+      mode.classList.remove('mode-live');
+      mode.classList.add('mode-demo');
+      mode.style.background = '#5c4a1a';
+      mode.style.color = '#ffd666';
+    }
+  }
+}
+
+// exports بعد از تعریف همه توابع
 Object.assign(window, {
-  toggleTheme,
-  updTick, setP,
-  applyIndicators, toggleInd, 
-  setTF,
-  zoomChart, resetZoom,
-  placeOrder, cancelOrder, checkStops, renderAll,
-  openPosDrawer, closeDrawer, applyDrawerTPSL, closePosFromDrawer,
-  partialClose, closePos, showTab, cancelTPSL,
-  attachTPSL, riskCheckOrder, fillFut, fillSpotLimit,
-  setSide, setType, setMargin, setPosMode, setLev, updLev,
-  setPct, updBtn, updNotional,
-  openAnalysis, closeAnalysis,
-  openFocusChart, closeFocusChart,
-  fcZoom, fcReset, fcTogglePred, fcToggleInd, fcSetTF,
-  openLab, closeLab, labRun, loadCandles,
-  openWalkForwardPanel, closeWalkForwardPanel, executeWalkForwardFromUI,
-  setBacktestSticker,
-  startBTScan, stopBTScan, toggleBTScan, BTScan, getBtHistory, getBtStats,
-  openResearchPanel, closeResearchPanel, runResearchExperiment, refreshResearchUI, loadKnowledgeBase, toggleWorkerLearning,
-  onLabSignalUpdate, calibrateBTC, BooktCal, finalizePrecisionSignal, recordTradeResult, Precision, getLearningLog, runSystemSelfTest, runCandleAutoTest, openAdvancedPanel, updateAdvUI, startForwardTest, trainMetaFromOutcomes, Advanced, recordForwardOutcome, connectAI, generateWeeklyReport, openAIOpsPanel, startAIOpsSchedulers, exportLearningBackup, checkMTFAlignment, AIOps, aiReviewCurrent, aiVoteOnSetup, aiGateSignal,
-  checkModels, modelStatusText, ModelBridge,
-  runWalkForward, runLeakageAudit,
-  initSymSearch, fillSymbols, changeSymbol,
-  pickSymbol, renderSymDropdown,
-  startVolRadar, volScanNow, onVolSelect, volTradeSelected,
-  startSignalWatch, stopSignalWatch, testSigAlert,
-  openBalanceModal: window.openBalanceModal,
-  closeBalanceModal: window.closeBalanceModal,
-  setBalPreset: window.setBalPreset,
-  adjustBal: window.adjustBal,
-  applyBalanceModal: window.applyBalanceModal,
-  toggleDebugPanel: window.toggleDebugPanel,
-  refreshDebug: window.refreshDebug,
-  debugClearAll: window.debugClearAll,
-  debugQuickTest: window.debugQuickTest,
-  getStratHistory, getStratStats,
-  startBooktTrainer, getBooktHistory, getBooktStats, BooktTrainer,
   connectAPI,
   openApiConnectPanel,
   closeApiConnectPanel,
@@ -11212,1296 +3004,9753 @@ Object.assign(window, {
   refreshTdBalance,
   saveApiKeys,
   initApiPanel,
-  S
+  startApiHealthWatch
 });
 
-window.toggleUiOnMenu = function(ev) {
-  const menu = document.getElementById('uiOnMenu');
-  if (!menu) return;
-  if (menu.style.display === 'block') { menu.style.display = 'none'; return; }
+try { startApiHealthWatch(); } catch (e) {}
+
+export function openApiConnectPanel() { return _apiDisabledMsg(); }
+export function connectAPIFromModal() { return _apiDisabledMsg(); }
+export async function connectAPI() { return _apiDisabledMsg(); }
+export function saveApiKeysFromModal() { return _apiDisabledMsg(); }
+export function saveApiKeys() { return _apiDisabledMsg(); }
+
+
+================================================================================
+FILE: js\ui\header.js
+SIZE: 201
+SHA256: C180DEFC505AFD3EBA1683E6BDEBF8680EC8FD736872A0358FA7323FCC0B6150
+================================================================================
+/**
+ * js/ui/header.js
+ * Tabdeal Pro Terminal
+ * 
+ * ⚠️ این فایل خالی است — محتوا را از نسخه monolithic منتقل کن.
+ */
+
+// TODO: پیاده‌سازی
+
+
+
+
+================================================================================
+FILE: js\ui\modals.js
+SIZE: 201
+SHA256: FB6B0E86A3DF73B51BF939C6CAB8ED82F5396CE21B6AA8FF6A35AC29E9ABD07A
+================================================================================
+/**
+ * js/ui/modals.js
+ * Tabdeal Pro Terminal
+ * 
+ * ⚠️ این فایل خالی است — محتوا را از نسخه monolithic منتقل کن.
+ */
+
+// TODO: پیاده‌سازی
+
+
+
+
+================================================================================
+FILE: js\ui\order-form.js
+SIZE: 5753
+SHA256: EC01BBF61EABD1BD214F9B6B53EC65ED6240F92976ACA87AF9DEBC7517DAF732
+================================================================================
+/**
+ * js/ui/order-form.js
+ * Tabdeal Pro Terminal — منطق فرم سفارش
+ */
+
+import { S } from '../core/state.js';
+import { fmt, toast, baseAsset } from '../core/utils.js';
+
+// ─── Side: BUY/SELL ───
+export function setSide(s) {
+  S.side = s;
+  const btnBuy = document.getElementById('btnBuy');
+  const btnSell = document.getElementById('btnSell');
+  if (btnBuy)  btnBuy.className  = s === 'BUY'  ? 'on buy'  : '';
+  if (btnSell) btnSell.className = s === 'SELL' ? 'on sell' : '';
+  updBtn();
+  updNotional();
+}
+
+// ─── Type: LIMIT/MARKET/STOP... ───
+export function setType(t, btn) {
+  S.type = t;
+  document.querySelectorAll('#typeTabs button').forEach(b => b.classList.remove('on'));
+  if (btn) btn.classList.add('on');
   
-  const tMenu = document.getElementById('testNoMenu');
-  if (tMenu) tMenu.style.display = 'none';
-
-  const r = document.getElementById('btnUiOnMenu').getBoundingClientRect();
-  menu.style.top = (r.bottom + 8) + 'px';
-  menu.style.right = Math.max(8, window.innerWidth - r.right) + 'px';
-  menu.style.display = 'block';
-};
-
-window.toggleTestNoMenu = function(ev) {
-  const menu = document.getElementById('testNoMenu');
-  if (!menu) return;
-  if (menu.style.display === 'block') { menu.style.display = 'none'; return; }
-
-  const uMenu = document.getElementById('uiOnMenu');
-  if (uMenu) uMenu.style.display = 'none';
-
-  const r = document.getElementById('btnTestNoMenu').getBoundingClientRect();
-  menu.style.top = (r.bottom + 8) + 'px';
-  menu.style.right = Math.max(8, window.innerWidth - r.right) + 'px';
-  menu.style.display = 'block';
-};
-
-document.addEventListener('click', (e) => {
-  const uMenu = document.getElementById('uiOnMenu');
-  const tMenu = document.getElementById('testNoMenu');
-  const uBtn = document.getElementById('btnUiOnMenu');
-  const tBtn = document.getElementById('btnTestNoMenu');
+  const isM = t === 'MARKET' || t === 'STOP_MARKET' || t === 'TAKE_PROFIT_MARKET';
+  const isStop = t === 'STOP' || t === 'STOP_MARKET' || t === 'TAKE_PROFIT_MARKET';
   
-  if (uMenu && uMenu.style.display === 'block' && !uMenu.contains(e.target) && (!uBtn || !uBtn.contains(e.target))) {
-    uMenu.style.display = 'none';
-  }
-  if (tMenu && tMenu.style.display === 'block' && !tMenu.contains(e.target) && (!tBtn || !tBtn.contains(e.target))) {
-    tMenu.style.display = 'none';
-  }
-});
+  const priceGroup = document.getElementById('priceGroup');
+  const stopGroup  = document.getElementById('stopGroup');
+  
+  if (priceGroup) priceGroup.style.display = isM ? 'none' : 'block';
+  if (stopGroup)  stopGroup.style.display  = isStop ? 'block' : 'none';
+  
+  updNotional();
+}
 
-on(EV.TICKER_UPDATE, () => {
-  try { checkStops(); } catch (e) { console.warn('checkStops', e); }
-  try { renderAll(); } catch (e) { console.warn('renderAll', e); }
-  try { updNotional(); } catch (e) {}
-});
+// ─── Margin mode ───
+export function setMargin(m) {
+  S.margin = m;
+  const c = document.getElementById('mCross');
+  const i = document.getElementById('mIso');
+  if (c) c.className = m === 'cross' ? 'on' : '';
+  if (i) i.className = m === 'isolated' ? 'on' : '';
+}
 
-document.addEventListener('DOMContentLoaded', () => {
-  const qtyEl = document.getElementById('orderQty');
-  const priceEl = document.getElementById('orderPrice');
-  if (qtyEl)   qtyEl.addEventListener('input', updNotional);
-  if (priceEl) priceEl.addEventListener('input', () => {
-    priceEl.dataset.auto = '0';
-    updNotional();
+// ─── Position mode ───
+export function setPosMode(m) {
+  S.posMode = m;
+  const o = document.getElementById('pOne');
+  const h = document.getElementById('pHedge');
+  if (o) o.className = m === 'oneway' ? 'on' : '';
+  if (h) h.className = m === 'hedge' ? 'on' : '';
+}
+
+// ─── Leverage ───
+export function setLev(v) {
+  S.leverage = v;
+  const input = document.getElementById('leverage');
+  if (input) input.value = v;
+  document.querySelectorAll('.lev-btns button').forEach(b => {
+    b.classList.toggle('on', b.textContent === v + 'x');
   });
-});
+  updNotional();
+}
 
-document.addEventListener('keydown', (e) => {
-  const modal = document.getElementById('balanceModal');
-  const modalOpen = modal && modal.classList.contains('open');
+export function updLev() {
+  const v = parseInt(document.getElementById('leverage')?.value, 10) || 10;
+  setLev(Math.min(125, Math.max(1, v)));
+}
 
-  if (e.ctrlKey && e.shiftKey && (e.key === 'M' || e.key === 'm')) {
-    e.preventDefault();
-    if (modalOpen) window.closeBalanceModal();
-    else window.openBalanceModal();
-    return;
+/** موجودی آزاد واقعی برای فرم سفارش */
+function freeBalanceForForm() {
+  if (S.mode === 'live' && S.assets && S.assets.USDT) {
+    const x = S.assets.USDT;
+    const candidates = [
+      Number(x.availableBalance),
+      Number(x.futures),
+      Number(x.free),
+      Number(x.walletBalance),
+      Number(x.crossWalletBalance)
+    ].filter(v => !isNaN(v) && v >= 0);
+    if (candidates.length) return Math.max(...candidates.filter(v => v > 0), 0) || candidates[0] || 0;
   }
-  if (e.ctrlKey && e.shiftKey && (e.key === 'A' || e.key === 'a')) {
-    e.preventDefault();
-    if (typeof openAnalysis === 'function') openAnalysis();
-    return;
-  }
-  if (e.ctrlKey && e.shiftKey && (e.key === 'L' || e.key === 'l')) {
-    e.preventDefault();
-    if (typeof openLab === 'function') openLab();
-    return;
-  }
-  if (e.key === 'F9') { e.preventDefault(); window.toggleDebugPanel(); return; }
-  if (e.key === 'F10') { e.preventDefault(); if (typeof window.toggleVolRadar === 'function') window.toggleVolRadar(); return; }
-  if (modalOpen && e.key === 'Escape') { window.closeBalanceModal(); return; }
-  if (modalOpen && e.key === 'Enter') {
-    const input = document.getElementById('balInput');
-    if (document.activeElement === input) { e.preventDefault(); window.applyBalanceModal(); }
-  }
-});
+  return Number(S.wallet) || 0;
+}
 
-setInterval(() => {
-  const panel = document.getElementById('debugPanel');
-  if (panel && panel.style.display === 'block') {
-    try { window.refreshDebug(); } catch (e) {}
-  }
-}, 1000);
+// ─── Percent fill ───
+export function setPct(pct) {
+  const p = S.last || 1;
+  if (!p || p <= 0) { toast('قیمت هنوز لود نشده', 'er'); return; }
 
-window.addEventListener('error', (e) => {
-  S._lastError = (e.message || String(e.error)) + ' @ ' + (e.filename || '').split('/').pop() + ':' + e.lineno;
-});
-window.addEventListener('unhandledrejection', (e) => {
-  S._lastError = 'Promise: ' + (e.reason && e.reason.message ? e.reason.message : String(e.reason));
-});
-
-(async function boot() {
-  console.log('✅ symbols:', FUT_SYMS.length);
-
-  try {
-    initApiPanel();
-    console.log('🔌 API panel ready');
-  } catch (e) { console.warn('initApiPanel', e); }
-
-  initChart();
-  try { schedulePositionLinesRefresh(); } catch (e) {}
-
-  console.log('📡 fetching BTCUSDT ticker...');
-  await fetchTicker();
-  console.log('💰 price:', S.last);
-
-  console.log('🕯️ loading candles...');
-  await loadCandles();
-  console.log('🕯️ candles:', S.candles.length);
-
-  try {
-    initSymSearch();
-    fillSymbols();
-    console.log('🔍 Symbol search ready');
-  } catch (e) { console.warn('initSymSearch', e); }
-
-  // 🆕 همگام‌سازی اولیه دکمه‌های اندیکاتور
-  syncIndicatorButtons();
-  console.log('🎨 Indicator buttons synced');
-
-  startTickerPolling();
-  renderAll();
-  try { setBacktestSticker('ready', 'آماده'); } catch (e) {}
-  try { loadKnowledgeBase().then(function(){ console.log('[RW] knowledge base ready'); try { updateWorkerButton(); } catch (e2) {} });
-  try {
-    setTimeout(function(){ try { runSystemSelfTest(); } catch(e){} try { runCandleAutoTest(); updateAdvUI(); } catch(e2){} try { startAIOpsSchedulers(); } catch(e3){} }, 3000);
-    loadCalibration();
-    setTimeout(function () {
-      if (S.candles && S.candles.length >= 100) {
-        calibrateBTC(S.tf || '15m').then(function (r) {
-          if (r && r.ok) console.log('[CAL] auto', r);
-        });
-      }
-    }, 8000);
-  } catch (eCal) { console.warn('cal', eCal); } } catch (e) {}
-  try { startDetective(); } catch (e) { console.warn('detective', e); }
-  try { initSmartTf(); } catch (e) { console.warn('smart-tf', e); }
-  try { initSmartBootstrap(); window.runSmartBootstrap = runSmartBootstrap; } catch (e) { console.warn('smart-boot', e); }
-  
-  try {
-    window.__TABDEAL_PERF = window.__TABDEAL_PERF || {};
-    // سبک‌سازی مرورگر: کار سنگین‌تر با فاصله بیشتر
-    if (!window.__TABDEAL_PERF.POP_SIZE) window.__TABDEAL_PERF.POP_SIZE = 6;
-    if (!window.__TABDEAL_PERF.GAP_MS) window.__TABDEAL_PERF.GAP_MS = 28000;
-    if (!window.__TABDEAL_PERF.GAP_HIDDEN_MS) window.__TABDEAL_PERF.GAP_HIDDEN_MS = 90000;
-    if (!window.__TABDEAL_PERF.SCAN_GAP_MS) window.__TABDEAL_PERF.SCAN_GAP_MS = 22000;
-    if (!window.__TABDEAL_PERF.ROUND_PAUSE_MS) window.__TABDEAL_PERF.ROUND_PAUSE_MS = 45000;
-
-    try { import('./lab/strat-evo-bridge.js').catch(function(){}); } catch (eBr0) {}
-    startStratEvo();
-    console.log('[PERF] StratEvo GAP=', window.__TABDEAL_PERF.GAP_MS, 'pop=', window.__TABDEAL_PERF.POP_SIZE, '· browser-light');
-  } catch (e) { console.warn('strat-evo', e); }
-
-  try { window.labRun = labRun; window.applyActiveStrategy = applyActiveStrategy; window.StratEvo = StratEvo; } catch (e0) {}
-  try { initQualityMode(); } catch (e) { console.warn('quality', e); }
-  try { initUiZoom(); } catch (e) { console.warn('ui-zoom', e); }
-  try { initMetaHist(); } catch (e) { console.warn('meta-hist', e); }
-  try { initFeedBoost(); } catch (e) { console.warn('feed', e); }
-  try { startBooktTrainer(); console.log('🧠 bookt-trainer started'); } catch (e) { console.warn('bookt-trainer', e); }
-  try { startVetoAI(); } catch (e) { console.warn('veto-ai', e); }
-
-  try {
-    window.downloadIntegrityReport = downloadIntegrityReport;
-    window.formatIntegrityReport = formatIntegrityReport;
-    window.runIntegrityCheck = runIntegrityCheck;
-    setTimeout(function(){ runIntegrityCheck(); }, 3500);
-  } catch (e) {}
-
-  try {
-    checkModels().then(function (st) {
-      console.log('🧠 Models:', modelStatusText(), st);
-      if (st && st.ok) toast('مدل‌ها آنلاین · ' + modelStatusText());
-      else console.log('🧠 Models offline — baseline test.zip فعال است.');
-    }).catch(function () {});
-  } catch (e) {}
-
-  window.setMarket('futures');
-
-  try { startVolRadar(); console.log('📡 Vol radar ready'); } catch (e) {}
-  try {
-    buildHistoricalFlow(S.candles || []);
-    window.OrderFlowHist = OrderFlowHist;
-    window.histFlowSummary = histFlowSummary;
-    enrichWithAggTrades(S.symbol || 'BTCUSDT').then(function (x) {
-      if (x) console.log('[OF] aggTrades live', x.imbalance);
-    }).catch(function () {});
-    setInterval(function () {
-      try {
-        if (S.candles && S.candles.length) buildHistoricalFlow(S.candles);
-        enrichWithAggTrades(S.symbol || 'BTCUSDT');
-      } catch (e) {}
-    }, 60000);
-    console.log('[OF] historical flow ready · bars=', (OrderFlowHist.series || []).length);
-  } catch (eOf) { console.warn('order-flow', eOf); }
-  try { startSignalWatch(); console.log('🔔 Signal watch ready'); } catch (e) {}
-
-  console.log('🔬 Lab Engines:', window.newEngines ? window.newEngines.length + ' engines' : 'NOT loaded');
-
-  const priceEl = document.getElementById('orderPrice');
-  if (priceEl && S.last) {
-    priceEl.value = S.last.toFixed(S.last < 10 ? 4 : 2);
-    priceEl.dataset.auto = '1';
+  if (S.market === 'futures') {
+    // ⭐ Live: از موجودی آزاد صرافی، نه wallet دمو
+    const bal = freeBalanceForForm();
+    const lev = Math.max(1, Number(S.leverage) || 10);
+    const margin = bal * Math.max(0, Math.min(1, pct)) * 0.90; // کمی حاشیه امن
+    const maxQ = (margin * lev) / p;
+    const q = Math.max(0, maxQ);
+    const digits = q >= 1 ? 4 : (q >= 0.01 ? 6 : 8);
+    const qtyEl = document.getElementById('orderQty');
+    if (qtyEl) qtyEl.value = q > 0 ? q.toFixed(digits) : '0';
+    if (q <= 0) {
+      toast('موجودی آزاد صفر یا ناکافی · آزاد: ' + bal.toFixed(2) + ' USDT', 'er');
+    }
+  } else {
+    const base = baseAsset(S.symbol);
+    if (S.side === 'BUY') {
+      const usdt = freeBalanceForForm();
+      const q = usdt > 0 ? ((usdt * pct * 0.995) / p) : 0;
+      const qtyEl = document.getElementById('orderQty');
+      if (qtyEl) qtyEl.value = q > 0 ? q.toFixed(8) : '0';
+    } else {
+      const baseFree = S.baseBal[base] || 0;
+      const qtyEl = document.getElementById('orderQty');
+      if (qtyEl) qtyEl.value = baseFree > 0 ? (baseFree * pct).toFixed(8) : '0';
+    }
   }
   updNotional();
+}
 
-  const openPos = (S.positions || []).length;
-  const openOrd = (S.orders || []).length;
-  if (openPos || openOrd) {
-    console.log('📂 Restored open positions:', openPos, 'orders:', openOrd, 'wallet:', S.wallet);
-    try { checkStops(); } catch (e) {}
-    toast('📂 ' + openPos + ' پوزیشن باز بازیابی شد · موجودی ' +
-      Number(S.wallet).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' USDT');
+// ─── Update button text ───
+export function updBtn() {
+  const b = document.getElementById('submitBtn');
+  if (!b) return;
+  if (S.side === 'BUY') {
+    b.className = 'btn btn-gn';
+    b.textContent = S.market === 'futures' ? ('خرید Long ' + S.symbol) : ('خرید ' + S.symbol);
   } else {
-    console.log('💰 Demo wallet:', S.wallet);
+    b.className = 'btn btn-rd';
+    b.textContent = S.market === 'futures' ? ('فروش Short ' + S.symbol) : ('فروش ' + S.symbol);
+  }
+}
+
+// ─── Notional display ───
+export function updNotional() {
+  const q = parseFloat(document.getElementById('orderQty')?.value) || 0;
+  const price = S.type.includes('MARKET')
+    ? S.last
+    : (parseFloat(document.getElementById('orderPrice')?.value) || S.last);
+  const p = price || 0;
+  const el = document.getElementById('notional');
+  if (!el) return;
+
+  if (S.market === 'futures') {
+    const margin = q * p / Math.max(1, S.leverage);
+    el.textContent = '≈ ' + fmt(q * p) + ' USDT · مارجین ≈ ' + fmt(margin) + ' · اهرم ' + S.leverage + 'x';
+  } else {
+    const base = baseAsset(S.symbol);
+    const avail = S.side === 'SELL' ? (S.baseBal[base] || 0) : S.wallet;
+    el.textContent = '≈ ' + fmt(q * p) + ' USDT · موجودی ' + (S.side === 'SELL' ? base : 'USDT') + ': ' + fmt(avail, S.side === 'SELL' ? 8 : 4);
+  }
+}
+
+// ─── window injection ───
+Object.assign(window, {
+  setSide, setType, setMargin, setPosMode, setLev, updLev, setPct, updBtn, updNotional
+});
+
+
+================================================================================
+FILE: js\ui\symbol-search.js
+SIZE: 6492
+SHA256: E9DC57DCC276C68AC57C71FE7075203B7CAB8368D055E6768B24C0058B24D5DC
+================================================================================
+/**
+ * js/ui/symbol-search.js
+ * جستجوی نماد + سوییچ کامل داده برای همهٔ رمزارزها (نه فقط BTC)
+ */
+
+import { S } from '../core/state.js';
+import { toast } from '../core/utils.js';
+import { FUT_SYMS, SPOT_SYMS } from '../config/symbols.js';
+
+function currentSymList() {
+  const base = S.market === 'futures' ? FUT_SYMS : SPOT_SYMS;
+  const available = window.__TABDEAL_AVAILABLE_SYMBOLS;
+  // اگر لیست صرافی خالی/ناقص بود، همان لیست کامل داخلی را نگه دار
+  if (!Array.isArray(available) || available.length < 10) return base.slice();
+  const ok = new Set(available.map(function (s) { return String(s).toUpperCase(); }));
+  const filtered = base.filter(function (s) { return ok.has(s); });
+  // اگر فیلتر تقریباً همه را حذف کرد، به base برگرد
+  if (filtered.length < Math.min(20, base.length * 0.3)) return base.slice();
+  return filtered;
+}
+
+export function renderSymDropdown(query) {
+  const dd = document.getElementById('symDropdown');
+  if (!dd) return;
+
+  const list = currentSymList();
+  const q = (query || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+  let filtered = list;
+  if (q) {
+    filtered = list.filter(function (s) {
+      const base = s.replace('USDT', '');
+      return s.indexOf(q) >= 0 || base.indexOf(q) >= 0;
+    });
+    filtered.sort(function (a, b) {
+      const as = a.indexOf(q) === 0 || a.replace('USDT', '').indexOf(q) === 0 ? 0 : 1;
+      const bs = b.indexOf(q) === 0 || b.replace('USDT', '').indexOf(q) === 0 ? 0 : 1;
+      return as - bs || a.localeCompare(b);
+    });
   }
 
-  setInterval(() => {
-    try { if (S.mode === 'demo') saveDemoWallet(); } catch (e) {}
-  }, 30000);
+  if (!filtered.length) {
+    dd.innerHTML = '<div class="empty">نمادی پیدا نشد · همهٔ لیست: ' + list.length + '</div>';
+    dd.style.display = 'block';
+    return;
+  }
 
-  const fundMs = (CFG && CFG.FUNDING_INTERVAL_MS) || (60 * 60 * 1000);
-  setInterval(() => {
+  dd.innerHTML = filtered.slice(0, 100).map(function (s) {
+    const base = s.replace('USDT', '');
+    return '<div class="item" data-sym="' + s + '" ' +
+      'onmousedown="event.preventDefault();pickSymbol(\'' + s + '\')">' +
+      '<span class="base">' + base + '</span>' +
+      '<span class="quote">/ USDT</span>' +
+    '</div>';
+  }).join('');
+  dd.style.display = 'block';
+}
+
+export function pickSymbol(sym) {
+  sym = String(sym || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!sym) return;
+  if (sym.indexOf('USDT') < 0) sym = sym + 'USDT';
+  S.symbol = sym;
+  const hidden = document.getElementById('symbolSelect');
+  const input = document.getElementById('symbolSearch');
+  const dd = document.getElementById('symDropdown');
+  if (hidden) hidden.value = sym;
+  if (input) input.value = sym;
+  if (dd) dd.style.display = 'none';
+  changeSymbol();
+}
+
+export function changeSymbol() {
+  let v = S.symbol;
+  const hidden = document.getElementById('symbolSelect');
+  if (hidden && hidden.value) v = hidden.value;
+  if (typeof v === 'object' && v) v = v.symbol || 'BTCUSDT';
+  v = String(v || 'BTCUSDT').toUpperCase();
+  if (v.indexOf('USDT') < 0) v = v + 'USDT';
+  S.symbol = v;
+
+  const input = document.getElementById('symbolSearch');
+  if (input) input.value = v;
+  if (hidden) hidden.value = v;
+
+  const op = document.getElementById('orderPrice');
+  if (op) op.dataset.auto = '1';
+
+  // پاک‌سازی سیگنال/پیش‌بینی نماد قبلی
+  try {
+    S.labSignal = null;
+    S.candles = [];
+    S.last = 0;
+  } catch (e) {}
+
+  // بستن WS قبلی
+  try {
+    if (typeof window.closeWs === 'function') window.closeWs();
+    else if (S.ws) { try { S.ws.onclose = null; S.ws.close(); } catch (e2) {} S.ws = null; }
+  } catch (e) {}
+
+  try { if (typeof window.updBtn === 'function') window.updBtn(); } catch (e) {}
+  try { if (typeof window.toast === 'function') window.toast('نماد: ' + v.replace('USDT', ''), 'ok'); } catch (e) {}
+
+  // بارگذاری دادهٔ نماد جدید
+  Promise.resolve()
+    .then(function () {
+      if (typeof window.fetchTicker === 'function') return window.fetchTicker();
+    })
+    .then(function () {
+      if (typeof window.loadCandles === 'function') return window.loadCandles();
+    })
+    .then(function () {
+      if (typeof window.openWs === 'function') window.openWs();
+      if (typeof window.renderAll === 'function') window.renderAll();
+      // Lab را با نماد جدید همگام کن
+      try {
+        if (typeof window.labRun === 'function' && document.getElementById('labModal') &&
+            document.getElementById('labModal').classList.contains('open')) {
+          window.labRun();
+        }
+      } catch (e3) {}
+      try {
+        if (typeof window.refreshAllPositionLines === 'function') window.refreshAllPositionLines();
+      } catch (e4) {}
+    })
+    .catch(function (err) {
+      console.warn('[SYM] switch failed', v, err);
+      try { toast('خطا در بارگذاری ' + v + ' — اتصال/VPN را چک کنید', 'er'); } catch (e) {}
+    });
+
+  setTimeout(function () {
     try {
-      if (S.mode !== 'demo') return;
-      if (!(S.positions || []).length) return;
-      const paid = applyHourlyFunding();
-      if (Math.abs(paid) > 1e-8) {
-        try { renderAll(); } catch (e) {}
-        toast('💸 فاندینگ ساعتی: ' + (paid > 0 ? '−' : '+') + Math.abs(paid).toFixed(4) + ' USDT');
-      }
-    } catch (e) { console.warn('funding', e); }
-  }, fundMs);
+      if (typeof window.setPct === 'function') window.setPct(S.market === 'spot' ? 1 : 0.5);
+    } catch (e) {}
+  }, 400);
+}
 
-  window.addEventListener('beforeunload', () => {
-    try { if (S.mode === 'demo') saveDemoWallet(); } catch (e) {}
+export function fillSymbols() {
+  const list = currentSymList();
+  if (!list.includes(S.symbol)) S.symbol = list[0] || 'BTCUSDT';
+  const hidden = document.getElementById('symbolSelect');
+  const input = document.getElementById('symbolSearch');
+  if (hidden) hidden.value = S.symbol;
+  if (input) input.value = S.symbol;
+  renderSymDropdown('');
+  console.log('[SYM] list ready · n=' + list.length + ' · current=' + S.symbol);
+}
+
+export function initSymSearch() {
+  const input = document.getElementById('symbolSearch');
+  const dd = document.getElementById('symDropdown');
+  if (!input) return;
+
+  input.addEventListener('focus', function () {
+    renderSymDropdown(input.value.replace('USDT', ''));
   });
+  input.addEventListener('input', function () {
+    renderSymDropdown(input.value);
+  });
+  input.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const first = dd && dd.querySelector('.item');
+      if (first) pickSymbol(first.getAttribute('data-sym'));
+    } else if (e.key === 'Escape') {
+      if (dd) dd.style.display = 'none';
+    }
+  });
+  document.addEventListener('click', function (e) {
+    const wrap = document.getElementById('symSearchWrap');
+    if (wrap && !wrap.contains(e.target) && dd) dd.style.display = 'none';
+  });
+}
 
-  console.log('🎉 Phase 8 OK — API ready · Demo persistence ON');
-  console.log('💡 میانبرها: F9 دیباگ | F10 رادار | Ctrl+Shift+M موجودی | Ctrl+Shift+A تحلیل | Ctrl+Shift+L Lab');
+Object.assign(window, {
+  renderSymDropdown,
+  pickSymbol,
+  changeSymbol,
+  fillSymbols,
+  initSymSearch,
+  currentSymList
+});
+
+
+
+================================================================================
+FILE: js\ui\tabs.js
+SIZE: 199
+SHA256: C3DC5466334C5E4B65EC937C25E5E44F830C1A7EB975ED4D90992EA39A776AAE
+================================================================================
+/**
+ * js/ui/tabs.js
+ * Tabdeal Pro Terminal
+ * 
+ * ⚠️ این فایل خالی است — محتوا را از نسخه monolithic منتقل کن.
+ */
+
+// TODO: پیاده‌سازی
+
+
+
+
+================================================================================
+FILE: js\ui\toast.js
+SIZE: 200
+SHA256: D8CC2808BD8F9ADA5CEDAE46A49DF70343A86E51D9A204D45359A9FDBDBC8D6B
+================================================================================
+/**
+ * js/ui/toast.js
+ * Tabdeal Pro Terminal
+ * 
+ * ⚠️ این فایل خالی است — محتوا را از نسخه monolithic منتقل کن.
+ */
+
+// TODO: پیاده‌سازی
+
+
+
+
+================================================================================
+FILE: js\ui\tools-menu.js
+SIZE: 7236
+SHA256: DB8E270DC1B876DC72FD7A0A2AF39BB211ADBF3A3E3517834274B1BD431B36BF
+================================================================================
+/**
+ * tools-menu.js — منوی کشویی TOOLS برای خلوت‌کردن نوار
+ * داخل: WF · RW · ONUI · NOTEST · STATS · ADV · WORKER
+ * اصلی‌ها روی نوار می‌مانند: AI · OFLOW · AUTO MINI · AUTO · VETO · Q · SMART
+ */
+(function () {
+  'use strict';
+
+  const ITEMS = [
+    { re: /^STATS$/i, label: 'STATS', title: 'آمار ربات' },
+    { re: /^ADV$/i, label: 'ADV', title: 'تحلیل پیشرفته' },
+    { re: /^WF$/i, label: 'WF', title: 'Walk-Forward' },
+    { re: /^RW$/i, label: 'RW', title: 'Research Worker' },
+    { re: /ONUI/i, label: 'ONUI', title: 'UI On/Off' },
+    { re: /NO\s*TEST|NOTEST/i, label: 'NOTEST', title: 'No Test mode' },
+    { re: /WORKER/i, label: 'WORKER', title: 'Worker / دانش', preferStatus: true }
+  ];
+
+  function findButtons() {
+    const all = [...document.querySelectorAll('button, .btn, a[role="button"], [class*="btn"]')];
+    const found = [];
+    for (const item of ITEMS) {
+      let el = all.find(b => {
+        const t = (b.textContent || '').replace(/\s+/g, ' ').trim();
+        return item.re.test(t) && b.id !== 'btnToolsMenu' && !b.closest('#toolsDropdownPanel');
+      });
+      // WORKER اغلب در نوار وضعیت بالاست
+      if (!el && item.preferStatus) {
+        el = all.find(b => /WORKER/i.test(b.textContent || '') && !b.closest('#toolsDropdownPanel'));
+      }
+      if (el) found.push({ ...item, el });
+    }
+    return found;
+  }
+
+  function styleMenuBtn(btn) {
+    btn.style.cssText = [
+      'font-weight:800',
+      'background:#1e2a3a',
+      'color:#c5d4e8',
+      'border:1px solid #3a4a5c',
+      'border-radius:8px',
+      'padding:6px 12px',
+      'margin:0 2px',
+      'cursor:pointer',
+      'display:inline-flex',
+      'align-items:center',
+      'gap:4px',
+      'font-size:12px',
+      'position:relative',
+      'z-index:40'
+    ].join(';');
+  }
+
+  function ensureMenu() {
+    // دکمه اصلی TOOLS
+    let menuBtn = document.getElementById('btnToolsMenu');
+    const anchor =
+      document.getElementById('btnOrderFlow') ||
+      document.getElementById('btnAutoMini') ||
+      [...document.querySelectorAll('button')].find(b => /AUTO\s*MINI|^AI$/i.test(b.textContent || '')) ||
+      null;
+
+    if (!menuBtn) {
+      menuBtn = document.createElement('button');
+      menuBtn.type = 'button';
+      menuBtn.id = 'btnToolsMenu';
+      menuBtn.className = 'btn';
+      menuBtn.innerHTML = 'TOOLS ▾';
+      menuBtn.title = 'ابزارهای فرعی';
+      styleMenuBtn(menuBtn);
+      if (anchor && anchor.parentElement) {
+        // بعد از OFLOW یا قبل از AUTO MINI
+        const of = document.getElementById('btnOrderFlow');
+        if (of && of.parentElement) of.parentElement.insertBefore(menuBtn, of.nextSibling);
+        else anchor.parentElement.insertBefore(menuBtn, anchor);
+      } else {
+        document.body.appendChild(menuBtn);
+      }
+    } else {
+      styleMenuBtn(menuBtn);
+    }
+
+    // پنل کشویی
+    let panel = document.getElementById('toolsDropdownPanel');
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = 'toolsDropdownPanel';
+      document.body.appendChild(panel);
+    }
+    panel.style.cssText = [
+      'display:none',
+      'position:fixed',
+      'z-index:2147483000',
+      'min-width:180px',
+      'background:#0f1720',
+      'border:1px solid #2a3a4a',
+      'border-radius:12px',
+      'box-shadow:0 12px 40px rgba(0,0,0,.55)',
+      'padding:8px',
+      'flex-direction:column',
+      'gap:4px'
+    ].join(';');
+
+    const items = findButtons();
+    panel.innerHTML = '';
+
+    const title = document.createElement('div');
+    title.textContent = 'ابزارها';
+    title.style.cssText = 'font-size:11px;color:#8899aa;padding:4px 8px 8px;font-weight:700';
+    panel.appendChild(title);
+
+    if (!items.length) {
+      const empty = document.createElement('div');
+      empty.textContent = 'دکمه‌ای پیدا نشد';
+      empty.style.cssText = 'color:#666;padding:8px;font-size:12px';
+      panel.appendChild(empty);
+    }
+
+    items.forEach(({ el, label, title: tip }) => {
+      // مخفی از نوار اصلی (به‌جز WORKER وضعیت که فقط کپی می‌کنیم)
+      const isStatusWorker = /WORKER/i.test(label) && el.closest && (
+        (el.parentElement && el.parentElement.textContent.includes('SMART')) ||
+        (el.getBoundingClientRect && el.getBoundingClientRect().top < 80)
+      );
+      if (!isStatusWorker) {
+        el.dataset.toolsHidden = '1';
+        el.style.display = 'none';
+      }
+
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.textContent = label;
+      row.title = tip || label;
+      row.style.cssText = [
+        'display:block',
+        'width:100%',
+        'text-align:right',
+        'background:#162030',
+        'color:#e8f0fa',
+        'border:1px solid #2a3a4c',
+        'border-radius:8px',
+        'padding:10px 12px',
+        'cursor:pointer',
+        'font-weight:700',
+        'font-size:13px'
+      ].join(';');
+      row.onmouseenter = () => { row.style.background = '#1e3a55'; };
+      row.onmouseleave = () => { row.style.background = '#162030'; };
+      row.onclick = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        panel.style.display = 'none';
+        // شبیه‌سازی کلیک دکمه اصلی
+        try {
+          el.style.display = '';
+          el.click();
+          if (!isStatusWorker) {
+            setTimeout(() => { el.style.display = 'none'; }, 50);
+          }
+        } catch (e) {
+          console.warn('[TOOLS] click', label, e);
+        }
+      };
+      panel.appendChild(row);
+    });
+
+    function positionPanel() {
+      const r = menuBtn.getBoundingClientRect();
+      panel.style.top = (r.bottom + 6) + 'px';
+      panel.style.left = Math.max(8, r.left) + 'px';
+    }
+
+    menuBtn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      // تازه‌سازی لیست
+      ensureMenu();
+      const open = panel.style.display === 'flex';
+      if (open) {
+        panel.style.display = 'none';
+      } else {
+        positionPanel();
+        panel.style.display = 'flex';
+      }
+    };
+
+    // بستن با کلیک بیرون
+    if (!window.__toolsMenuOutside) {
+      window.__toolsMenuOutside = true;
+      document.addEventListener('click', (e) => {
+        const p = document.getElementById('toolsDropdownPanel');
+        const b = document.getElementById('btnToolsMenu');
+        if (!p || p.style.display === 'none') return;
+        if (p.contains(e.target) || (b && b.contains(e.target))) return;
+        p.style.display = 'none';
+      });
+    }
+
+    console.log('[TOOLS] menu ready · items=', items.map(i => i.label).join(', '));
+    return menuBtn;
+  }
+
+  function boot() {
+    ensureMenu();
+    setTimeout(ensureMenu, 800);
+    setTimeout(ensureMenu, 2500);
+    setTimeout(ensureMenu, 6000);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+
+  window.openToolsMenu = () => {
+    const b = document.getElementById('btnToolsMenu');
+    if (b) b.click();
+  };
+  window.__toolsMenuRefresh = ensureMenu;
 })();
 
 
 
 ================================================================================
-FILE: js\market\candles.js
-SIZE: 18821
-SHA256: 5B01A9E60B41BD71EB68C1C68FE84BD2D8A9D79A05D287A9654878CF77FEE669
+FILE: js\ui\trend-alert.js
+SIZE: 4568
+SHA256: D3D41FB5C6629B3EA46960F0C1AD762FE023F3646E77636B3084BFC835167BFA
 ================================================================================
-function sanitizeBar(c){
-  if(!c)return null;
-  let time=null;
-  const t=c.time;
-  if(typeof t==='number'&&isFinite(t)) time=Math.floor(t);
-  else if(typeof t==='string'&&t!==''&&isFinite(+t)) time=Math.floor(+t);
-  else if(t&&typeof t==='object'){
-    if(t.time!=null&&isFinite(+t.time)) time=Math.floor(+t.time);
-    else if(t.year!=null) time=Math.floor(Date.UTC(t.year,(t.month||1)-1,t.day||1)/1000);
-  } else if(t!=null&&isFinite(+t)) time=Math.floor(+t);
-  const o=+c.open,h=+c.high,l=+c.low,cl=+c.close;
-  if(time==null||!isFinite(time)||![o,h,l,cl].every(x=>isFinite(x)))return null;
-  return{time,open:o,high:Math.max(h,o,cl),low:Math.min(l,o,cl),close:cl};
-}
-
-function normalizedBars(candles) {
-  const byTime = new Map();
-  for (const c of (candles || [])) {
-    const b = sanitizeBar(c);
-    if (b) byTime.set(b.time, b);
-  }
-  return Array.from(byTime.values()).sort((a, b) => a.time - b.time);
-}
-
-function focusChartReady() {
-  const modal = typeof document !== 'undefined' && document.getElementById('focusModal');
-  return !!(S.focusChart && modal && modal.classList.contains('open'));
-}
-
 /**
- * js/market/candles-v2.js
- * Tabdeal Pro Terminal — دریافت و مدیریت کندل‌ها
+ * js/ui/trend-alert.js
+ * اعلام خطر روند بزرگ — چشمک سبز/قرمز پایین صفحه
  */
 
 import { S } from '../core/state.js';
-import { API, TF_SEC, CFG } from '../config/constants.js';
-import { fetchJson } from '../core/utils.js';
-import { openWs, closeWs } from './websocket.js';
-import { applyIndicators } from '../chart/indicators.js';
-import { TD } from '../api/tabdeal-client-v2.js';
+import { TF_SEC } from '../config/constants.js';
 
-// ⭐ چک کن Live هستیم
-function isLive() {
-  return (TD && TD.connected) || (S && S.mode === 'live');
+let _hideTimer = null;
+let _lastKey = '';
+let _lastAt = 0;
+
+function showTrendAlert(dir, text) {
+  const el = document.getElementById('trendAlert');
+  const tx = document.getElementById('trendAlertText');
+  if (!el || !tx) return;
+
+  const key = dir + '|' + text;
+  // جلوگیری از اسپم: همان پیام کمتر از ۸ ثانیه تکرار نشود
+  if (key === _lastKey && Date.now() - _lastAt < 8000) return;
+  _lastKey = key;
+  _lastAt = Date.now();
+
+  el.classList.remove('up', 'dn', 'show');
+  // force reflow
+  void el.offsetWidth;
+  el.classList.add(dir === 1 ? 'up' : 'dn', 'show');
+  tx.textContent = text;
+
+  if (_hideTimer) clearTimeout(_hideTimer);
+  _hideTimer = setTimeout(() => {
+    el.classList.remove('show', 'up', 'dn');
+  }, 9000);
 }
 
-function klineUrls(symbol, interval, limit) {
-  const q = 'symbol=' + symbol + '&interval=' + interval + '&limit=' + limit;
-  const urls = API.BINANCE_KLINE.map(u => u + '?' + q);
-  if (S.market === 'futures') {
-    urls.unshift('https://fapi.binance.com/fapi/v1/klines?' + q);
-  }
-  return urls;
-}
-
-export async function loadCandles() {
-  const loading = document.getElementById('chartLoading');
-  if (loading) loading.style.display = 'flex';
-
-  const status = document.getElementById('chartStatus');
-  if (status) status.textContent = 'بارگذاری...';
-
-  closeWs();
-
+/**
+ * تشخیص روند بزرگ از روی کندل‌های اخیر
+ * شرایط:
+ *  - حرکت تجمعی ≥ ۱.۸×ATR در ۳–۶ کندل هم‌جهت
+ *  - یا یک کندل شوک ≥ ۲.۲×ATR با حجم بالا
+ *  - یا نهنگ فعال با |score| بالا
+ */
+export function checkBigTrend(price) {
   try {
-    const limit = CFG.KLINE_LIMIT;
-    let d = null;
-    let src = '';
+    const data = S.candles;
+    if (!data || data.length < 25) return;
 
-    const urls = klineUrls(S.symbol, S.tf, limit);
-    for (const u of urls) {
-      try {
-        const r = await fetchJson(u, 10000);
-        if (Array.isArray(r) && r.length) {
-          d = r;
-          src = u;
-          break;
-        }
-      } catch (e) {}
+    const n = data.length;
+    // ATR
+    let atrSum = 0, atrN = 0;
+    for (let i = Math.max(1, n - 20); i < n; i++) {
+      atrSum += Math.max(
+        data[i].high - data[i].low,
+        Math.abs(data[i].high - data[i - 1].close),
+        Math.abs(data[i].low - data[i - 1].close)
+      );
+      atrN++;
+    }
+    const atr = atrN ? atrSum / atrN : (data[n - 1].close * 0.005);
+    if (!(atr > 0)) return;
+
+    const last = data[n - 1];
+    const px = price || last.close || S.last;
+    if (!(px > 0)) return;
+
+    // ۱) شوک تک‌کندل
+    const lastRange = last.high - last.low;
+    if (lastRange >= atr * 2.2) {
+      const dir = last.close >= last.open ? 1 : -1;
+      const pct = ((last.close - last.open) / last.open) * 100;
+      showTrendAlert(
+        dir,
+        dir > 0
+          ? `روند صعودی بزرگ · شوک +${Math.abs(pct).toFixed(2)}% · ×${(lastRange / atr).toFixed(1)} ATR`
+          : `روند نزولی بزرگ · شوک ${pct.toFixed(2)}% · ×${(lastRange / atr).toFixed(1)} ATR`
+      );
+      return;
     }
 
-    if (!d || !d.length) throw new Error('no klines');
+    // ۲) حرکت تجمعی هم‌جهت در ۶ کندل اخیر
+    let runDir = 0, runMove = 0, runBars = 0;
+    for (let i = n - 1; i >= n - 6 && i > 0; i--) {
+      const body = data[i].close - data[i].open;
+      const d = body > 0 ? 1 : body < 0 ? -1 : 0;
+      if (d === 0) break;
+      if (runDir === 0) runDir = d;
+      if (d !== runDir) break;
+      runMove += Math.abs(body);
+      runBars++;
+    }
+    // از open اولین کندل تا قیمت فعلی
+    if (runBars >= 3) {
+      const startIdx = n - runBars;
+      const startPx = data[startIdx].open;
+      const totalMove = Math.abs(px - startPx);
+      if (totalMove >= atr * 1.8) {
+        const pct = ((px - startPx) / startPx) * 100;
+        showTrendAlert(
+          runDir,
+          runDir > 0
+            ? `روند صعودی بزرگ · ${runBars} کندل · +${pct.toFixed(2)}% · ×${(totalMove / atr).toFixed(1)} ATR`
+            : `روند نزولی بزرگ · ${runBars} کندل · ${pct.toFixed(2)}% · ×${(totalMove / atr).toFixed(1)} ATR`
+        );
+        return;
+      }
+    }
 
-    S.candles = d.map(k => ({
-      time:   Math.floor(k[0] / 1000),
-      open:   +k[1],
-      high:   +k[2],
-      low:    +k[3],
-      close:  +k[4],
-      volume: +k[5]
-    }));
-        // ⭐ تنظیم کندل‌های Binance با offset Tabdeal
-    if (S.last > 0 && S.candles.length > 0) {
-      const lastCandle = S.candles[S.candles.length - 1];
-      const offset = S.last - lastCandle.close;
-      
-      if (Math.abs(offset) > 0.5) {
-        console.log(`📊 [candles] offset تنظیم: ${offset.toFixed(2)} دلار`);
+    // ۳) سیگنال نهنگ از Lab (اگر موجود)
+    try {
+      const lab = (typeof window !== 'undefined' && window.LAB) ? window.LAB : null;
+      const engines = lab && lab.lastEngines;
+      if (Array.isArray(engines)) {
+        const w = engines.find(e => e && e.name && e.name.indexOf('Whale') >= 0);
+        if (w && w.valid && Math.abs(w.dir || 0) >= 0.45) {
+          const dir = w.dir > 0 ? 1 : -1;
+          showTrendAlert(
+            dir,
+            dir > 0
+              ? `نهنگ خریدار · ${w.detail || 'اسپایک صعودی'}`
+              : `نهنگ فروشنده · ${w.detail || 'اسپایک نزولی'}`
+          );
+        }
+      }
+    } catch (e) {}
+  } catch (e) {
+    // silent
+  }
+}
+
+// throttle: هر ۱.۲ ثانیه یک بار کافی است
+let _chkAt = 0;
+export function checkBigTrendThrottled(price) {
+  const now = Date.now();
+  if (now - _chkAt < 1200) return;
+  _chkAt = now;
+  checkBigTrend(price);
+}
+
+Object.assign(window, { checkBigTrend, showTrendAlert });
+
+
+
+================================================================================
+FILE: js\ui\ui-zoom.js
+SIZE: 2293
+SHA256: 99541D96D5D6FC9943724DBF880751F4422D5AF5D0257238BC710E71CD95EB2B
+================================================================================
+/**
+ * ui-zoom.js — بزرگ‌نمایی کل UI
+ */
+const ZOOM_KEY = 'tabdeal_ui_zoom_v1';
+const STEPS = [0.85, 0.9, 1, 1.1, 1.2, 1.35];
+
+function currentZoom() {
+  try {
+    const z = parseFloat(localStorage.getItem(ZOOM_KEY));
+    if (z && z > 0.5 && z < 2) return z;
+  } catch (e) {}
+  return 1;
+}
+
+function applyZoom(z) {
+  z = Math.max(0.8, Math.min(1.4, Number(z) || 1));
+  document.documentElement.style.zoom = String(z);
+  // fallback for firefox
+  if (!('zoom' in document.documentElement.style) || /firefox/i.test(navigator.userAgent)) {
+    document.body.style.transform = z === 1 ? '' : ('scale(' + z + ')');
+    document.body.style.transformOrigin = 'top right';
+    document.body.style.width = z === 1 ? '' : ((100 / z) + '%');
+  }
+  try { localStorage.setItem(ZOOM_KEY, String(z)); } catch (e) {}
+  const lab = document.getElementById('uiZoomLabel');
+  if (lab) lab.textContent = Math.round(z * 100) + '%';
+  // اندازه هدر برای layout
+  try {
+    const h = document.querySelector('header.app-header');
+    if (h) {
+      const hh = Math.ceil(h.getBoundingClientRect().height);
+      document.documentElement.style.setProperty('--hdr-h', hh + 'px');
+    }
+  } catch (e) {}
+  return z;
+}
+
+export function uiZoomStep(dir) {
+  const z = currentZoom();
+  let idx = 0;
+  let best = 99;
+  for (let i = 0; i < STEPS.length; i++) {
+    const d = Math.abs(STEPS[i] - z);
+    if (d < best) { best = d; idx = i; }
+  }
+  idx = Math.max(0, Math.min(STEPS.length - 1, idx + (dir > 0 ? 1 : -1)));
+  applyZoom(STEPS[idx]);
+}
+
+export function uiZoomReset() {
+  applyZoom(1);
+}
+
+export function initUiZoom() {
+  applyZoom(currentZoom());
+  window.addEventListener('resize', function () {
+    try {
+      const h = document.querySelector('header.app-header');
+      if (h) document.documentElement.style.setProperty('--hdr-h', Math.ceil(h.getBoundingClientRect().height) + 'px');
+    } catch (e) {}
+  });
+  setTimeout(function () {
+    try {
+      const h = document.querySelector('header.app-header');
+      if (h) document.documentElement.style.setProperty('--hdr-h', Math.ceil(h.getBoundingClientRect().height) + 'px');
+    } catch (e) {}
+  }, 300);
+}
+
+try {
+  window.uiZoomStep = uiZoomStep;
+  window.uiZoomReset = uiZoomReset;
+  window.initUiZoom = initUiZoom;
+} catch (e) {}
+
+
+
+================================================================================
+FILE: kronos_bridge.py
+SIZE: 1893
+SHA256: B64671072B59A1C3354895A5407A10BD3C39D64B93C7D5B1563ACE95F5384863
+================================================================================
+# kronos_bridge.py
+import json
+import sys
+import pandas as pd
+from kronos_finance import load_kronos
+
+def main():
+    try:
+        # 1. خواندن داده از ورودی (JSON)
+        input_data = json.loads(sys.stdin.read())
+        candles = input_data.get('candles', [])
         
-        S.candles = S.candles.map(c => ({
-          time: c.time,
-          open:   c.open   + offset,
-          high:   c.high   + offset,
-          low:    c.low    + offset,
-          close:  c.close  + offset,
-          volume: c.volume
-        }));
-      }
+        if len(candles) < 50:
+            print(json.dumps({"error": "Not enough candles"}))
+            return
+
+        # 2. تبدیل به DataFrame
+        df = pd.DataFrame(candles)
+        # اطمینان از وجود ستون‌های لازم
+        df['timestamps'] = pd.to_datetime(df['time'], unit='s')
+        
+        # 3. لود مدل (Kronos-small برای تعادل سرعت و دقت)
+        # توجه: اولین بار دانلود می‌شه، ممکنه چند دقیقه طول بکشه
+        wrapper = load_kronos(model_id="small")
+        
+        # 4. پیش‌بینی 8 کندل آینده
+        pred_len = 8
+        # زمان‌های آینده (تقریبی)
+        last_time = df['timestamps'].iloc[-1]
+        y_timestamps = pd.date_range(start=last_time, periods=pred_len+1, freq='15min')[1:]
+        
+        # اجرای پیش‌بینی
+        pred_df = wrapper.predict(
+            df=df[['open', 'high', 'low', 'close', 'volume']].tail(400), # حداکثر 400 کندل اخیر
+            x_timestamp=df['timestamps'].tail(400),
+            y_timestamp=y_timestamps,
+            pred_len=pred_len,
+        )
+        
+        # 5. خروجی به صورت JSON
+        result = {
+            "forecast": pred_df[['open', 'high', 'low', 'close']].to_dict(orient='records'),
+            "timestamps": [int(ts.timestamp()) for ts in pred_df.index]
+        }
+        print(json.dumps(result))
+
+    except Exception as e:
+        print(json.dumps({"error": str(e)}))
+
+if __name__ == "__main__":
+    main()
+
+
+================================================================================
+FILE: Kronos-master\examples\get_akshare_date_2024-2025_x.py
+SIZE: 22761
+SHA256: 847BF9C04514CB36A5AE140D8F6FC02822BDE1ED76257333BA72A653654A7236
+================================================================================
+import pandas as pd
+import requests
+import json
+from datetime import datetime, timedelta
+import os
+import time
+import random
+
+
+def get_stock_market(stock_code):
+    """
+    根据股票代码判断市场类型
+    返回: 市场前缀 '0'-深交所, '1'-上交所
+    """
+    if stock_code.startswith(('0', '2', '3')):
+        return '0'  # 深交所
+    elif stock_code.startswith(('6', '9')):
+        return '1'  # 上交所
+    else:
+        return '1'  # 默认上交所
+
+
+def get_stock_data_eastmoney(stock_code="002354", start_year=2024, end_year=2025):
+    """
+    使用东方财富网API获取指定年份范围的股票数据 - 修复版
+    """
+    try:
+        print(f"正在从东方财富网获取股票 {stock_code} 的 {start_year}-{end_year} 年数据...")
+
+        # 计算日期范围
+        start_date = f"{start_year}0101"
+        current_date = datetime.now()
+
+        if current_date.year > end_year:
+            end_date = f"{end_year}1231"
+        else:
+            end_date = current_date.strftime('%Y%m%d')
+
+        print(f"时间范围: {start_date} 到 {end_date}")
+
+        # 获取市场类型
+        market = get_stock_market(stock_code)
+        secid = f"{market}.{stock_code}"
+
+        # 使用更简单的东方财富API
+        url = "http://push2his.eastmoney.com/api/qt/stock/kline/get"
+
+        params = {
+            'secid': secid,
+            'fields1': 'f1,f2,f3,f4,f5,f6',
+            'fields2': 'f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61',
+            'klt': '101',  # 日线
+            'fqt': '1',    # 前复权
+            'beg': start_date,
+            'end': end_date,
+            'lmt': '10000',
+            'ut': 'fa5fd1943c7b386f172d6893dbfba10b',
+            'cb': f'jQuery{random.randint(1000000, 9999999)}_{int(time.time()*1000)}'
+        }
+
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/117.0.0.0 Safari/537.36',
+            'Referer': 'https://quote.eastmoney.com/',
+            'Accept': '*/*',
+        }
+
+        time.sleep(random.uniform(1, 2))
+
+        response = requests.get(url, params=params, headers=headers, timeout=10)
+
+        print(f"API响应状态码: {response.status_code}")
+
+        if response.status_code == 200:
+            # 处理JSONP响应
+            response_text = response.text
+
+            # 提取JSON数据（处理JSONP格式）
+            if response_text.startswith('/**/'):
+                response_text = response_text[4:]
+
+            # 查找JSON数据的开始和结束位置
+            start_idx = response_text.find('(')
+            end_idx = response_text.rfind(')')
+
+            if start_idx != -1 and end_idx != -1:
+                json_str = response_text[start_idx + 1:end_idx]
+                try:
+                    data = json.loads(json_str)
+                except json.JSONDecodeError:
+                    print("❌ JSON解析失败，尝试直接解析...")
+                    # 如果JSON解析失败，尝试直接提取数据
+                    return parse_kline_data_directly(response_text, stock_code, start_year, end_year)
+            else:
+                print("❌ 无法找到JSON数据边界")
+                return None
+
+            print(f"API返回数据状态: {data.get('rc', 'N/A')}")
+
+            if data and data.get('data') is not None:
+                klines = data['data'].get('klines', [])
+                print(f"获取到 {len(klines)} 条K线数据")
+
+                if not klines:
+                    print("⚠️ K线数据为空")
+                    return None
+
+                # 解析数据
+                stock_data = []
+                for kline in klines:
+                    try:
+                        items = kline.split(',')
+                        if len(items) >= 6:
+                            stock_data.append({
+                                '日期': items[0],
+                                '股票代码': stock_code,
+                                '开盘价': float(items[1]),
+                                '收盘价': float(items[2]),
+                                '最高价': float(items[3]),
+                                '最低价': float(items[4]),
+                                '成交量': float(items[5]),
+                                '成交额': float(items[6]) if len(items) > 6 else 0,
+                                '振幅': float(items[7]) if len(items) > 7 else 0,
+                                '涨跌幅': float(items[8]) if len(items) > 8 else 0,
+                                '涨跌额': float(items[9]) if len(items) > 9 else 0,
+                                '换手率': float(items[10]) if len(items) > 10 else 0
+                            })
+                    except (ValueError, IndexError) as e:
+                        continue
+
+                if not stock_data:
+                    print("❌ 解析后无有效数据")
+                    return None
+
+                df = pd.DataFrame(stock_data)
+                df['日期'] = pd.to_datetime(df['日期'])
+                df.set_index('日期', inplace=True)
+                df = df.sort_index()
+
+                # 筛选指定年份的数据
+                df = df[(df.index.year >= start_year) & (df.index.year <= end_year)]
+
+                print(f"✅ 成功获取 {len(df)} 条有效数据")
+                print(f"实际时间范围: {df.index.min().strftime('%Y-%m-%d')} 到 {df.index.max().strftime('%Y-%m-%d')}")
+                return df
+            else:
+                print("❌ API返回数据为空")
+                return None
+        else:
+            print(f"❌ 请求失败，状态码: {response.status_code}")
+            return None
+
+    except Exception as e:
+        print(f"❌ 获取数据时出错: {str(e)}")
+        return None
+
+
+def parse_kline_data_directly(response_text, stock_code, start_year, end_year):
+    """
+    直接解析K线数据（当JSON解析失败时使用）
+    """
+    try:
+        # 尝试直接从响应文本中提取K线数据
+        if '"klines":[' in response_text:
+            start_idx = response_text.find('"klines":[') + 10
+            end_idx = response_text.find(']', start_idx)
+            klines_str = response_text[start_idx:end_idx]
+
+            # 清理字符串并分割
+            klines = klines_str.replace('"', '').split(',')
+
+            stock_data = []
+            for kline in klines:
+                if kline.strip():
+                    items = kline.split(',')
+                    if len(items) >= 6:
+                        stock_data.append({
+                            '日期': items[0],
+                            '股票代码': stock_code,
+                            '开盘价': float(items[1]),
+                            '收盘价': float(items[2]),
+                            '最高价': float(items[3]),
+                            '最低价': float(items[4]),
+                            '成交量': float(items[5]),
+                            '成交额': float(items[6]) if len(items) > 6 else 0,
+                        })
+
+            if stock_data:
+                df = pd.DataFrame(stock_data)
+                df['日期'] = pd.to_datetime(df['日期'])
+                df.set_index('日期', inplace=True)
+                df = df.sort_index()
+                df = df[(df.index.year >= start_year) & (df.index.year <= end_year)]
+                print(f"✅ 直接解析获取 {len(df)} 条数据")
+                return df
+    except Exception as e:
+        print(f"❌ 直接解析也失败: {e}")
+
+    return None
+
+
+def get_stock_data_akshare(stock_code="002354", start_year=2024, end_year=2025):
+    """
+    使用AKShare作为备用数据源 - 修复版
+    """
+    try:
+        print(f"尝试使用AKShare获取股票 {stock_code} 数据...")
+        import akshare as ak
+
+        # 计算日期范围
+        start_date = f"{start_year}0101"
+        end_date = datetime.now().strftime('%Y%m%d')
+
+        # 获取数据
+        df = ak.stock_zh_a_hist(symbol=stock_code, period="daily",
+                               start_date=start_date, end_date=end_date,
+                               adjust="qfq")
+
+        if df is not None and not df.empty:
+            # 重命名列以匹配我们的格式
+            column_mapping = {
+                '日期': '日期',
+                '开盘': '开盘价',
+                '收盘': '收盘价',
+                '最高': '最高价',
+                '最低': '最低价',
+                '成交量': '成交量',
+                '成交额': '成交额',
+                '振幅': '振幅',
+                '涨跌幅': '涨跌幅',
+                '涨跌额': '涨跌额',
+                '换手率': '换手率'
+            }
+
+            # 只映射存在的列
+            actual_mapping = {k: v for k, v in column_mapping.items() if k in df.columns}
+            df = df.rename(columns=actual_mapping)
+
+            # 添加股票代码列
+            df['股票代码'] = stock_code
+            df['日期'] = pd.to_datetime(df['日期'])
+            df.set_index('日期', inplace=True)
+            df = df.sort_index()
+
+            # 筛选指定年份
+            df = df[(df.index.year >= start_year) & (df.index.year <= end_year)]
+
+            print(f"✅ AKShare成功获取 {len(df)} 条数据")
+            return df
+        else:
+            print("❌ AKShare未返回数据")
+            return None
+
+    except ImportError:
+        print("⚠️ AKShare未安装，使用 pip install akshare 安装")
+        return None
+    except Exception as e:
+        print(f"❌ AKShare获取数据失败: {e}")
+        return None
+
+
+def get_stock_data_baostock(stock_code="002354", start_year=2024, end_year=2025):
+    """
+    使用Baostock作为第三个数据源
+    """
+    try:
+        print(f"尝试使用Baostock获取股票 {stock_code} 数据...")
+        import baostock as bs
+        import pandas as pd
+
+        # 登录系统
+        lg = bs.login()
+
+        # 计算日期范围
+        start_date = f"{start_year}-01-01"
+        end_date = datetime.now().strftime('%Y-%m-%d')
+
+        # 根据市场添加前缀
+        market = get_stock_market(stock_code)
+        if market == '0':
+            full_code = f"sz.{stock_code}"
+        else:
+            full_code = f"sh.{stock_code}"
+
+        # 获取数据
+        rs = bs.query_history_k_data_plus(
+            full_code,
+            "date,open,high,low,close,volume,amount,turn,pctChg",
+            start_date=start_date,
+            end_date=end_date,
+            frequency="d",
+            adjustflag="2"  # 前复权
+        )
+
+        data_list = []
+        while (rs.error_code == '0') & rs.next():
+            data_list.append(rs.get_row_data())
+
+        # 退出系统
+        bs.logout()
+
+        if data_list:
+            df = pd.DataFrame(data_list, columns=rs.fields)
+
+            # 数据类型转换
+            df['date'] = pd.to_datetime(df['date'])
+            df['open'] = pd.to_numeric(df['open'])
+            df['high'] = pd.to_numeric(df['high'])
+            df['low'] = pd.to_numeric(df['low'])
+            df['close'] = pd.to_numeric(df['close'])
+            df['volume'] = pd.to_numeric(df['volume'])
+            df['amount'] = pd.to_numeric(df['amount'])
+            df['turn'] = pd.to_numeric(df['turn'])
+            df['pctChg'] = pd.to_numeric(df['pctChg'])
+
+            # 重命名列
+            df = df.rename(columns={
+                'date': '日期',
+                'open': '开盘价',
+                'high': '最高价',
+                'low': '最低价',
+                'close': '收盘价',
+                'volume': '成交量',
+                'amount': '成交额',
+                'turn': '换手率',
+                'pctChg': '涨跌幅'
+            })
+
+            # 添加股票代码列
+            df['股票代码'] = stock_code
+            df.set_index('日期', inplace=True)
+            df = df.sort_index()
+
+            # 筛选指定年份
+            df = df[(df.index.year >= start_year) & (df.index.year <= end_year)]
+
+            # 计算涨跌额
+            df['涨跌额'] = df['收盘价'].diff()
+
+            print(f"✅ Baostock成功获取 {len(df)} 条数据")
+            return df
+        else:
+            print("❌ Baostock未返回数据")
+            return None
+
+    except ImportError:
+        print("⚠️ Baostock未安装，使用 pip install baostock 安装")
+        return None
+    except Exception as e:
+        print(f"❌ Baostock获取数据失败: {e}")
+        return None
+
+
+def get_stock_data_with_retry(stock_code="002354", start_year=2024, end_year=2025, retry_count=2):
+    """
+    带重试机制的数据获取 - 多数据源版本
+    """
+    data_sources = [
+        ("AKShare", get_stock_data_akshare),
+        ("Baostock", get_stock_data_baostock),
+        ("东方财富", get_stock_data_eastmoney)
+    ]
+
+    for source_name, data_func in data_sources:
+        print(f"\n🔍 尝试从 {source_name} 获取数据...")
+        data = data_func(stock_code, start_year, end_year)
+
+        if data is not None and not data.empty:
+            # 检查数据是否包含目标年份
+            available_years = data.index.year.unique()
+            print(f"获取到的数据年份: {sorted(available_years)}")
+
+            if any(year in available_years for year in range(start_year, end_year + 1)):
+                print(f"✅ {source_name} 数据获取成功！")
+                # 标记数据来源
+                data.attrs['data_source'] = source_name
+                return data
+            else:
+                print(f"⚠️ 数据未包含目标年份数据")
+
+    print("❌ 所有真实数据源都失败，使用示例数据...")
+    return create_sample_data(stock_code, start_year, end_year)
+
+
+def create_sample_data(stock_code="002354", start_year=2024, end_year=2025):
+    """
+    创建更真实的示例数据
+    """
+    print(f"📊 创建 {start_year}-{end_year} 年的示例数据...")
+
+    # 生成交易日（排除周末）
+    start_date = datetime(start_year, 1, 1)
+    end_date = datetime.now()
+    all_dates = pd.bdate_range(start=start_date, end=end_date, freq='B')
+
+    # 只保留目标年份的数据
+    trading_dates = [date for date in all_dates if start_year <= date.year <= end_year]
+
+    # 生成更真实的股价数据
+    import numpy as np
+    np.random.seed(42)
+
+    # 设置合理的基准价格
+    base_prices = {
+        '600580': 12.0,  # 卧龙电驱 - 更合理的价格
+        '002354': 5.0,   # 天娱数科
+        '300207': 15.0,  # 欣旺达
+    }
+    base_price = base_prices.get(stock_code, 10.0)
+
+    stock_data = []
+    current_price = base_price
+
+    for i, date in enumerate(trading_dates):
+        # 更真实的股价波动
+        volatility = 0.015  # 1.5%的日波动率
+
+        if i > 0:
+            # 使用更真实的随机游走
+            daily_return = np.random.normal(0, volatility)
+            # 添加一些趋势
+            if i < len(trading_dates) * 0.3:  # 前30%的时间
+                trend_bias = 0.0005  # 轻微上涨趋势
+            elif i < len(trading_dates) * 0.7:  # 中间40%的时间
+                trend_bias = -0.0003  # 轻微下跌趋势
+            else:  # 后30%的时间
+                trend_bias = 0.0002  # 轻微上涨趋势
+
+            daily_return += trend_bias
+            current_price = current_price * (1 + daily_return)
+
+            # 价格边界限制 - 更合理
+            current_price = max(base_price * 0.5, min(base_price * 2.0, current_price))
+        else:
+            current_price = base_price
+
+        # 生成OHLC数据
+        open_variation = np.random.normal(0, volatility * 0.2)
+        open_price = current_price * (1 + open_variation)
+
+        daily_range = abs(np.random.normal(volatility * 0.8, volatility * 0.3))
+        high_price = max(open_price, current_price) * (1 + daily_range)
+        low_price = min(open_price, current_price) * (1 - daily_range)
+        close_price = current_price
+
+        # 确保价格合理性
+        high_price = max(open_price, close_price, low_price, high_price)
+        low_price = min(open_price, close_price, high_price, low_price)
+
+        # 生成成交量（更合理）
+        base_volume = 500000  # 基础成交量
+        volume_variation = abs(daily_return) * 3000000 if i > 0 else 0
+        volume = int(base_volume + volume_variation + np.random.randint(-100000, 200000))
+        volume = max(100000, volume)
+
+        # 计算成交额（万元）
+        amount = volume * close_price / 10000
+
+        # 计算涨跌幅和涨跌额
+        if i > 0:
+            prev_close = stock_data[-1]['收盘价']
+            price_change = close_price - prev_close
+            pct_change = (price_change / prev_close) * 100
+        else:
+            price_change = 0
+            pct_change = 0
+
+        # 计算振幅
+        amplitude = ((high_price - low_price) / open_price) * 100
+
+        # 生成换手率（0.5%-8%之间）
+        turnover_rate = np.random.uniform(0.5, 8.0)
+
+        stock_data.append({
+            '日期': date,
+            '股票代码': stock_code,
+            '开盘价': round(open_price, 2),
+            '收盘价': round(close_price, 2),
+            '最高价': round(high_price, 2),
+            '最低价': round(low_price, 2),
+            '成交量': volume,
+            '成交额': round(amount, 2),
+            '振幅': round(amplitude, 2),
+            '涨跌幅': round(pct_change, 2),
+            '涨跌额': round(price_change, 2),
+            '换手率': round(turnover_rate, 2)
+        })
+
+    df = pd.DataFrame(stock_data)
+    df.set_index('日期', inplace=True)
+
+    print(f"✅ 已创建 {len(df)} 条 {start_year}-{end_year} 年的模拟数据")
+    print(f"时间范围: {df.index.min().strftime('%Y-%m-%d')} 到 {df.index.max().strftime('%Y-%m-%d')}")
+
+    # 标记为模拟数据
+    df.attrs['data_source'] = '模拟数据'
+
+    return df
+
+
+def display_data_info(df, stock_code, start_year, end_year):
+    """显示数据信息"""
+    if df is None or df.empty:
+        print("没有数据可显示")
+        return
+
+    # 获取数据来源
+    data_source = df.attrs.get('data_source', '未知来源')
+
+    print(f"\n{'=' * 60}")
+    print(f"股票 {stock_code} {start_year}-{end_year} 年数据摘要")
+    print(f"{'=' * 60}")
+
+    print(f"数据时间范围: {df.index.min().strftime('%Y-%m-%d')} 到 {df.index.max().strftime('%Y-%m-%d')}")
+    print(f"总交易天数: {len(df)}")
+    print(f"数据来源: {data_source}")
+
+    # 按年份显示统计
+    for year in sorted(df.index.year.unique()):
+        year_data = df[df.index.year == year]
+        print(f"\n{year}年统计:")
+        print(f"  交易天数: {len(year_data)}")
+        print(f"  平均收盘价: {year_data['收盘价'].mean():.2f} 元")
+        print(f"  最高价: {year_data['最高价'].max():.2f} 元")
+        print(f"  最低价: {year_data['最低价'].min():.2f} 元")
+        if len(year_data) > 1:
+            year_return = (year_data['收盘价'].iloc[-1] / year_data['收盘价'].iloc[0] - 1) * 100
+            print(f"  年度涨跌幅: {year_return:+.2f}%")
+
+    # 显示最新交易日数据
+    latest_date = df.index.max()
+    print(f"\n最新交易日 ({latest_date.strftime('%Y-%m-%d')}) 数据:")
+    latest_data = df.loc[latest_date]
+    for col, value in latest_data.items():
+        if col != '股票代码':
+            if col in ['成交量']:
+                print(f"  {col}: {value:,.0f}")
+            elif col in ['成交额']:
+                print(f"  {col}: {value:,.2f} 万元")
+            else:
+                print(f"  {col}: {value}")
+
+
+def save_stock_data(df, stock_code, save_dir="D:/lianghuajiaoyi/Kronos/examples/data"):
+    """
+    保存股票数据到指定目录
+    """
+    if df is not None and not df.empty:
+        # 确保保存目录存在
+        os.makedirs(save_dir, exist_ok=True)
+
+        # 保存CSV文件
+        csv_file = os.path.join(save_dir, f"{stock_code}_stock_data.csv")
+
+        # 重置索引以便保存日期列
+        df_reset = df.reset_index()
+        df_reset.to_csv(csv_file, encoding='utf-8-sig', index=False)
+
+        print(f"\n📁 股票数据已保存: {csv_file}")
+        return True
+    return False
+
+
+def main(stock_code="002354", start_year=2024, end_year=2025):
+    """
+    主函数：获取并保存股票数据 - 最终版
+    """
+    # 设置保存目录
+    save_directory = "D:/lianghuajiaoyi/Kronos/examples/data"
+
+    print("=" * 60)
+    print(f"开始获取股票 {stock_code} 的 {start_year}-{end_year} 年数据")
+    print("=" * 60)
+    print(f"数据将保存到: {save_directory}")
+
+    # 检查必要库
+    try:
+        import requests
+        import numpy as np
+    except ImportError:
+        print("正在安装必要库...")
+        import subprocess
+        subprocess.check_call(["pip", "install", "requests", "numpy", "pandas"])
+        import requests
+        import numpy as np
+
+    # 获取数据（多数据源）
+    stock_data = get_stock_data_with_retry(stock_code, start_year, end_year)
+
+    if stock_data is not None:
+        # 显示数据信息
+        display_data_info(stock_data, stock_code, start_year, end_year)
+
+        # 保存数据到指定目录
+        save_stock_data(stock_data, stock_code, save_directory)
+
+        print(f"\n🎉 股票 {stock_code} 数据处理完成!")
+        print(f"最新数据日期: {stock_data.index.max().strftime('%Y-%m-%d')}")
+
+        # 显示保存的文件
+        csv_file = os.path.join(save_directory, f"{stock_code}_stock_data.csv")
+        if os.path.exists(csv_file):
+            file_size = os.path.getsize(csv_file) / 1024  # KB
+            print(f"📄 生成的文件: {csv_file} ({file_size:.1f} KB)")
+    else:
+        print("❌ 未能获取股票数据")
+
+
+# 使用方法说明
+if __name__ == "__main__":
+    """
+    使用方法：
+    修改下面的参数来获取不同股票的数据
+    """
+
+    # ==================== 在这里修改参数 ====================
+    TARGET_STOCK_CODE = "300418"  # 股票代码
+    START_YEAR = 2024  # 开始年份
+    END_YEAR = 2025  # 结束年份
+    # =====================================================
+
+    print("股票数据获取工具 - 终极优化版")
+    print("说明：修改代码中的 TARGET_STOCK_CODE 来获取不同股票的数据")
+    print(f"当前设置: 股票代码={TARGET_STOCK_CODE}, 年份范围={START_YEAR}-{END_YEAR}")
+    print()
+
+    # 运行主程序
+    main(stock_code=TARGET_STOCK_CODE, start_year=START_YEAR, end_year=END_YEAR)
+
+    print(f"\n💡 提示：要获取其他股票数据，请修改代码中的 TARGET_STOCK_CODE 变量")
+
+
+================================================================================
+FILE: Kronos-master\examples\get_date_new.py
+SIZE: 24268
+SHA256: BF18D3558F20892148FE69172EDD58C827A85D940615C89B83419434E96DABB9
+================================================================================
+import pandas as pd
+import requests
+import json
+from datetime import datetime, timedelta
+import os
+import time
+import random
+
+
+def get_stock_market(stock_code):
+    """
+    根据股票代码判断市场类型
+    返回: 市场前缀 '0'-深交所, '1'-上交所
+    """
+    if stock_code.startswith(('0', '2', '3')):
+        return '0'  # 深交所
+    elif stock_code.startswith(('6', '9')):
+        return '1'  # 上交所
+    else:
+        return '1'  # 默认上交所
+
+
+def get_stock_data_eastmoney_all_history(stock_code="002354"):
+    """
+    使用东方财富网API获取股票所有历史数据
+    """
+    try:
+        print(f"正在从东方财富网获取股票 {stock_code} 的全部历史数据...")
+
+        # 获取市场类型
+        market = get_stock_market(stock_code)
+        secid = f"{market}.{stock_code}"
+
+        # 使用东方财富API获取所有历史数据
+        url = "http://push2his.eastmoney.com/api/qt/stock/kline/get"
+
+        # 设置足够早的起始日期（中国股市从1990年开始）
+        start_date = "19900101"
+        end_date = datetime.now().strftime('%Y%m%d')
+
+        params = {
+            'secid': secid,
+            'fields1': 'f1,f2,f3,f4,f5,f6',
+            'fields2': 'f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61',
+            'klt': '101',  # 日线
+            'fqt': '1',  # 前复权
+            'beg': start_date,
+            'end': end_date,
+            'lmt': '50000',  # 增加限制数量以获取更多历史数据
+            'ut': 'fa5fd1943c7b386f172d6893dbfba10b',
+            'cb': f'jQuery{random.randint(1000000, 9999999)}_{int(time.time() * 1000)}'
+        }
+
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/117.0.0.0 Safari/537.36',
+            'Referer': 'https://quote.eastmoney.com/',
+            'Accept': '*/*',
+        }
+
+        time.sleep(random.uniform(1, 2))
+
+        response = requests.get(url, params=params, headers=headers, timeout=15)
+
+        print(f"API响应状态码: {response.status_code}")
+
+        if response.status_code == 200:
+            # 处理JSONP响应
+            response_text = response.text
+
+            # 提取JSON数据（处理JSONP格式）
+            if response_text.startswith('/**/'):
+                response_text = response_text[4:]
+
+            # 查找JSON数据的开始和结束位置
+            start_idx = response_text.find('(')
+            end_idx = response_text.rfind(')')
+
+            if start_idx != -1 and end_idx != -1:
+                json_str = response_text[start_idx + 1:end_idx]
+                try:
+                    data = json.loads(json_str)
+                except json.JSONDecodeError:
+                    print("❌ JSON解析失败，尝试直接解析...")
+                    return parse_kline_data_directly_all_history(response_text, stock_code)
+            else:
+                print("❌ 无法找到JSON数据边界")
+                return None
+
+            print(f"API返回数据状态: {data.get('rc', 'N/A')}")
+
+            if data and data.get('data') is not None:
+                klines = data['data'].get('klines', [])
+                print(f"获取到 {len(klines)} 条历史K线数据")
+
+                if not klines:
+                    print("⚠️ K线数据为空")
+                    return None
+
+                # 解析数据
+                stock_data = []
+                for kline in klines:
+                    try:
+                        items = kline.split(',')
+                        if len(items) >= 6:
+                            stock_data.append({
+                                '日期': items[0],
+                                '股票代码': stock_code,
+                                '开盘价': float(items[1]),
+                                '收盘价': float(items[2]),
+                                '最高价': float(items[3]),
+                                '最低价': float(items[4]),
+                                '成交量': float(items[5]),
+                                '成交额': float(items[6]) if len(items) > 6 else 0,
+                                '振幅': float(items[7]) if len(items) > 7 else 0,
+                                '涨跌幅': float(items[8]) if len(items) > 8 else 0,
+                                '涨跌额': float(items[9]) if len(items) > 9 else 0,
+                                '换手率': float(items[10]) if len(items) > 10 else 0
+                            })
+                    except (ValueError, IndexError) as e:
+                        continue
+
+                if not stock_data:
+                    print("❌ 解析后无有效数据")
+                    return None
+
+                df = pd.DataFrame(stock_data)
+                df['日期'] = pd.to_datetime(df['日期'])
+                df.set_index('日期', inplace=True)
+                df = df.sort_index()
+
+                print(f"✅ 成功获取 {len(df)} 条历史数据")
+                print(
+                    f"历史数据时间范围: {df.index.min().strftime('%Y-%m-%d')} 到 {df.index.max().strftime('%Y-%m-%d')}")
+                return df
+            else:
+                print("❌ API返回数据为空")
+                return None
+        else:
+            print(f"❌ 请求失败，状态码: {response.status_code}")
+            return None
+
+    except Exception as e:
+        print(f"❌ 获取历史数据时出错: {str(e)}")
+        return None
+
+
+def parse_kline_data_directly_all_history(response_text, stock_code):
+    """
+    直接解析K线数据（当JSON解析失败时使用）- 全历史版本
+    """
+    try:
+        # 尝试直接从响应文本中提取K线数据
+        if '"klines":[' in response_text:
+            start_idx = response_text.find('"klines":[') + 10
+            end_idx = response_text.find(']', start_idx)
+            klines_str = response_text[start_idx:end_idx]
+
+            # 清理字符串并分割
+            klines = [k.strip().strip('"') for k in klines_str.split('","') if k.strip()]
+
+            stock_data = []
+            for kline in klines:
+                if kline.strip():
+                    items = kline.split(',')
+                    if len(items) >= 6:
+                        stock_data.append({
+                            '日期': items[0],
+                            '股票代码': stock_code,
+                            '开盘价': float(items[1]),
+                            '收盘价': float(items[2]),
+                            '最高价': float(items[3]),
+                            '最低价': float(items[4]),
+                            '成交量': float(items[5]),
+                            '成交额': float(items[6]) if len(items) > 6 else 0,
+                        })
+
+            if stock_data:
+                df = pd.DataFrame(stock_data)
+                df['日期'] = pd.to_datetime(df['日期'])
+                df.set_index('日期', inplace=True)
+                df = df.sort_index()
+                print(f"✅ 直接解析获取 {len(df)} 条历史数据")
+                return df
+    except Exception as e:
+        print(f"❌ 直接解析也失败: {e}")
+
+    return None
+
+
+def get_stock_data_akshare_all_history(stock_code="002354"):
+    """
+    使用AKShare作为备用数据源 - 全历史版本
+    """
+    try:
+        print(f"尝试使用AKShare获取股票 {stock_code} 全部历史数据...")
+        import akshare as ak
+
+        # 获取所有历史数据
+        df = ak.stock_zh_a_hist(symbol=stock_code, period="daily",
+                                adjust="qfq")
+
+        if df is not None and not df.empty:
+            # 重命名列以匹配我们的格式
+            column_mapping = {
+                '日期': '日期',
+                '开盘': '开盘价',
+                '收盘': '收盘价',
+                '最高': '最高价',
+                '最低': '最低价',
+                '成交量': '成交量',
+                '成交额': '成交额',
+                '振幅': '振幅',
+                '涨跌幅': '涨跌幅',
+                '涨跌额': '涨跌额',
+                '换手率': '换手率'
+            }
+
+            # 只映射存在的列
+            actual_mapping = {k: v for k, v in column_mapping.items() if k in df.columns}
+            df = df.rename(columns=actual_mapping)
+
+            # 添加股票代码列
+            df['股票代码'] = stock_code
+            df['日期'] = pd.to_datetime(df['日期'])
+            df.set_index('日期', inplace=True)
+            df = df.sort_index()
+
+            print(f"✅ AKShare成功获取 {len(df)} 条历史数据")
+            print(f"时间范围: {df.index.min().strftime('%Y-%m-%d')} 到 {df.index.max().strftime('%Y-%m-%d')}")
+            return df
+        else:
+            print("❌ AKShare未返回数据")
+            return None
+
+    except ImportError:
+        print("⚠️ AKShare未安装，使用 pip install akshare 安装")
+        return None
+    except Exception as e:
+        print(f"❌ AKShare获取历史数据失败: {e}")
+        return None
+
+
+def get_stock_data_baostock_all_history(stock_code="002354"):
+    """
+    使用Baostock作为第三个数据源 - 全历史版本
+    """
+    try:
+        print(f"尝试使用Baostock获取股票 {stock_code} 全部历史数据...")
+        import baostock as bs
+        import pandas as pd
+
+        # 登录系统
+        lg = bs.login()
+
+        # 根据市场添加前缀
+        market = get_stock_market(stock_code)
+        if market == '0':
+            full_code = f"sz.{stock_code}"
+        else:
+            full_code = f"sh.{stock_code}"
+
+        # 获取上市日期
+        rs = bs.query_stock_basic(code=full_code)
+        if rs.error_code != '0':
+            print(f"❌ 获取股票基本信息失败: {rs.error_msg}")
+            bs.logout()
+            return None
+
+        # 获取上市日期
+        list_date = None
+        while (rs.error_code == '0') & rs.next():
+            list_date = rs.get_row_data()[2]  # 上市日期在第三个字段
+
+        if not list_date:
+            print("❌ 无法获取上市日期")
+            bs.logout()
+            return None
+
+        print(f"股票上市日期: {list_date}")
+
+        # 获取从上市日期到现在的所有数据
+        end_date = datetime.now().strftime('%Y-%m-%d')
+
+        # 获取数据
+        rs = bs.query_history_k_data_plus(
+            full_code,
+            "date,open,high,low,close,volume,amount,turn,pctChg",
+            start_date=list_date,
+            end_date=end_date,
+            frequency="d",
+            adjustflag="2"  # 前复权
+        )
+
+        data_list = []
+        while (rs.error_code == '0') & rs.next():
+            data_list.append(rs.get_row_data())
+
+        # 退出系统
+        bs.logout()
+
+        if data_list:
+            df = pd.DataFrame(data_list, columns=rs.fields)
+
+            # 数据类型转换
+            df['date'] = pd.to_datetime(df['date'])
+            df['open'] = pd.to_numeric(df['open'], errors='coerce')
+            df['high'] = pd.to_numeric(df['high'], errors='coerce')
+            df['low'] = pd.to_numeric(df['low'], errors='coerce')
+            df['close'] = pd.to_numeric(df['close'], errors='coerce')
+            df['volume'] = pd.to_numeric(df['volume'], errors='coerce')
+            df['amount'] = pd.to_numeric(df['amount'], errors='coerce')
+            df['turn'] = pd.to_numeric(df['turn'], errors='coerce')
+            df['pctChg'] = pd.to_numeric(df['pctChg'], errors='coerce')
+
+            # 重命名列
+            df = df.rename(columns={
+                'date': '日期',
+                'open': '开盘价',
+                'high': '最高价',
+                'low': '最低价',
+                'close': '收盘价',
+                'volume': '成交量',
+                'amount': '成交额',
+                'turn': '换手率',
+                'pctChg': '涨跌幅'
+            })
+
+            # 添加股票代码列
+            df['股票代码'] = stock_code
+            df.set_index('日期', inplace=True)
+            df = df.sort_index()
+
+            # 计算涨跌额
+            df['涨跌额'] = df['收盘价'].diff()
+
+            # 清理无效数据
+            df = df.dropna()
+
+            print(f"✅ Baostock成功获取 {len(df)} 条历史数据")
+            print(f"时间范围: {df.index.min().strftime('%Y-%m-%d')} 到 {df.index.max().strftime('%Y-%m-%d')}")
+            return df
+        else:
+            print("❌ Baostock未返回数据")
+            return None
+
+    except ImportError:
+        print("⚠️ Baostock未安装，使用 pip install baostock 安装")
+        return None
+    except Exception as e:
+        print(f"❌ Baostock获取历史数据失败: {e}")
+        return None
+
+
+def get_stock_data_with_retry_all_history(stock_code="002354", retry_count=2):
+    """
+    带重试机制的数据获取 - 多数据源全历史版本
+    """
+    data_sources = [
+        ("AKShare", get_stock_data_akshare_all_history),
+        ("Baostock", get_stock_data_baostock_all_history),
+        ("东方财富", get_stock_data_eastmoney_all_history)
+    ]
+
+    for source_name, data_func in data_sources:
+        print(f"\n🔍 尝试从 {source_name} 获取全部历史数据...")
+        data = data_func(stock_code)
+
+        if data is not None and not data.empty:
+            print(f"✅ {source_name} 历史数据获取成功！")
+            # 标记数据来源
+            data.attrs['data_source'] = source_name
+            return data
+
+    print("❌ 所有真实数据源都失败，使用示例数据...")
+    return create_sample_data_all_history(stock_code)
+
+
+def create_sample_data_all_history(stock_code="002354"):
+    """
+    创建更真实的历史示例数据 - 从上市年份开始
+    """
+    # 模拟不同股票的上市年份
+    list_years = {
+        '600580': 2002,  # 卧龙电驱
+        '002354': 2010,  # 天娱数科
+        '300418': 2015,  # 昆仑万维
+        '300207': 2011,  # 欣旺达
     }
 
-    if (S.series) {
-      try {
-        const bars = (S.candles||[]).map(sanitizeBar).filter(Boolean);
-        if (bars.length) S.series.setData(bars);
-      } catch (e) { console.warn('[candles] setData', e); }
-      const visible = Math.min(70, S.candles.length);
-      if (S.candles.length > visible) {
-        S.chart.timeScale().setVisibleLogicalRange({
-          from: S.candles.length - visible,
-          to:   S.candles.length + 2
-        });
-      } else {
-        S.chart.timeScale().fitContent();
-      }
+    list_year = list_years.get(stock_code, 2010)
+    current_year = datetime.now().year
+
+    print(f"📊 创建 {stock_code} 从 {list_year} 年上市至今的示例数据...")
+
+    # 生成从上市年份到现在的交易日（排除周末）
+    start_date = datetime(list_year, 1, 1)
+    end_date = datetime.now()
+    all_dates = pd.bdate_range(start=start_date, end=end_date, freq='B')
+
+    # 生成更真实的股价数据
+    import numpy as np
+    np.random.seed(42)
+
+    # 设置合理的基准价格（根据股票类型）
+    base_prices = {
+        '600580': 8.0,  # 卧龙电驱
+        '002354': 15.0,  # 天娱数科 - 上市时价格较高
+        '300418': 20.0,  # 昆仑万维
+        '300207': 12.0,  # 欣旺达
+    }
+    base_price = base_prices.get(stock_code, 10.0)
+
+    stock_data = []
+    current_price = base_price
+
+    for i, date in enumerate(all_dates):
+        # 模拟真实的市场波动
+        volatility = 0.02  # 2%的日波动率
+
+        if i > 0:
+            # 使用随机游走模拟价格变化
+            daily_return = np.random.normal(0, volatility)
+
+            # 模拟不同年份的市场趋势
+            year = date.year
+            if year <= list_year + 2:  # 上市初期波动较大
+                daily_return += np.random.normal(0.001, 0.01)
+            elif year <= list_year + 5:  # 成长期
+                daily_return += np.random.normal(0.0005, 0.005)
+            else:  # 成熟期
+                daily_return += np.random.normal(0.0002, 0.003)
+
+            current_price = current_price * (1 + daily_return)
+
+            # 价格边界限制
+            current_price = max(base_price * 0.3, min(base_price * 10.0, current_price))
+        else:
+            current_price = base_price
+
+        # 生成OHLC数据
+        open_variation = np.random.normal(0, volatility * 0.2)
+        open_price = current_price * (1 + open_variation)
+
+        daily_range = abs(np.random.normal(volatility * 0.8, volatility * 0.3))
+        high_price = max(open_price, current_price) * (1 + daily_range)
+        low_price = min(open_price, current_price) * (1 - daily_range)
+        close_price = current_price
+
+        # 确保价格合理性
+        high_price = max(open_price, close_price, low_price, high_price)
+        low_price = min(open_price, close_price, high_price, low_price)
+
+        # 生成成交量（随年份增长）
+        base_volume = 100000 + (year - list_year) * 50000  # 成交量逐年增长
+        volume_variation = abs(daily_return) * 5000000 if i > 0 else 0
+        volume = int(base_volume + volume_variation + np.random.randint(-200000, 400000))
+        volume = max(50000, volume)
+
+        # 计算成交额（万元）
+        amount = volume * close_price / 10000
+
+        # 计算涨跌幅和涨跌额
+        if i > 0:
+            prev_close = stock_data[-1]['收盘价']
+            price_change = close_price - prev_close
+            pct_change = (price_change / prev_close) * 100
+        else:
+            price_change = 0
+            pct_change = 0
+
+        # 计算振幅
+        amplitude = ((high_price - low_price) / open_price) * 100
+
+        # 生成换手率（1%-15%之间）
+        turnover_rate = np.random.uniform(1.0, 15.0)
+
+        stock_data.append({
+            '日期': date,
+            '股票代码': stock_code,
+            '开盘价': round(open_price, 2),
+            '收盘价': round(close_price, 2),
+            '最高价': round(high_price, 2),
+            '最低价': round(low_price, 2),
+            '成交量': volume,
+            '成交额': round(amount, 2),
+            '振幅': round(amplitude, 2),
+            '涨跌幅': round(pct_change, 2),
+            '涨跌额': round(price_change, 2),
+            '换手率': round(turnover_rate, 2)
+        })
+
+    df = pd.DataFrame(stock_data)
+    df.set_index('日期', inplace=True)
+
+    print(f"✅ 已创建 {len(df)} 条从 {list_year} 年至今的模拟历史数据")
+    print(f"时间范围: {df.index.min().strftime('%Y-%m-%d')} 到 {df.index.max().strftime('%Y-%m-%d')}")
+
+    # 标记为模拟数据
+    df.attrs['data_source'] = '模拟历史数据'
+
+    return df
+
+
+def display_all_history_data_info(df, stock_code):
+    """显示全历史数据信息"""
+    if df is None or df.empty:
+        print("没有数据可显示")
+        return
+
+    # 获取数据来源
+    data_source = df.attrs.get('data_source', '未知来源')
+
+    print(f"\n{'=' * 60}")
+    print(f"股票 {stock_code} 全部历史数据摘要")
+    print(f"{'=' * 60}")
+
+    print(f"数据时间范围: {df.index.min().strftime('%Y-%m-%d')} 到 {df.index.max().strftime('%Y-%m-%d')}")
+    print(f"总交易天数: {len(df):,}")
+    print(f"数据来源: {data_source}")
+
+    # 按年份显示统计
+    years = sorted(df.index.year.unique())
+    print(f"\n历史年份: {years}")
+
+    # 显示关键年份统计
+    key_years = [years[0]]  # 上市年份
+    if len(years) > 1:
+        key_years.append(years[-1])  # 最新年份
+    if len(years) > 5:
+        key_years.extend([years[len(years) // 2], years[len(years) // 4], years[3 * len(years) // 4]])
+
+    for year in sorted(set(key_years)):
+        year_data = df[df.index.year == year]
+        if len(year_data) > 0:
+            print(f"\n{year}年统计:")
+            print(f"  交易天数: {len(year_data)}")
+            print(f"  平均收盘价: {year_data['收盘价'].mean():.2f} 元")
+            print(f"  最高价: {year_data['最高价'].max():.2f} 元")
+            print(f"  最低价: {year_data['最低价'].min():.2f} 元")
+            if len(year_data) > 1:
+                year_return = (year_data['收盘价'].iloc[-1] / year_data['收盘价'].iloc[0] - 1) * 100
+                print(f"  年度涨跌幅: {year_return:+.2f}%")
+
+    # 显示整体统计
+    print(f"\n整体统计:")
+    total_return = (df['收盘价'].iloc[-1] / df['收盘价'].iloc[0] - 1) * 100
+    print(f"  总涨跌幅: {total_return:+.2f}%")
+    print(f"  历史最高价: {df['最高价'].max():.2f} 元")
+    print(f"  历史最低价: {df['最低价'].min():.2f} 元")
+    print(f"  平均日成交量: {df['成交量'].mean():,.0f} 股")
+
+    # 显示最新交易日数据
+    latest_date = df.index.max()
+    print(f"\n最新交易日 ({latest_date.strftime('%Y-%m-%d')}) 数据:")
+    latest_data = df.loc[latest_date]
+    for col, value in latest_data.items():
+        if col != '股票代码':
+            if col in ['成交量']:
+                print(f"  {col}: {value:,.0f}")
+            elif col in ['成交额']:
+                print(f"  {col}: {value:,.2f} 万元")
+            else:
+                print(f"  {col}: {value}")
+
+
+def save_all_history_stock_data(df, stock_code, save_dir="D:/lianghuajiaoyi/Kronos/examples/data"):
+    """
+    保存全历史股票数据到指定目录
+    """
+    if df is not None and not df.empty:
+        # 确保保存目录存在
+        os.makedirs(save_dir, exist_ok=True)
+
+        # 保存CSV文件 - 使用全历史命名
+        csv_file = os.path.join(save_dir, f"{stock_code}_all_history.csv")
+
+        # 重置索引以便保存日期列
+        df_reset = df.reset_index()
+        df_reset.to_csv(csv_file, encoding='utf-8-sig', index=False)
+
+        print(f"\n📁 全历史股票数据已保存: {csv_file}")
+
+        # 同时保存一个按年份分割的版本
+        years = df_reset['日期'].dt.year.unique()
+        for year in years:
+            year_data = df_reset[df_reset['日期'].dt.year == year]
+            year_file = os.path.join(save_dir, f"{stock_code}_{year}.csv")
+            year_data.to_csv(year_file, encoding='utf-8-sig', index=False)
+
+        print(f"📁 同时保存了 {len(years)} 个年份的单独数据文件")
+        return True
+    return False
+
+
+def main_all_history(stock_code="002354"):
+    """
+    主函数：获取并保存股票全历史数据
+    """
+    # 设置保存目录
+    save_directory = "D:/lianghuajiaoyi/Kronos/examples/data"
+
+    print("=" * 60)
+    print(f"开始获取股票 {stock_code} 的全部历史数据")
+    print("=" * 60)
+    print(f"数据将保存到: {save_directory}")
+
+    # 检查必要库
+    try:
+        import requests
+        import numpy as np
+    except ImportError:
+        print("正在安装必要库...")
+        import subprocess
+        subprocess.check_call(["pip", "install", "requests", "numpy", "pandas"])
+        import requests
+        import numpy as np
+
+    # 获取全历史数据（多数据源）
+    stock_data = get_stock_data_with_retry_all_history(stock_code)
+
+    if stock_data is not None:
+        # 显示数据信息
+        display_all_history_data_info(stock_data, stock_code)
+
+        # 保存全历史数据到指定目录
+        save_all_history_stock_data(stock_data, stock_code, save_directory)
+
+        print(f"\n🎉 股票 {stock_code} 全历史数据处理完成!")
+        print(
+            f"数据时间跨度: {stock_data.index.min().strftime('%Y-%m-%d')} 到 {stock_data.index.max().strftime('%Y-%m-%d')}")
+        print(f"总交易天数: {len(stock_data):,}")
+
+        # 显示保存的文件
+        csv_file = os.path.join(save_directory, f"{stock_code}_all_history.csv")
+        if os.path.exists(csv_file):
+            file_size = os.path.getsize(csv_file) / 1024  # KB
+            print(f"📄 生成的文件: {csv_file} ({file_size:.1f} KB)")
+    else:
+        print("❌ 未能获取股票全历史数据")
+
+
+# 使用方法说明
+if __name__ == "__main__":
+    """
+    使用方法：
+    修改下面的参数来获取不同股票的全历史数据
+    """
+
+    # ==================== 在这里修改参数 ====================
+    TARGET_STOCK_CODE = "300418"  # 股票代码
+    # =====================================================
+
+    print("股票全历史数据获取工具")
+    print("说明：修改代码中的 TARGET_STOCK_CODE 来获取不同股票的全部历史数据")
+    print(f"当前设置: 股票代码={TARGET_STOCK_CODE}")
+    print()
+
+    # 运行主程序
+    main_all_history(stock_code=TARGET_STOCK_CODE)
+
+    print(f"\n💡 提示：要获取其他股票的全历史数据，请修改代码中的 TARGET_STOCK_CODE 变量")
+
+
+================================================================================
+FILE: Kronos-master\examples\prediction_akshare_2024-2025.py
+SIZE: 22647
+SHA256: E4CDC6E03CEAFED0A64CAFA2542F4BA1CFA48361EABB50B36E946A91C4D6EE8C
+================================================================================
+import pandas as pd
+import matplotlib.pyplot as plt
+import numpy as np
+import sys
+import os
+from datetime import datetime, timedelta
+import warnings
+
+warnings.filterwarnings('ignore')
+
+# 添加项目路径以便导入自定义模块
+sys.path.append("../")
+from model import Kronos, KronosTokenizer, KronosPredictor
+
+# 设置中文字体
+plt.rcParams['font.sans-serif'] = ['SimHei']  # 用来正常显示中文标签
+plt.rcParams['axes.unicode_minus'] = False  # 用来正常显示负号
+
+
+def ensure_output_directory(output_dir):
+    """确保输出目录存在，如果不存在则创建"""
+    if not os.path.exists(output_dir):
+        os.makedirs(output_dir)
+        print(f"✅ 创建输出目录: {output_dir}")
+    return output_dir
+
+
+def prepare_stock_data(csv_file_path, stock_code):
+    """
+    准备股票数据，转换为Kronos模型需要的格式
+
+    参数:
+    csv_file_path: CSV文件路径
+    stock_code: 股票代码，用于显示信息
+
+    返回:
+    df: 处理后的DataFrame
+    """
+    print(f"正在加载和预处理股票 {stock_code} 数据...")
+
+    # 读取CSV文件
+    df = pd.read_csv(csv_file_path, encoding='utf-8-sig')
+
+    # 检查数据列名并重命名为标准格式
+    column_mapping = {
+        '日期': 'timestamps',
+        '开盘价': 'open',
+        '最高价': 'high',
+        '最低价': 'low',
+        '收盘价': 'close',
+        '成交量': 'volume',
+        '成交额': 'amount'
     }
 
-    if (S.candles.length && (!S.last || S.last === 67000)) {
-      const c = S.candles[S.candles.length - 1];
-      S.last = c.close;
-      S.mark = c.close;
-      if (window.updTick) window.updTick();
+    # 只重命名存在的列
+    actual_mapping = {k: v for k, v in column_mapping.items() if k in df.columns}
+    df = df.rename(columns=actual_mapping)
+
+    # 确保时间戳列存在并转换为datetime格式
+    if 'timestamps' not in df.columns:
+        # 如果数据有日期索引，重置索引
+        if df.index.name == '日期':
+            df = df.reset_index()
+            df = df.rename(columns={'日期': 'timestamps'})
+
+    df['timestamps'] = pd.to_datetime(df['timestamps'])
+
+    # 按时间排序
+    df = df.sort_values('timestamps').reset_index(drop=True)
+
+    print(f"✅ 数据加载完成，共 {len(df)} 条记录")
+    print(f"时间范围: {df['timestamps'].min()} 到 {df['timestamps'].max()}")
+    print(f"数据列: {df.columns.tolist()}")
+
+    return df
+
+
+def calculate_prediction_parameters(df, target_days=100):
+    """
+    根据目标预测天数计算合适的参数
+
+    参数:
+    df: 股票数据DataFrame
+    target_days: 目标预测天数（自然日）
+
+    返回:
+    lookback: 回看期数
+    pred_len: 预测期数
+    """
+    # 计算平均交易日数量（考虑节假日）
+    total_days = (df['timestamps'].max() - df['timestamps'].min()).days
+    trading_days = len(df)
+    trading_ratio = trading_days / total_days if total_days > 0 else 0.7  # 交易日比例
+
+    # 计算目标预测的交易日数量
+    pred_trading_days = int(target_days * trading_ratio)
+
+    # 设置回看期数为预测期数的2-3倍，但不超过数据总量的70%
+    max_lookback = int(len(df) * 0.7)
+    lookback = min(pred_trading_days * 2, max_lookback, len(df) - pred_trading_days)
+    pred_len = min(pred_trading_days, len(df) - lookback)
+
+    print(f"📊 参数计算:")
+    print(f"  目标预测天数: {target_days} 天（自然日）")
+    print(f"  预计交易日数量: {pred_trading_days} 天")
+    print(f"  回看期数 (lookback): {lookback}")
+    print(f"  预测期数 (pred_len): {pred_len}")
+
+    return lookback, pred_len
+
+
+def generate_future_dates_with_holidays(last_date, pred_len):
+    """
+    生成未来的交易日日期，考虑中国节假日
+
+    参数:
+    last_date: 最后一个历史数据的日期
+    pred_len: 预测期数
+
+    返回:
+    future_dates: 未来的交易日日期列表
+    """
+    # 中国主要节假日（需要根据实际情况调整）
+    holidays_2025 = [
+        # 2025年国庆节假期（通常为10月1日-10月8日）
+        datetime(2025, 10, 1), datetime(2025, 10, 2), datetime(2025, 10, 3),
+        datetime(2025, 10, 4), datetime(2025, 10, 5), datetime(2025, 10, 6),
+        datetime(2025, 10, 7), datetime(2025, 10, 8),  # 添加10月8日
+        # 周末调休等可以根据需要添加
+    ]
+
+    future_dates = []
+    current_date = last_date + timedelta(days=1)
+
+    while len(future_dates) < pred_len:
+        # 如果是工作日（周一到周五）且不是节假日
+        if current_date.weekday() < 5 and current_date not in holidays_2025:
+            future_dates.append(current_date)
+        current_date += timedelta(days=1)
+
+    print(f"📅 生成的未来交易日: 共 {len(future_dates)} 天")
+    print(f"   起始日期: {future_dates[0].strftime('%Y-%m-%d')}")
+    print(f"   结束日期: {future_dates[-1].strftime('%Y-%m-%d')}")
+
+    # 显示节假日信息
+    holiday_count = sum(1 for date in holidays_2025 if date > last_date)
+    print(f"   包含节假日: {holiday_count} 天")
+
+    return future_dates[:pred_len]
+
+
+def plot_prediction_with_details(kline_df, pred_df, future_dates, stock_code="002354", stock_name="股票", pred_len=100,
+                                 output_dir="."):
+    """
+    绘制详细的预测结果图表 - 优化版，图表更大更清晰
+
+    参数:
+    kline_df: 历史K线数据
+    pred_df: 预测数据
+    future_dates: 未来日期列表
+    stock_code: 股票代码
+    stock_name: 股票名称
+    pred_len: 预测期数
+    output_dir: 输出目录
+    """
+    # 确保输出目录存在
+    ensure_output_directory(output_dir)
+
+    # 确保数据长度一致
+    min_len = min(len(pred_df), len(future_dates))
+    pred_df = pred_df.iloc[:min_len]
+    future_dates = future_dates[:min_len]
+
+    # 设置预测数据的索引为未来日期
+    pred_df.index = future_dates
+
+    # 准备价格数据
+    sr_close = kline_df.set_index('timestamps')['close']
+    sr_pred_close = pred_df['close']
+    sr_close.name = '历史数据'
+    sr_pred_close.name = "预测数据"
+
+    # 准备成交量数据
+    sr_volume = kline_df.set_index('timestamps')['volume']
+    sr_pred_volume = pred_df['volume']
+    sr_volume.name = '历史数据'
+    sr_pred_volume.name = "预测数据"
+
+    # 合并数据
+    close_df = pd.concat([sr_close, sr_pred_close], axis=1)
+    volume_df = pd.concat([sr_volume, sr_pred_volume], axis=1)
+
+    # 创建更大的图表
+    fig = plt.figure(figsize=(18, 14))
+
+    # 使用GridSpec创建更灵活的布局
+    gs = plt.GridSpec(3, 1, figure=fig, height_ratios=[3, 1, 1])
+
+    ax1 = fig.add_subplot(gs[0])  # 价格图表
+    ax2 = fig.add_subplot(gs[1])  # 成交量图表
+    ax3 = fig.add_subplot(gs[2])  # 价格变动图表
+
+    # 1. 价格图表 - 更大更清晰
+    # 只显示最近200个交易日的历史数据，避免图表过于拥挤
+    recent_history = close_df['历史数据'].iloc[-min(200, len(close_df['历史数据'])):]
+    ax1.plot(recent_history.index, recent_history.values, label='历史价格', color='#1f77b4', linewidth=2.5, alpha=0.9)
+    ax1.plot(close_df['预测数据'].index, close_df['预测数据'].values, label='预测价格',
+             color='#ff7f0e', linewidth=2.5, linestyle='-', marker='o', markersize=3)
+
+    # 添加预测起始点的标记
+    prediction_start_date = close_df['预测数据'].index[0] if len(close_df['预测数据']) > 0 else close_df.index[-1]
+    prediction_start_price = close_df['历史数据'].iloc[-1]
+    ax1.axvline(x=prediction_start_date, color='red', linestyle='--', alpha=0.7, linewidth=1.5)
+    ax1.annotate('预测起点', xy=(prediction_start_date, prediction_start_price),
+                 xytext=(10, 10), textcoords='offset points',
+                 bbox=dict(boxstyle='round,pad=0.3', facecolor='yellow', alpha=0.7),
+                 arrowprops=dict(arrowstyle='->', connectionstyle='arc3,rad=0'))
+
+    ax1.set_ylabel('收盘价 (元)', fontsize=14, fontweight='bold')
+    ax1.legend(loc='upper left', fontsize=12)
+    ax1.grid(True, alpha=0.3)
+    ax1.set_title(f'{stock_name}({stock_code}) 股票价格预测 - 未来{pred_len}个交易日',
+                  fontsize=16, fontweight='bold', pad=20)
+
+    # 设置x轴日期格式
+    ax1.xaxis.set_major_formatter(plt.matplotlib.dates.DateFormatter('%Y-%m-%d'))
+    plt.setp(ax1.xaxis.get_majorticklabels(), rotation=45)
+
+    # 设置y轴格式
+    ax1.yaxis.set_major_formatter(plt.FuncFormatter(lambda x, p: f'{x:.2f}'))
+
+    # 2. 成交量图表 - 优化显示
+    # 只显示预测期的成交量
+    pred_volumes = volume_df['预测数据'].dropna()
+    if len(pred_volumes) > 0:
+        ax2.bar(pred_volumes.index, pred_volumes.values,
+                alpha=0.7, color='#ff7f0e', label='预测成交量', width=0.8)
+
+    ax2.set_ylabel('成交量 (手)', fontsize=14, fontweight='bold')
+    ax2.legend(loc='upper left', fontsize=12)
+    ax2.grid(True, alpha=0.3)
+
+    # 设置x轴标签
+    if len(pred_volumes) > 0:
+        ax2.xaxis.set_major_formatter(plt.matplotlib.dates.DateFormatter('%m-%d'))
+        plt.setp(ax2.xaxis.get_majorticklabels(), rotation=45)
+
+    # 3. 价格变动图表 - 优化显示
+    if len(close_df['预测数据']) > 0:
+        price_change = close_df['预测数据'] - close_df['历史数据'].iloc[-1]
+        colors = ['green' if x >= 0 else 'red' for x in price_change]
+
+        # 每5个交易日显示一个标签，避免过于拥挤
+        bars = ax3.bar(range(len(price_change)), price_change, alpha=0.8, color=colors)
+
+        # 在关键点添加数值标签
+        for i, bar in enumerate(bars):
+            height = bar.get_height()
+            if i % 10 == 0 or i == len(bars) - 1 or abs(height) > price_change.std():  # 每10天或最后一天或显著波动
+                ax3.text(bar.get_x() + bar.get_width() / 2., height,
+                         f'{height:+.2f}', ha='center', va='bottom' if height >= 0 else 'top',
+                         fontsize=8, fontweight='bold')
+
+        ax3.axhline(y=0, color='black', linestyle='-', alpha=0.5, linewidth=1)
+
+    ax3.set_ylabel('价格变动 (元)', fontsize=14, fontweight='bold')
+    ax3.set_xlabel('交易日', fontsize=14, fontweight='bold')
+    ax3.grid(True, alpha=0.3)
+
+    # 设置x轴标签
+    if len(price_change) > 0:
+        # 每10个交易日显示一个标签
+        xticks_positions = list(range(0, len(price_change), max(1, len(price_change) // 10)))
+        if len(price_change) - 1 not in xticks_positions:
+            xticks_positions.append(len(price_change) - 1)
+        ax3.set_xticks(xticks_positions)
+        ax3.set_xticklabels([f'D{i + 1}' for i in xticks_positions])
+
+    # 添加详细的统计信息框
+    if len(close_df['预测数据']) > 0 and not np.isnan(close_df['历史数据'].iloc[-1]):
+        pred_stats = {
+            '股票代码': stock_code,
+            '股票名称': stock_name,
+            '当前价格': f"{close_df['历史数据'].iloc[-1]:.2f} 元",
+            '预测结束价格': f"{close_df['预测数据'].iloc[-1]:.2f} 元",
+            '预测涨跌幅': f"{(close_df['预测数据'].iloc[-1] / close_df['历史数据'].iloc[-1] - 1) * 100:+.2f}%",
+            '预测期间最高价': f"{close_df['预测数据'].max():.2f} 元",
+            '预测期间最低价': f"{close_df['预测数据'].min():.2f} 元",
+            '预测波动率': f"{close_df['预测数据'].std():.2f} 元",
+            '预测起始日期': f"{close_df['预测数据'].index[0].strftime('%Y-%m-%d')}",
+            '预测结束日期': f"{close_df['预测数据'].index[-1].strftime('%Y-%m-%d')}",
+            '预测交易日数': f"{len(close_df['预测数据'])} 天"
+        }
+
+        stats_text = "\n".join([f"{k}: {v}" for k, v in pred_stats.items()])
+        fig.text(0.02, 0.02, stats_text, fontsize=10,
+                 bbox=dict(boxstyle="round,pad=0.5", facecolor="lightblue", alpha=0.8),
+                 verticalalignment='bottom')
+
+    plt.tight_layout()
+
+    # 保存高分辨率图片到指定目录
+    chart_filename = os.path.join(output_dir, f'{stock_code}_prediction_chart.png')
+    plt.savefig(chart_filename, dpi=300, bbox_inches='tight', facecolor='white')
+    print(f"📊 预测图表已保存: {chart_filename}")
+
+    plt.show()
+
+    return close_df, volume_df
+
+
+def generate_prediction_report(close_df, volume_df, pred_df, future_dates, stock_code="002354", stock_name="股票",
+                               output_dir="."):
+    """
+    生成预测报告
+    """
+    # 确保输出目录存在
+    ensure_output_directory(output_dir)
+
+    print(f"\n{'=' * 70}")
+    print(f"📊 {stock_name}({stock_code}) 股票预测报告")
+    print(f"{'=' * 70}")
+
+    if len(close_df['预测数据']) == 0 or np.isnan(close_df['历史数据'].iloc[-1]):
+        print("❌ 没有有效的预测数据可生成报告")
+        return
+
+    # 确保所有数组长度一致
+    min_len = min(len(close_df['预测数据']), len(volume_df['预测数据']), len(future_dates))
+
+    # 基本统计
+    historical_close = close_df['历史数据'].iloc[-1]
+    predicted_close = close_df['预测数据'].iloc[-1]
+    price_change_pct = (predicted_close / historical_close - 1) * 100
+
+    print(f"🔮 预测概览:")
+    print(f"   当前价格: {historical_close:.2f} 元")
+    print(f"   预测结束价格: {predicted_close:.2f} 元")
+    print(f"   预测涨跌幅: {price_change_pct:+.2f}%")
+    print(f"   预测期间: {min_len} 个交易日")
+    print(
+        f"   预测时间范围: {future_dates[0].strftime('%Y-%m-%d')} 到 {future_dates[min_len - 1].strftime('%Y-%m-%d')}")
+
+    print(f"\n📈 价格预测统计:")
+    print(f"   预测最高价: {close_df['预测数据'].max():.2f} 元")
+    print(f"   预测最低价: {close_df['预测数据'].min():.2f} 元")
+    print(f"   预测平均价: {close_df['预测数据'].mean():.2f} 元")
+    print(f"   价格波动率: {close_df['预测数据'].std():.2f} 元")
+
+    print(f"\n📊 成交量预测统计:")
+    print(f"   预测平均成交量: {volume_df['预测数据'].mean():,.0f} 手")
+    print(f"   预测最大成交量: {volume_df['预测数据'].max():,.0f} 手")
+    print(f"   预测最小成交量: {volume_df['预测数据'].min():,.0f} 手")
+
+    # 保存详细预测数据到指定目录 - 确保所有数组长度一致
+    prediction_details = pd.DataFrame({
+        '日期': future_dates[:min_len],
+        '预测收盘价': close_df['预测数据'].values[:min_len],
+        '预测成交量': volume_df['预测数据'].values[:min_len],
+        '价格变动(元)': (close_df['预测数据'].values[:min_len] - historical_close),
+        '价格变动(%)': ((close_df['预测数据'].values[:min_len] / historical_close - 1) * 100)
+    })
+
+    prediction_file = os.path.join(output_dir, f'{stock_code}_detailed_predictions.csv')
+    prediction_details.to_csv(prediction_file, index=False, encoding='utf-8-sig')
+    print(f"\n💾 详细预测数据已保存: {prediction_file}")
+
+
+def main(stock_code="002354", stock_name="天娱数科", data_dir="./data", pred_days=100, output_dir="./output"):
+    """
+    主函数：执行股票价格预测
+
+    参数:
+    stock_code: 股票代码
+    stock_name: 股票名称
+    data_dir: 数据文件目录
+    pred_days: 预测天数（自然日）
+    output_dir: 输出文件目录
+    """
+    # 构建数据文件路径
+    csv_file_path = os.path.join(data_dir, f"{stock_code}_stock_data.csv")
+
+    print(f"🎯 开始 {stock_name}({stock_code}) 股票价格预测")
+    print("=" * 70)
+    print(f"数据文件: {csv_file_path}")
+    print(f"预测天数: {pred_days} 天（自然日）")
+    print(f"输出目录: {output_dir}")
+
+    # 检查数据文件是否存在
+    if not os.path.exists(csv_file_path):
+        print(f"❌ 数据文件不存在: {csv_file_path}")
+        print("请先运行数据获取脚本生成股票数据文件")
+        return
+
+    # 确保输出目录存在
+    ensure_output_directory(output_dir)
+
+    try:
+        # 1. 加载模型和分词器
+        print("\n步骤1: 加载Kronos模型和分词器...")
+        tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base")
+        model = Kronos.from_pretrained("NeoQuasar/Kronos-base")
+        print("✅ 模型加载完成")
+
+        # 2. 实例化预测器
+        print("步骤2: 初始化预测器...")
+        predictor = KronosPredictor(model, tokenizer, device="cuda:0", max_context=512)
+        print("✅ 预测器初始化完成")
+
+        # 3. 准备数据
+        print("步骤3: 准备股票数据...")
+        df = prepare_stock_data(csv_file_path, stock_code)
+
+        # 4. 计算预测参数
+        print("步骤4: 计算预测参数...")
+        lookback, pred_len = calculate_prediction_parameters(df, target_days=pred_days)
+
+        if pred_len <= 0:
+            print("❌ 数据量不足，无法进行预测")
+            return
+
+        print(f"✅ 最终参数 - 回看期: {lookback}, 预测期: {pred_len}")
+
+        # 5. 准备输入数据
+        print("步骤5: 准备输入数据...")
+        # 使用最新的数据作为输入
+        x_df = df.loc[-lookback:, ['open', 'high', 'low', 'close', 'volume', 'amount']].reset_index(drop=True)
+        x_timestamp = df.loc[-lookback:, 'timestamps'].reset_index(drop=True)
+
+        # 生成未来日期（考虑节假日）
+        last_historical_date = df['timestamps'].iloc[-1]
+        future_dates = generate_future_dates_with_holidays(last_historical_date, pred_len)
+
+        print(f"输入数据形状: {x_df.shape}")
+        print(f"历史数据时间范围: {x_timestamp.iloc[0]} 到 {x_timestamp.iloc[-1]}")
+        print(f"预测时间范围: {future_dates[0]} 到 {future_dates[-1]}")
+
+        # 6. 执行预测
+        print("步骤6: 执行价格预测...")
+        pred_df = predictor.predict(
+            df=x_df,
+            x_timestamp=x_timestamp,
+            y_timestamp=pd.Series(future_dates),  # 使用未来日期作为预测时间戳
+            pred_len=pred_len,
+            T=1.0,
+            top_p=0.9,
+            sample_count=1,
+            verbose=True
+        )
+
+        print("✅ 预测完成")
+
+        # 7. 显示预测结果
+        print("\n步骤7: 显示预测结果...")
+        print("预测数据前5行:")
+        # 确保预测数据长度与未来日期一致
+        min_len = min(len(pred_df), len(future_dates))
+        pred_df = pred_df.iloc[:min_len]
+        pred_df.index = future_dates[:min_len]
+        print(pred_df.head())
+
+        # 8. 可视化结果
+        print("步骤8: 生成可视化图表...")
+        # 使用最后一部分历史数据和预测数据
+        kline_df = df.loc[-lookback:].reset_index(drop=True)
+        close_df, volume_df = plot_prediction_with_details(kline_df, pred_df, future_dates, stock_code, stock_name,
+                                                           pred_len, output_dir)
+
+        # 9. 生成预测报告
+        print("步骤9: 生成预测报告...")
+        generate_prediction_report(close_df, volume_df, pred_df, future_dates, stock_code, stock_name, output_dir)
+
+        print(f"\n🎉 {stock_name}({stock_code}) 股票预测完成!")
+        print("生成的文件:")
+        print(f"  📊 {os.path.join(output_dir, stock_code + '_prediction_chart.png')} - 预测图表")
+        print(f"  📋 {os.path.join(output_dir, stock_code + '_detailed_predictions.csv')} - 详细预测数据")
+
+        # 显示预测总结
+        if len(close_df['预测数据']) > 0 and not np.isnan(close_df['历史数据'].iloc[-1]):
+            print(f"\n📈 预测总结:")
+            historical_price = close_df['历史数据'].iloc[-1]
+            predicted_price = close_df['预测数据'].iloc[-1]
+            change_pct = (predicted_price / historical_price - 1) * 100
+
+            print(f"  当前价格: {historical_price:.2f} 元")
+            print(f"  预测价格: {predicted_price:.2f} 元")
+            print(f"  预期涨跌: {change_pct:+.2f}%")
+            print(
+                f"  预测时间: {future_dates[0].strftime('%Y-%m-%d')} 到 {future_dates[min_len - 1].strftime('%Y-%m-%d')}")
+
+            if change_pct > 10:
+                print(f"  🚀 模型预测未来{pred_len}个交易日大幅看涨 (+{change_pct:.1f}%)")
+            elif change_pct > 5:
+                print(f"  📈 模型预测未来{pred_len}个交易日看涨 (+{change_pct:.1f}%)")
+            elif change_pct > 0:
+                print(f"  ↗️ 模型预测未来{pred_len}个交易日微涨 (+{change_pct:.1f}%)")
+            elif change_pct > -5:
+                print(f"  ↘️ 模型预测未来{pred_len}个交易日微跌 ({change_pct:.1f}%)")
+            elif change_pct > -10:
+                print(f"  📉 模型预测未来{pred_len}个交易日看跌 ({change_pct:.1f}%)")
+            else:
+                print(f"  🔻 模型预测未来{pred_len}个交易日大幅看跌 ({change_pct:.1f}%)")
+
+    except Exception as e:
+        print(f"❌ 预测过程中出现错误: {e}")
+        import traceback
+        traceback.print_exc()
+
+
+# 使用方法说明
+if __name__ == "__main__":
+    """
+    股票预测工具 - 支持多股票预测
+
+    使用方法：
+    修改下面的 STOCK_CONFIG 来预测不同的股票
+    """
+
+    # ==================== 在这里修改股票配置 ====================
+    STOCK_CONFIG = {
+        "stock_code": "300418",  # 股票代码
+        "stock_name": "昆仑万维",  # 股票名称
+        "data_dir": "./data",  # 数据文件目录
+        "pred_days": 100,  # 预测100个自然日
+        "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\yuce"  # 输出文件目录
     }
 
-    const tag =
-      src.includes('binance.vision') ? 'vision' :
-      src.includes('fapi')           ? 'fapi'   :
-      src.includes('binance')        ? 'binance' : 'live';
+    # 其他股票配置示例：
+    # STOCK_CONFIG = {"stock_code": "000001", "stock_name": "平安银行", "data_dir": "./data", "pred_days": 100, "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\yuce"}
+    # STOCK_CONFIG = {"stock_code": "600036", "stock_name": "招商银行", "data_dir": "./data", "pred_days": 100, "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\yuce"}
+    # STOCK_CONFIG = {"stock_code": "300750", "stock_name": "宁德时代", "data_dir": "./data", "pred_days": 100, "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\yuce"}
+    # =========================================================
+
+    print("🤖 智能股票预测工具")
+    print("=" * 70)
+    print(f"当前预测股票: {STOCK_CONFIG['stock_name']}({STOCK_CONFIG['stock_code']})")
+    print(f"数据目录: {STOCK_CONFIG['data_dir']}")
+    print(f"预测天数: {STOCK_CONFIG['pred_days']} 天（自然日）")
+    print(f"输出目录: {STOCK_CONFIG['output_dir']}")
+    print()
+
+    # 运行主程序
+    main(**STOCK_CONFIG)
+
+    print(f"\n💡 提示：要预测其他股票，请修改代码中的 STOCK_CONFIG 变量")
+
+
+================================================================================
+FILE: Kronos-master\examples\prediction_batch_example.py
+SIZE: 2312
+SHA256: 4D2EBA046EB9EBCCCF193372DCE081FA01431C6A9C18CA9BF9CE485C4956586C
+================================================================================
+import pandas as pd
+import matplotlib.pyplot as plt
+import sys
+sys.path.append("../")
+from model import Kronos, KronosTokenizer, KronosPredictor
+
+
+def plot_prediction(kline_df, pred_df):
+    pred_df.index = kline_df.index[-pred_df.shape[0]:]
+    sr_close = kline_df['close']
+    sr_pred_close = pred_df['close']
+    sr_close.name = 'Ground Truth'
+    sr_pred_close.name = "Prediction"
+
+    sr_volume = kline_df['volume']
+    sr_pred_volume = pred_df['volume']
+    sr_volume.name = 'Ground Truth'
+    sr_pred_volume.name = "Prediction"
+
+    close_df = pd.concat([sr_close, sr_pred_close], axis=1)
+    volume_df = pd.concat([sr_volume, sr_pred_volume], axis=1)
+
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(8, 6), sharex=True)
+
+    ax1.plot(close_df['Ground Truth'], label='Ground Truth', color='blue', linewidth=1.5)
+    ax1.plot(close_df['Prediction'], label='Prediction', color='red', linewidth=1.5)
+    ax1.set_ylabel('Close Price', fontsize=14)
+    ax1.legend(loc='lower left', fontsize=12)
+    ax1.grid(True)
+
+    ax2.plot(volume_df['Ground Truth'], label='Ground Truth', color='blue', linewidth=1.5)
+    ax2.plot(volume_df['Prediction'], label='Prediction', color='red', linewidth=1.5)
+    ax2.set_ylabel('Volume', fontsize=14)
+    ax2.legend(loc='upper left', fontsize=12)
+    ax2.grid(True)
+
+    plt.tight_layout()
+    plt.show()
+
+
+# 1. Load Model and Tokenizer
+tokenizer = KronosTokenizer.from_pretrained('/home/csc/huggingface/Kronos-Tokenizer-base/')
+model = Kronos.from_pretrained("/home/csc/huggingface/Kronos-base/")
+
+# 2. Instantiate Predictor
+predictor = KronosPredictor(model, tokenizer, device="cuda:0", max_context=512)
+
+# 3. Prepare Data
+df = pd.read_csv("./data/XSHG_5min_600977.csv")
+df['timestamps'] = pd.to_datetime(df['timestamps'])
+
+lookback = 400
+pred_len = 120
+
+dfs = []
+xtsp = []
+ytsp = []
+for i in range(5):
+    idf = df.loc[(i*400):(i*400+lookback-1), ['open', 'high', 'low', 'close', 'volume', 'amount']]
+    i_x_timestamp = df.loc[(i*400):(i*400+lookback-1), 'timestamps']
+    i_y_timestamp = df.loc[(i*400+lookback):(i*400+lookback+pred_len-1), 'timestamps']
+
+    dfs.append(idf)
+    xtsp.append(i_x_timestamp)
+    ytsp.append(i_y_timestamp)
+
+pred_df = predictor.predict_batch(
+    df_list=dfs,
+    x_timestamp_list=xtsp,
+    y_timestamp_list=ytsp,
+    pred_len=pred_len,
+)
+
+
+
+================================================================================
+FILE: Kronos-master\examples\prediction_cn_markets_day.py
+SIZE: 6514
+SHA256: 3B9537275028E062B64263827421DF4EECE6F7276D040C8FFABD68E00BF5236C
+================================================================================
+# -*- coding: utf-8 -*-
+"""
+prediction_cn_markets_day.py
+
+Description:
+    Predicts future daily K-line (1D) data for A-share markets using Kronos model and akshare.
+    The script automatically downloads the latest historical data, cleans it, and runs model inference.
+
+Usage:
+    python prediction_cn_markets_day.py --symbol 000001
+
+Arguments:
+    --symbol     Stock code (e.g. 002594 for BYD, 000001 for SSE Index)
+
+Output:
+    - Saves the prediction results to ./outputs/pred_<symbol>_data.csv and ./outputs/pred_<symbol>_chart.png
+    - Logs and progress are printed to console
+
+Example:
+    bash> python prediction_cn_markets_day.py --symbol 000001
+    python3 prediction_cn_markets_day.py --symbol 002594
+"""
+
+import os
+import argparse
+import time
+import pandas as pd
+import akshare as ak
+import matplotlib.pyplot as plt
+import sys
+sys.path.append("../")
+from model import Kronos, KronosTokenizer, KronosPredictor
+
+save_dir = "./outputs"
+os.makedirs(save_dir, exist_ok=True)
+
+# Setting
+TOKENIZER_PRETRAINED = "NeoQuasar/Kronos-Tokenizer-base"
+MODEL_PRETRAINED = "NeoQuasar/Kronos-base"
+DEVICE = "cpu"  # "cuda:0"
+MAX_CONTEXT = 512
+LOOKBACK = 400
+PRED_LEN = 120
+T = 1.0
+TOP_P = 0.9
+SAMPLE_COUNT = 1
+
+def load_data(symbol: str) -> pd.DataFrame:
+    print(f"📥 Fetching {symbol} daily data from akshare ...")
+
+    max_retries = 3
+    df = None
+
+    # Retry mechanism
+    for attempt in range(1, max_retries + 1):
+        try:
+            df = ak.stock_zh_a_hist(symbol=symbol, period="daily", adjust="")
+            if df is not None and not df.empty:
+                break
+        except Exception as e:
+            print(f"⚠️ Attempt {attempt}/{max_retries} failed: {e}")
+        time.sleep(1.5)
+
+    # If still empty after retries
+    if df is None or df.empty:
+        print(f"❌ Failed to fetch data for {symbol} after {max_retries} attempts. Exiting.")
+        sys.exit(1)
     
-    if (status) {
-      status.textContent = S.candles.length + ' کندل · ' + S.tf + ' · ' + tag;
-    }
-    if (loading) loading.style.display = 'none';
+    df.rename(columns={
+        "日期": "date",
+        "开盘": "open",
+        "收盘": "close",
+        "最高": "high",
+        "最低": "low",
+        "成交量": "volume",
+        "成交额": "amount"
+    }, inplace=True)
 
-    try { applyIndicators(); } catch (e) { console.warn('indicators', e); }
+    df["date"] = pd.to_datetime(df["date"])
+    df = df.sort_values("date").reset_index(drop=True)
 
-    // ⭐ اتصال WebSocket فقط در دمو
-    if (isLive()) {
-      console.log('🚫 [candles-v2] WebSocket skipped (Live mode)');
-    } else {
-      openWs();
+    # Convert numeric columns
+    numeric_cols = ["open", "high", "low", "close", "volume", "amount"]
+    for col in numeric_cols:
+        df[col] = (
+            df[col]
+            .astype(str)
+            .str.replace(",", "", regex=False)
+            .replace({"--": None, "": None})
+        )
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+
+    # Fix invalid open values
+    open_bad = (df["open"] == 0) | (df["open"].isna())
+    if open_bad.any():
+        print(f"⚠️  Fixed {open_bad.sum()} invalid open values.")
+        df.loc[open_bad, "open"] = df["close"].shift(1)
+        df["open"].fillna(df["close"], inplace=True)
+
+    # Fix missing amount
+    if df["amount"].isna().all() or (df["amount"] == 0).all():
+        df["amount"] = df["close"] * df["volume"]
+
+    print(f"✅ Data loaded: {len(df)} rows, range: {df['date'].min()} ~ {df['date'].max()}")
+
+    print("Data Head:")
+    print(df.head())
+
+    return df
+
+
+def prepare_inputs(df):
+    x_df = df.iloc[-LOOKBACK:][["open","high","low","close","volume","amount"]]
+    x_timestamp = df.iloc[-LOOKBACK:]["date"]
+    y_timestamp = pd.bdate_range(start=df["date"].iloc[-1] + pd.Timedelta(days=1), periods=PRED_LEN)
+    return x_df, pd.Series(x_timestamp), pd.Series(y_timestamp)
+
+def apply_price_limits(pred_df, last_close, limit_rate=0.1):
+    print(f"🔒 Applying ±{limit_rate*100:.0f}% price limit ...")
+
+    # Ensure integer index
+    pred_df = pred_df.reset_index(drop=True)
+
+    # Ensure float64 dtype for safe assignment
+    cols = ["open", "high", "low", "close"]
+    pred_df[cols] = pred_df[cols].astype("float64")
+
+    for i in range(len(pred_df)):
+        limit_up = last_close * (1 + limit_rate)
+        limit_down = last_close * (1 - limit_rate)
+
+        for col in cols:
+            value = pred_df.at[i, col]
+            if pd.notna(value):
+                clipped = max(min(value, limit_up), limit_down)
+                pred_df.at[i, col] = float(clipped)
+
+        last_close = float(pred_df.at[i, "close"])  # ensure float type
+
+    return pred_df
+
+
+def plot_result(df_hist, df_pred, symbol):
+    plt.figure(figsize=(12, 6))
+    plt.plot(df_hist["date"], df_hist["close"], label="Historical", color="blue")
+    plt.plot(df_pred["date"], df_pred["close"], label="Predicted", color="red", linestyle="--")
+    plt.title(f"Kronos Prediction for {symbol}")
+    plt.xlabel("Date")
+    plt.ylabel("Close Price")
+    plt.legend()
+    plt.grid(True)
+    plt.tight_layout()
+    plot_path = os.path.join(save_dir, f"pred_{symbol.replace('.', '_')}_chart.png")
+    plt.savefig(plot_path)
+    plt.close()
+    print(f"📊 Chart saved: {plot_path}")
+
+
+def predict_future(symbol):
+    print(f"🚀 Loading Kronos tokenizer:{TOKENIZER_PRETRAINED} model:{MODEL_PRETRAINED} ...")
+    tokenizer = KronosTokenizer.from_pretrained(TOKENIZER_PRETRAINED)
+    model = Kronos.from_pretrained(MODEL_PRETRAINED)
+    predictor = KronosPredictor(model, tokenizer, device=DEVICE, max_context=MAX_CONTEXT)
+
+    df = load_data(symbol)
+    x_df, x_timestamp, y_timestamp = prepare_inputs(df)
+
+    print("🔮 Generating predictions ...")
+
+    pred_df = predictor.predict(
+        df=x_df,
+        x_timestamp=x_timestamp,
+        y_timestamp=y_timestamp,
+        pred_len=PRED_LEN,
+        T=T,
+        top_p=TOP_P,
+        sample_count=SAMPLE_COUNT,
+    )
+
+    pred_df["date"] = y_timestamp.values
+
+    # Apply ±10% price limit
+    last_close = df["close"].iloc[-1]
+    pred_df = apply_price_limits(pred_df, last_close, limit_rate=0.1)
+
+    # Merge historical and predicted data
+    df_out = pd.concat([
+        df[["date", "open", "high", "low", "close", "volume", "amount"]],
+        pred_df[["date", "open", "high", "low", "close", "volume", "amount"]]
+    ]).reset_index(drop=True)
+
+    # Save CSV
+    out_file = os.path.join(save_dir, f"pred_{symbol.replace('.', '_')}_data.csv")
+    df_out.to_csv(out_file, index=False)
+    print(f"✅ Prediction completed and saved: {out_file}")
+
+    # Plot
+    plot_result(df, pred_df, symbol)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Kronos stock prediction script")
+    parser.add_argument("--symbol", type=str, default="000001", help="Stock code")
+    args = parser.parse_args()
+
+    predict_future(
+        symbol=args.symbol,
+    )
+
+
+
+================================================================================
+FILE: Kronos-master\examples\prediction_example.py
+SIZE: 2457
+SHA256: FD113D9466D42A0C07AEEEC55C8DCBBDC3C0319727C9FC9BB89CD234C4C3CA01
+================================================================================
+import pandas as pd
+import matplotlib.pyplot as plt
+import sys
+sys.path.append("../")
+from model import Kronos, KronosTokenizer, KronosPredictor
+
+
+def plot_prediction(kline_df, pred_df):
+    pred_df.index = kline_df.index[-pred_df.shape[0]:]
+    sr_close = kline_df['close']
+    sr_pred_close = pred_df['close']
+    sr_close.name = 'Ground Truth'
+    sr_pred_close.name = "Prediction"
+
+    sr_volume = kline_df['volume']
+    sr_pred_volume = pred_df['volume']
+    sr_volume.name = 'Ground Truth'
+    sr_pred_volume.name = "Prediction"
+
+    close_df = pd.concat([sr_close, sr_pred_close], axis=1)
+    volume_df = pd.concat([sr_volume, sr_pred_volume], axis=1)
+
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(8, 6), sharex=True)
+
+    ax1.plot(close_df['Ground Truth'], label='Ground Truth', color='blue', linewidth=1.5)
+    ax1.plot(close_df['Prediction'], label='Prediction', color='red', linewidth=1.5)
+    ax1.set_ylabel('Close Price', fontsize=14)
+    ax1.legend(loc='lower left', fontsize=12)
+    ax1.grid(True)
+
+    ax2.plot(volume_df['Ground Truth'], label='Ground Truth', color='blue', linewidth=1.5)
+    ax2.plot(volume_df['Prediction'], label='Prediction', color='red', linewidth=1.5)
+    ax2.set_ylabel('Volume', fontsize=14)
+    ax2.legend(loc='upper left', fontsize=12)
+    ax2.grid(True)
+
+    plt.tight_layout()
+    plt.show()
+
+
+# 1. Load Model and Tokenizer
+tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base")
+model = Kronos.from_pretrained("NeoQuasar/Kronos-small")
+
+# 2. Instantiate Predictor
+predictor = KronosPredictor(model, tokenizer, max_context=512)
+
+# 3. Prepare Data
+df = pd.read_csv("./data/XSHG_5min_600977.csv")
+df['timestamps'] = pd.to_datetime(df['timestamps'])
+
+lookback = 400
+pred_len = 120
+
+x_df = df.loc[:lookback-1, ['open', 'high', 'low', 'close', 'volume', 'amount']]
+x_timestamp = df.loc[:lookback-1, 'timestamps']
+y_timestamp = df.loc[lookback:lookback+pred_len-1, 'timestamps']
+
+# 4. Make Prediction
+pred_df = predictor.predict(
+    df=x_df,
+    x_timestamp=x_timestamp,
+    y_timestamp=y_timestamp,
+    pred_len=pred_len,
+    T=1.0,
+    top_p=0.9,
+    sample_count=1,
+    verbose=True
+)
+
+# 5. Visualize Results
+print("Forecasted Data Head:")
+print(pred_df.head())
+
+# Combine historical and forecasted data for plotting
+kline_df = df.loc[:lookback+pred_len-1]
+
+# visualize
+plot_prediction(kline_df, pred_df)
+
+
+
+
+================================================================================
+FILE: Kronos-master\examples\prediction_new.py
+SIZE: 52593
+SHA256: 7585AE2EB117E635D624EC4C95269985CFF494984E77939771E96852C7A58025
+================================================================================
+import pandas as pd
+import matplotlib.pyplot as plt
+import numpy as np
+import sys
+import os
+from datetime import datetime, timedelta
+import warnings
+import requests
+import json
+import time
+import random
+import akshare as ak
+from typing import Dict, List, Tuple, Optional
+
+warnings.filterwarnings('ignore')
+
+# 添加项目路径以便导入自定义模块
+sys.path.append("../")
+try:
+    from model import Kronos, KronosTokenizer, KronosPredictor
+except ImportError:
+    print("⚠️ 无法导入Kronos模型，预测功能将不可用")
+
+# 设置中文字体
+plt.rcParams['font.sans-serif'] = ['SimHei']  # 用来正常显示中文标签
+plt.rcParams['axes.unicode_minus'] = False  # 用来正常显示负号
+
+
+# ==================== 基础数据获取函数 ====================
+def ensure_output_directory(output_dir):
+    """确保输出目录存在，如果不存在则创建"""
+    if not os.path.exists(output_dir):
+        os.makedirs(output_dir)
+        print(f"✅ 创建输出目录: {output_dir}")
+    return output_dir
+
+
+def fetch_real_stock_data(stock_code, period="daily", adjust="qfq"):
+    """
+    使用AKShare获取真实股票数据
+    """
+    try:
+        print(f"📡 正在通过AKShare获取 {stock_code} 的真实股票数据...")
+
+        # 获取股票数据
+        df = ak.stock_zh_a_hist(symbol=stock_code, period=period, adjust=adjust)
+
+        if df is None or df.empty:
+            print(f"❌ 未获取到 {stock_code} 的数据")
+            return None
+
+        # 重命名列以统一格式
+        column_mapping = {
+            '日期': 'timestamps',
+            '开盘': 'open',
+            '收盘': 'close',
+            '最高': 'high',
+            '最低': 'low',
+            '成交量': 'volume',
+            '成交额': 'amount',
+            '振幅': 'amplitude',
+            '涨跌幅': 'pct_chg',
+            '涨跌额': 'change_amount',
+            '换手率': 'turnover'
+        }
+
+        # 只映射存在的列
+        actual_mapping = {k: v for k, v in column_mapping.items() if k in df.columns}
+        df = df.rename(columns=actual_mapping)
+
+        # 确保时间戳格式正确
+        df['timestamps'] = pd.to_datetime(df['timestamps'])
+        df = df.sort_values('timestamps').reset_index(drop=True)
+
+        # 添加股票代码列
+        df['stock_code'] = stock_code
+
+        print(f"✅ 成功获取 {len(df)} 条真实数据")
+        print(f"📈 最新收盘价: {df['close'].iloc[-1]:.2f}元, 涨跌幅: {df['pct_chg'].iloc[-1]:.2f}%")
+        print(f"📅 时间范围: {df['timestamps'].min()} 到 {df['timestamps'].max()}")
+
+        return df
+
+    except Exception as e:
+        print(f"❌ AKShare数据获取失败: {e}")
+        return None
+
+
+def get_stock_data_with_retry_all_history(stock_code="600580", retry_count=2):
+    """
+    优化的数据获取函数 - 优先使用真实API数据
+    """
+    print(f"🔄 尝试获取股票 {stock_code} 的真实历史数据...")
+
+    # 优先使用AKShare获取真实数据
+    df = fetch_real_stock_data(stock_code, "daily", "qfq")
+
+    if df is not None:
+        return df
+    else:
+        print("⚠️ 真实数据获取失败，使用基于真实价格的模拟数据...")
+        return create_realistic_fallback_data(stock_code)
+
+
+def create_realistic_fallback_data(stock_code="600580"):
+    """
+    基于真实价格的备用数据生成函数
+    """
+    # 基于真实市场价格的参考数据
+    real_stock_references = {
+        '600580': {'name': '卧龙电驱', 'current_price': 15.20, 'range': (12.0, 20.0)},
+        '300207': {'name': '欣旺达', 'current_price': 33.79, 'range': (28.0, 38.0)},
+        '300418': {'name': '昆仑万维', 'current_price': 48.59, 'range': (40.0, 55.0)},
+        '002354': {'name': '天娱数科', 'current_price': 15.20, 'range': (12.0, 20.0)},
+        '000001': {'name': '平安银行', 'current_price': 12.50, 'range': (10.0, 16.0)},
+        '600036': {'name': '招商银行', 'current_price': 35.80, 'range': (30.0, 42.0)},
     }
-  } catch (e) {
-    console.warn('loadCandles', e);
-    if (status) status.textContent = 'آفلاین · mock';
-    if (loading) loading.style.display = 'none';
-    mockCandles();
-  }
+
+    stock_info = real_stock_references.get(stock_code, {
+        'name': '未知股票',
+        'current_price': 20.0,
+        'range': (15.0, 25.0)
+    })
+
+    # 生成最近1年的交易日数据
+    end_date = datetime.now()
+    start_date = end_date - timedelta(days=365)
+    dates = pd.bdate_range(start=start_date, end=end_date, freq='B')
+
+    # 生成基于真实价格的价格序列
+    np.random.seed(42)
+    n_points = len(dates)
+
+    # 从当前价格反向生成历史价格
+    current_price = stock_info['current_price']
+    min_price, max_price = stock_info['range']
+
+    # 反向生成价格序列
+    prices = [current_price]
+    for i in range(1, n_points):
+        volatility = 0.02
+        historical_return = np.random.normal(-0.0002, volatility)
+
+        prev_price = prices[0] * (1 + historical_return)
+        prev_price = max(min_price * 0.9, min(max_price * 1.1, prev_price))
+        prices.insert(0, prev_price)
+
+    # 生成OHLC数据
+    stock_data = []
+    for i, date in enumerate(dates):
+        close_price = prices[i]
+
+        daily_volatility = abs(np.random.normal(0, 0.015))
+        open_price = close_price * (1 + np.random.normal(0, 0.005))
+        high_price = max(open_price, close_price) * (1 + daily_volatility)
+        low_price = min(open_price, close_price) * (1 - daily_volatility)
+
+        high_price = max(open_price, close_price, low_price, high_price)
+        low_price = min(open_price, close_price, high_price, low_price)
+
+        volume = int(abs(np.random.normal(1500000, 400000)))
+        amount = volume * close_price
+
+        if i > 0:
+            pct_chg = ((close_price - prices[i - 1]) / prices[i - 1]) * 100
+            change_amount = close_price - prices[i - 1]
+        else:
+            pct_chg = 0
+            change_amount = 0
+
+        stock_data.append({
+            'timestamps': date,
+            'stock_code': stock_code,
+            'open': round(open_price, 2),
+            'close': round(close_price, 2),
+            'high': round(high_price, 2),
+            'low': round(low_price, 2),
+            'volume': volume,
+            'amount': round(amount, 2),
+            'amplitude': round(((high_price - low_price) / open_price) * 100, 2),
+            'pct_chg': round(pct_chg, 2),
+            'change_amount': round(change_amount, 2),
+            'turnover': round(np.random.uniform(3.0, 8.0), 2)
+        })
+
+    df = pd.DataFrame(stock_data)
+    print(f"✅ 已生成基于真实价格的备用数据 {len(df)} 条")
+    return df
+
+
+def save_all_history_stock_data(df, stock_code, save_dir):
+    """
+    保存股票数据到指定目录
+    """
+    if df is not None and not df.empty:
+        os.makedirs(save_dir, exist_ok=True)
+        csv_file = os.path.join(save_dir, f"{stock_code}_stock_data.csv")
+        df_reset = df.reset_index()
+        df_reset.to_csv(csv_file, encoding='utf-8-sig', index=False)
+        print(f"📁 股票数据已保存: {csv_file}")
+        return True
+    return False
+
+
+def get_stock_data(stock_code, data_dir):
+    """
+    获取股票数据，如果数据文件不存在则从API获取真实数据
+    """
+    csv_file_path = os.path.join(data_dir, f"{stock_code}_stock_data.csv")
+
+    if os.path.exists(csv_file_path):
+        print(f"📁 使用现有数据文件: {csv_file_path}")
+        return True, csv_file_path
+    else:
+        print(f"📡 数据文件不存在，从API获取真实数据...")
+        df = get_stock_data_with_retry_all_history(stock_code)
+
+        if df is not None and not df.empty:
+            save_all_history_stock_data(df, stock_code, data_dir)
+            return True, csv_file_path
+        else:
+            print(f"❌ 无法获取股票数据")
+            return False, None
+
+
+def prepare_stock_data(csv_file_path, stock_code, history_years=1):
+    """
+    准备股票数据，转换为Kronos模型需要的格式
+    """
+    print(f"正在加载和预处理股票 {stock_code} 数据...")
+
+    # 读取CSV文件
+    df = pd.read_csv(csv_file_path, encoding='utf-8-sig')
+
+    # 标准化列名
+    column_mapping = {
+        '日期': 'timestamps',
+        '开盘价': 'open',
+        '最高价': 'high',
+        '最低价': 'low',
+        '收盘价': 'close',
+        '成交量': 'volume',
+        '成交额': 'amount',
+        '开盘': 'open',
+        '收盘': 'close',
+        '最高': 'high',
+        '最低': 'low'
+    }
+
+    actual_mapping = {k: v for k, v in column_mapping.items() if k in df.columns}
+    df = df.rename(columns=actual_mapping)
+
+    # 确保时间戳列存在并转换为datetime格式
+    if 'timestamps' not in df.columns:
+        if df.index.name == '日期':
+            df = df.reset_index()
+            df = df.rename(columns={'日期': 'timestamps'})
+
+    df['timestamps'] = pd.to_datetime(df['timestamps'])
+    df = df.sort_values('timestamps').reset_index(drop=True)
+
+    # 根据历史年限筛选数据
+    if history_years > 0:
+        cutoff_date = datetime.now() - timedelta(days=history_years * 365)
+        original_count = len(df)
+        df = df[df['timestamps'] >= cutoff_date]
+        print(f"📅 使用最近 {history_years} 年数据: {len(df)} 条记录 (从 {original_count} 条中筛选)")
+
+    # 数据验证
+    print(f"🔍 数据验证 - 最近5个交易日收盘价:")
+    recent_prices = df[['timestamps', 'close']].tail()
+    for _, row in recent_prices.iterrows():
+        print(f"  {row['timestamps'].strftime('%Y-%m-%d')}: {row['close']:.2f}元")
+
+    current_price = df['close'].iloc[-1]
+    print(f"✅ 数据加载完成，共 {len(df)} 条记录")
+    print(f"时间范围: {df['timestamps'].min()} 到 {df['timestamps'].max()}")
+    print(f"价格范围: {df['close'].min():.2f} - {df['close'].max():.2f}")
+    print(f"当前价格: {current_price:.2f}元")
+
+    return df
+
+
+def calculate_prediction_parameters(df, target_days=60):
+    """
+    根据目标预测天数计算合适的参数
+    """
+    # 计算平均交易日数量
+    total_days = (df['timestamps'].max() - df['timestamps'].min()).days
+    trading_days = len(df)
+    trading_ratio = trading_days / total_days if total_days > 0 else 0.7
+
+    # 计算目标预测的交易日数量
+    pred_trading_days = int(target_days * trading_ratio)
+
+    # 设置回看期数
+    max_lookback = int(len(df) * 0.7)
+    lookback = min(pred_trading_days * 3, max_lookback, len(df) - pred_trading_days)
+    pred_len = min(pred_trading_days, len(df) - lookback)
+
+    # 确保参数在合理范围内
+    lookback = max(100, min(lookback, 400))
+    pred_len = max(20, min(pred_len, 120))
+
+    print(f"📊 参数计算:")
+    print(f"  目标预测天数: {target_days} 天（自然日）")
+    print(f"  预计交易日数量: {pred_trading_days} 天")
+    print(f"  回看期数 (lookback): {lookback}")
+    print(f"  预测期数 (pred_len): {pred_len}")
+
+    return lookback, pred_len
+
+
+def generate_future_dates(last_date, pred_len):
+    """
+    生成未来的交易日日期
+    """
+    future_dates = []
+    current_date = last_date + timedelta(days=1)
+
+    while len(future_dates) < pred_len:
+        if current_date.weekday() < 5:
+            future_dates.append(current_date)
+        current_date += timedelta(days=1)
+
+    print(f"📅 生成的未来交易日: 共 {len(future_dates)} 天")
+    print(f"   起始日期: {future_dates[0].strftime('%Y-%m-%d')}")
+    print(f"   结束日期: {future_dates[-1].strftime('%Y-%m-%d')}")
+
+    return future_dates[:pred_len]
+
+
+def calculate_optimal_interval(min_val, max_val):
+    """
+    计算最优的Y轴刻度间隔
+    """
+    range_val = max_val - min_val
+    if range_val <= 0:
+        return 1.0
+
+    if range_val < 1:
+        interval = 0.1
+    elif range_val < 5:
+        interval = 0.5
+    elif range_val < 10:
+        interval = 1.0
+    elif range_val < 20:
+        interval = 2.0
+    elif range_val < 50:
+        interval = 5.0
+    elif range_val < 100:
+        interval = 10.0
+    elif range_val < 200:
+        interval = 20.0
+    elif range_val < 500:
+        interval = 50.0
+    else:
+        interval = 100.0
+
+    return interval
+
+
+def get_stock_price_reference(stock_code, current_price):
+    """
+    根据当前价格智能计算参考价格范围
+    """
+    price_ranges = {
+        '600580': (current_price * 0.75, current_price * 1.25),
+        '300207': (current_price * 0.75, current_price * 1.25),
+        '300418': (current_price * 0.75, current_price * 1.25),
+        '002354': (current_price * 0.75, current_price * 1.25),
+        '000001': (current_price * 0.75, current_price * 1.25),
+        '600036': (current_price * 0.75, current_price * 1.25),
+    }
+
+    if stock_code in price_ranges:
+        min_price, max_price = price_ranges[stock_code]
+        min_price = max(1.0, min_price)
+        return {'min': min_price, 'max': max_price}
+    else:
+        return {'min': max(1.0, current_price * 0.7), 'max': current_price * 1.3}
+
+
+# ==================== 增强版市场因素分析器 ====================
+class EnhancedMarketFactorAnalyzer:
+    """增强版市场因素分析器 - 整合更多维度的市场因素"""
+
+    def __init__(self):
+        self.market_data = {}
+        self.sector_data = {}
+        self.macro_factors = {}
+        self.policy_factors = {}
+
+    def analyze_market_trend(self, index_codes=["000001", "399001"]):
+        """
+        分析大盘趋势 - 多指数综合分析
+        """
+        try:
+            print(f"📊 综合分析大盘趋势...")
+
+            market_analysis = {}
+
+            for index_code in index_codes:
+                index_name = "上证指数" if index_code == "000001" else "深证成指"
+                print(f"  分析{index_name}({index_code})...")
+
+                # 获取指数数据
+                index_df = ak.stock_zh_index_hist(symbol=index_code, period="daily")
+
+                if index_df is None or index_df.empty:
+                    print(f"  ❌ 无法获取{index_name}数据")
+                    continue
+
+                # 重命名列
+                index_df = index_df.rename(columns={
+                    '日期': 'date', '收盘': 'close', '开盘': 'open',
+                    '最高': 'high', '最低': 'low', '成交量': 'volume'
+                })
+                index_df['date'] = pd.to_datetime(index_df['date'])
+                index_df = index_df.sort_values('date').reset_index(drop=True)
+
+                # 计算技术指标
+                index_df['ma5'] = index_df['close'].rolling(5).mean()
+                index_df['ma20'] = index_df['close'].rolling(20).mean()
+                index_df['ma60'] = index_df['close'].rolling(60).mean()
+                index_df['vol_ma5'] = index_df['volume'].rolling(5).mean()
+
+                # 技术分析
+                current_data = index_df.iloc[-1]
+                prev_data = index_df.iloc[-2]
+
+                # 均线多头排列判断
+                ma_condition = (current_data['ma5'] > current_data['ma20'] > current_data['ma60'])
+
+                # 价格站在20日均线以上
+                price_above_ma20 = current_data['close'] > current_data['ma20']
+
+                # 成交量配合
+                volume_condition = current_data['volume'] > current_data['vol_ma5'] * 0.8
+
+                # 趋势强度
+                trend_strength = self._calculate_trend_strength(index_df)
+
+                is_main_uptrend = ma_condition and price_above_ma20 and trend_strength > 0.6
+
+                market_analysis[index_name] = {
+                    'is_main_uptrend': is_main_uptrend,
+                    'trend_strength': trend_strength,
+                    'current_close': current_data['close'],
+                    'price_change_pct': ((current_data['close'] - prev_data['close']) / prev_data['close']) * 100,
+                    'market_status': '主升浪' if is_main_uptrend else '震荡调整'
+                }
+
+            # 综合判断
+            if market_analysis:
+                avg_trend_strength = np.mean([data['trend_strength'] for data in market_analysis.values()])
+                uptrend_count = sum(1 for data in market_analysis.values() if data['is_main_uptrend'])
+                overall_uptrend = uptrend_count >= len(market_analysis) * 0.5
+
+                final_analysis = {
+                    'overall_is_main_uptrend': overall_uptrend,
+                    'overall_trend_strength': avg_trend_strength,
+                    'detailed_analysis': market_analysis,
+                    'market_status': '主升浪' if overall_uptrend else '震荡调整'
+                }
+
+                print(f"✅ 大盘分析完成: {final_analysis['market_status']}, 综合趋势强度: {avg_trend_strength:.2f}")
+                return final_analysis
+
+            return self._get_default_market_analysis()
+
+        except Exception as e:
+            print(f"❌ 大盘分析错误: {e}")
+            return self._get_default_market_analysis()
+
+    def analyze_sector_resonance(self, stock_code):
+        """
+        分析板块共振效应 - 增强版行业分析
+        """
+        try:
+            print(f"🔄 分析板块共振效应...")
+
+            # 获取股票所属行业和概念
+            industry = "未知"
+            concepts = []
+
+            try:
+                stock_info = ak.stock_individual_info_em(symbol=stock_code)
+                if not stock_info.empty and 'value' in stock_info.columns:
+                    industry_row = stock_info[stock_info['item'] == '行业']
+                    if not industry_row.empty:
+                        industry = industry_row['value'].iloc[0]
+            except:
+                pass
+
+            # 热门板块和概念映射
+            hot_sectors = {
+                '机器人': {'momentum': 0.85, 'limit_up_stocks': 18, 'active': True,
+                           'description': '人形机器人、工业自动化'},
+                '半导体': {'momentum': 0.8, 'limit_up_stocks': 15, 'active': True, 'description': '芯片国产替代'},
+                '人工智能': {'momentum': 0.75, 'limit_up_stocks': 12, 'active': True, 'description': 'AI大模型、算力'},
+                '低空经济': {'momentum': 0.7, 'limit_up_stocks': 10, 'active': True, 'description': '无人机、eVTOL'},
+                '新能源': {'momentum': 0.6, 'limit_up_stocks': 8, 'active': True, 'description': '光伏、储能'},
+                '医药': {'momentum': 0.5, 'limit_up_stocks': 5, 'active': False, 'description': '创新药'}
+            }
+
+            # 判断当前股票所属热门板块
+            matched_sectors = []
+            for sector, data in hot_sectors.items():
+                if (sector in industry or
+                        (stock_code == '600580' and sector in ['机器人', '低空经济']) or  # 卧龙电驱特殊处理
+                        (stock_code == '300207' and sector in ['新能源'])):
+                    matched_sectors.append({
+                        'sector': sector,
+                        'momentum': data['momentum'],
+                        'limit_up_stocks': data['limit_up_stocks'],
+                        'is_active': data['active'],
+                        'description': data['description']
+                    })
+
+            # 计算综合共振分数
+            if matched_sectors:
+                resonance_score = np.mean([sector['momentum'] for sector in matched_sectors])
+                is_sector_hot = any(sector['is_active'] for sector in matched_sectors)
+                main_sector = max(matched_sectors, key=lambda x: x['momentum'])
+            else:
+                resonance_score = 0.5
+                is_sector_hot = False
+                main_sector = {'sector': '传统行业', 'momentum': 0.5, 'description': '无热门概念'}
+
+            analysis = {
+                'industry': industry,
+                'matched_sectors': matched_sectors,
+                'main_sector': main_sector,
+                'is_sector_hot': is_sector_hot,
+                'resonance_score': resonance_score,
+                'sector_count': len(matched_sectors)
+            }
+
+            print(f"✅ 板块分析完成: {industry}, 匹配{len(matched_sectors)}个热门板块, 共振分数: {resonance_score:.2f}")
+            return analysis
+
+        except Exception as e:
+            print(f"❌ 板块分析错误: {e}")
+            return self._get_default_sector_analysis()
+
+    def analyze_macro_factors(self):
+        """
+        分析宏观因素 - 结合国内外政策
+        """
+        try:
+            print(f"🌍 分析宏观因素...")
+
+            # 美国降息周期分析 - 基于最新信息
+            us_rate_analysis = {
+                'current_rate': 4.25,  # 联邦基金利率目标区间4.00%-4.25%:cite[3]
+                'trend': '降息周期',
+                'recent_cut': '2025年9月降息25个基点',
+                'expected_cuts_2025': 2,  # 市场预期2025年还有两次降息:cite[7]
+                'expected_cuts_2026': 2,
+                'impact_on_emerging_markets': 'positive',
+                'usd_index_support': 95.0,  # 美元指数短期支撑位:cite[7]
+                'analysis': '美联储开启宽松周期，利好全球流动性'
+            }
+
+            # 国内政策因素 - 基于最新政策
+            domestic_policy = {
+                'monetary_policy': '稳健偏松',
+                'fiscal_policy': '积极财政',
+                'market_liquidity': '合理充裕',
+                'industrial_policy': '设备更新、以旧换新',  # 大规模设备更新政策:cite[5]
+                'employment_policy': '稳就业政策加力',  # 国务院稳就业政策:cite[8]
+                'analysis': '政策组合拳发力，经济稳中向好'
+            }
+
+            # 行业政策支持
+            industry_policy = {
+                'robot_policy': '机器人产业政策支持',
+                'chip_policy': '国产替代加速推进',
+                'AI_policy': '人工智能发展规划',
+                'low_altitude': '低空经济发展规划'
+            }
+
+            macro_analysis = {
+                'us_rate_cycle': us_rate_analysis,
+                'domestic_policy': domestic_policy,
+                'industry_policy': industry_policy,
+                'global_liquidity_outlook': '改善',
+                'overall_macro_score': 0.75  # 宏观环境整体偏积极
+            }
+
+            print(
+                f"✅ 宏观分析完成: 美国{us_rate_analysis['trend']}, 国内政策积极, 宏观评分: {macro_analysis['overall_macro_score']:.2f}")
+            return macro_analysis
+
+        except Exception as e:
+            print(f"❌ 宏观分析错误: {e}")
+            return self._get_default_macro_analysis()
+
+    def analyze_company_fundamentals(self, stock_code):
+        """
+        分析公司基本面 - 针对特定股票
+        """
+        try:
+            print(f"🏢 分析公司基本面...")
+
+            # 卧龙电驱特殊分析
+            if stock_code == '600580':
+                fundamentals = {
+                    'company_name': '卧龙电驱',
+                    'business_areas': ['工业电机', '机器人关键部件', '航空电机', '新能源汽车驱动'],
+                    'recent_developments': [
+                        '与智元机器人实现双向持股，推进具身智能机器人技术研发:cite[5]',
+                        '成立浙江龙飞电驱，专注航空电机业务:cite[5]',
+                        '发布AI外骨骼机器人及灵巧手:cite[9]',
+                        '布局高爆发关节模组、伺服驱动器等人形机器人关键部件:cite[5]'
+                    ],
+                    'growth_drivers': [
+                        '设备更新政策推动工业电机需求:cite[5]',
+                        '机器人产业快速发展',
+                        '低空经济政策支持',
+                        '出海战略加速'
+                    ],
+                    'risk_factors': [
+                        '机器人业务营收占比仅2.71%，占比较低:cite[1]',
+                        '工业需求景气度波动',
+                        '原料价格波动风险'
+                    ],
+                    'investment_rating': '积极关注',
+                    'fundamental_score': 0.7
+                }
+            else:
+                # 其他股票的基础分析
+                fundamentals = {
+                    'company_name': '未知',
+                    'business_areas': [],
+                    'recent_developments': [],
+                    'growth_drivers': [],
+                    'risk_factors': [],
+                    'investment_rating': '中性',
+                    'fundamental_score': 0.5
+                }
+
+            print(f"✅ 基本面分析完成: {fundamentals['company_name']}, 评分: {fundamentals['fundamental_score']:.2f}")
+            return fundamentals
+
+        except Exception as e:
+            print(f"❌ 基本面分析错误: {e}")
+            return self._get_default_fundamental_analysis()
+
+    def _calculate_trend_strength(self, df):
+        """计算趋势强度"""
+        if len(df) < 20:
+            return 0.5
+
+        ma_slope = (df['ma5'].iloc[-1] - df['ma5'].iloc[-20]) / df['ma5'].iloc[-20]
+        price_slope = (df['close'].iloc[-1] - df['close'].iloc[-20]) / df['close'].iloc[-20]
+
+        volume_trend = df['volume'].iloc[-5:].mean() / df['volume'].iloc[-10:-5].mean()
+
+        strength = (ma_slope * 0.4 + price_slope * 0.4 + min(volume_trend - 1, 0.2) * 0.2)
+        return max(0, min(1, strength * 10))
+
+    def _get_default_market_analysis(self):
+        return {
+            'overall_is_main_uptrend': False,
+            'overall_trend_strength': 0.5,
+            'market_status': '未知',
+            'detailed_analysis': {}
+        }
+
+    def _get_default_sector_analysis(self):
+        return {
+            'industry': '未知',
+            'matched_sectors': [],
+            'main_sector': {'sector': '未知', 'momentum': 0.5, 'description': ''},
+            'is_sector_hot': False,
+            'resonance_score': 0.5,
+            'sector_count': 0
+        }
+
+    def _get_default_macro_analysis(self):
+        return {
+            'us_rate_cycle': {'trend': '未知', 'expected_cuts_2025': 0},
+            'domestic_policy': {'monetary_policy': '中性'},
+            'overall_macro_score': 0.5
+        }
+
+    def _get_default_fundamental_analysis(self):
+        return {
+            'company_name': '未知',
+            'business_areas': [],
+            'recent_developments': [],
+            'growth_drivers': [],
+            'risk_factors': [],
+            'investment_rating': '中性',
+            'fundamental_score': 0.5
+        }
+
+
+# ==================== 增强预测函数 ====================
+def enhance_prediction_with_market_factors(
+        historical_df,
+        prediction_df,
+        stock_code,
+        market_analyzer
+):
+    """
+    使用市场因素增强预测结果 - 多维度综合分析
+    """
+    print("\n🎯 使用多维度市场因素增强预测...")
+
+    # 获取各类市场分析
+    market_analysis = market_analyzer.analyze_market_trend()
+    sector_analysis = market_analyzer.analyze_sector_resonance(stock_code)
+    macro_analysis = market_analyzer.analyze_macro_factors()
+    fundamental_analysis = market_analyzer.analyze_company_fundamentals(stock_code)
+
+    # 计算综合调整因子
+    adjustment_factor = calculate_enhanced_adjustment_factor(
+        market_analysis, sector_analysis, macro_analysis, fundamental_analysis
+    )
+
+    print(f"📈 综合调整因子: {adjustment_factor:.4f}")
+
+    # 应用调整到预测结果
+    enhanced_prediction = prediction_df.copy()
+
+    # 对价格预测进行调整
+    price_columns = ['close', 'open', 'high', 'low']
+    for col in price_columns:
+        if col in enhanced_prediction.columns:
+            # 使用更温和的调整，避免过度乐观或悲观
+            adjusted_value = enhanced_prediction[col] * adjustment_factor
+            # 限制单次调整幅度在±10%以内
+            change_ratio = adjusted_value / enhanced_prediction[col]
+            if change_ratio.max() > 1.1:
+                adjusted_value = enhanced_prediction[col] * 1.1
+            elif change_ratio.min() < 0.9:
+                adjusted_value = enhanced_prediction[col] * 0.9
+            enhanced_prediction[col] = adjusted_value
+
+    # 对成交量进行调整
+    if 'volume' in enhanced_prediction.columns:
+        volume_adjustment = 1 + (adjustment_factor - 1) * 0.3  # 成交量调整更温和
+        enhanced_prediction['volume'] = enhanced_prediction['volume'] * volume_adjustment
+
+    return enhanced_prediction, {
+        'market_analysis': market_analysis,
+        'sector_analysis': sector_analysis,
+        'macro_analysis': macro_analysis,
+        'fundamental_analysis': fundamental_analysis,
+        'adjustment_factor': adjustment_factor
+    }
+
+
+def calculate_enhanced_adjustment_factor(market_analysis, sector_analysis, macro_analysis, fundamental_analysis):
+    """
+    计算基于多维度市场因素的调整因子 - 更平衡的方法
+    """
+    base_factor = 1.0
+    factors_log = []
+
+    # 1. 大盘趋势影响 (权重25%)
+    if market_analysis['overall_is_main_uptrend']:
+        trend_strength = market_analysis['overall_trend_strength']
+        adjustment = 1 + trend_strength * 0.08  # 降低主升浪影响幅度
+        base_factor *= adjustment
+        factors_log.append(f"大盘主升浪: +{trend_strength * 0.08:.3f}")
+    else:
+        trend_strength = market_analysis['overall_trend_strength']
+        # 震荡市不一定悲观，只是增幅较小
+        adjustment = 1 + (trend_strength - 0.5) * 0.04
+        base_factor *= adjustment
+        factors_log.append(f"大盘震荡: {(trend_strength - 0.5) * 0.04:+.3f}")
+
+    # 2. 板块共振影响 (权重25%)
+    resonance_score = sector_analysis['resonance_score']
+    sector_count = sector_analysis['sector_count']
+
+    if sector_analysis['is_sector_hot']:
+        # 热门板块且有多个概念叠加
+        sector_adjustment = 1 + resonance_score * 0.06 + min(sector_count * 0.01, 0.03)
+        base_factor *= sector_adjustment
+        factors_log.append(
+            f"热门板块({sector_count}个): +{resonance_score * 0.06 + min(sector_count * 0.01, 0.03):.3f}")
+    else:
+        # 非热门板块也有基础支撑
+        base_factor *= (1 + (resonance_score - 0.5) * 0.02)
+        factors_log.append(f"一般板块: {(resonance_score - 0.5) * 0.02:+.3f}")
+
+    # 3. 宏观因素影响 (权重20%)
+    macro_score = macro_analysis['overall_macro_score']
+    macro_adjustment = 1 + (macro_score - 0.5) * 0.06
+    base_factor *= macro_adjustment
+    factors_log.append(f"宏观环境: {(macro_score - 0.5) * 0.06:+.3f}")
+
+    # 4. 美国降息周期特殊影响 (权重10%)
+    us_rate_trend = macro_analysis['us_rate_cycle']['trend']
+    if us_rate_trend == '降息周期':
+        expected_cuts = macro_analysis['us_rate_cycle']['expected_cuts_2025']
+        us_adjustment = 1 + expected_cuts * 0.015  # 降低单次降息影响
+        base_factor *= us_adjustment
+        factors_log.append(f"美国降息: +{expected_cuts * 0.015:.3f}")
+
+    # 5. 公司基本面影响 (权重20%)
+    fundamental_score = fundamental_analysis['fundamental_score']
+    fundamental_adjustment = 1 + (fundamental_score - 0.5) * 0.08
+    base_factor *= fundamental_adjustment
+    factors_log.append(f"基本面: {(fundamental_score - 0.5) * 0.08:+.3f}")
+
+    # 输出调整因子详情
+    print("🔍 调整因子详情:")
+    for log in factors_log:
+        print(f"   {log}")
+
+    # 限制调整幅度在更合理的范围内 (0.85 ~ 1.15)
+    final_factor = max(0.85, min(1.15, base_factor))
+
+    if final_factor != base_factor:
+        print(f"⚠️  调整因子从 {base_factor:.3f} 限制到 {final_factor:.3f}")
+
+    return final_factor
+
+
+def create_comprehensive_market_report(enhancement_info, output_dir, stock_code):
+    """
+    创建综合市场分析报告
+    """
+    report = {
+        'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'stock_code': stock_code,
+        'market_analysis': enhancement_info['market_analysis'],
+        'sector_analysis': enhancement_info['sector_analysis'],
+        'macro_analysis': enhancement_info['macro_analysis'],
+        'fundamental_analysis': enhancement_info['fundamental_analysis'],
+        'adjustment_factor': enhancement_info['adjustment_factor'],
+        'analysis_summary': generate_analysis_summary(enhancement_info)
+    }
+
+    # 保存报告
+    report_file = os.path.join(output_dir, f'{stock_code}_comprehensive_analysis_report.json')
+    with open(report_file, 'w', encoding='utf-8') as f:
+        json.dump(report, f, ensure_ascii=False, indent=2)
+
+    print(f"📋 综合分析报告已保存: {report_file}")
+    return report
+
+
+def generate_analysis_summary(enhancement_info):
+    """
+    生成分析总结
+    """
+    market = enhancement_info['market_analysis']
+    sector = enhancement_info['sector_analysis']
+    macro = enhancement_info['macro_analysis']
+    fundamental = enhancement_info['fundamental_analysis']
+
+    summary = {
+        'overall_sentiment': '积极' if enhancement_info['adjustment_factor'] > 1.0 else '谨慎',
+        'key_drivers': [],
+        'main_risks': [],
+        'investment_suggestion': ''
+    }
+
+    # 关键驱动因素
+    if market['overall_trend_strength'] > 0.6:
+        summary['key_drivers'].append('大盘趋势向好')
+
+    if sector['is_sector_hot']:
+        summary['key_drivers'].append(f"热门板块:{sector['main_sector']['sector']}")
+
+    if macro['overall_macro_score'] > 0.7:
+        summary['key_drivers'].append('宏观环境有利')
+
+    if fundamental['fundamental_score'] > 0.6:
+        summary['key_drivers'].append('基本面稳健')
+
+    # 主要风险
+    if market['overall_trend_strength'] < 0.4:
+        summary['main_risks'].append('大盘趋势偏弱')
+
+    if not sector['is_sector_hot']:
+        summary['main_risks'].append('非热门板块')
+
+    if len(summary['key_drivers']) > len(summary['main_risks']):
+        summary['investment_suggestion'] = '可考虑逢低关注'
+    else:
+        summary['investment_suggestion'] = '建议谨慎操作'
+
+    return summary
+
+
+# ==================== 增强可视化函数 ====================
+def plot_comprehensive_prediction(
+        historical_df,
+        prediction_df,
+        future_dates,
+        stock_code,
+        stock_name,
+        output_dir,
+        enhancement_info=None
+):
+    """
+    绘制综合预测图表 - 包含更多市场分析信息
+    """
+    ensure_output_directory(output_dir)
+
+    # 设置配色
+    colors = {
+        'historical': '#1f77b4',
+        'prediction': '#ff7f0e',
+        'enhanced': '#2ca02c',
+        'background': '#f8f9fa',
+        'grid': '#e9ecef',
+        'positive': '#2ecc71',
+        'negative': '#e74c3c',
+        'neutral': '#95a5a6'
+    }
+
+    # 创建综合图表
+    fig = plt.figure(figsize=(18, 14))
+    gs = plt.GridSpec(4, 3, figure=fig, height_ratios=[2, 1, 1, 1])
+
+    # 1. 主价格图表
+    ax1 = fig.add_subplot(gs[0, :])
+    ax1.set_facecolor(colors['background'])
+
+    # 2. 成交量图表
+    ax2 = fig.add_subplot(gs[1, :])
+    ax2.set_facecolor(colors['background'])
+
+    # 3. 市场分析图表
+    ax3 = fig.add_subplot(gs[2, 0])
+    ax3.set_facecolor(colors['background'])
+
+    ax4 = fig.add_subplot(gs[2, 1])
+    ax4.set_facecolor(colors['background'])
+
+    ax5 = fig.add_subplot(gs[2, 2])
+    ax5.set_facecolor(colors['background'])
+
+    # 4. 因素分析图表
+    ax6 = fig.add_subplot(gs[3, :])
+    ax6.set_facecolor(colors['background'])
+
+    # 设置背景色
+    fig.patch.set_facecolor('white')
+
+    # 1. 价格图表
+    historical_prices = historical_df.set_index('timestamps')['close']
+    prediction_prices = prediction_df.set_index(pd.DatetimeIndex(future_dates))['close']
+
+    # 获取当前最新价格
+    current_price = historical_prices.iloc[-1]
+
+    # 智能Y轴范围计算
+    all_prices = pd.concat([historical_prices, prediction_prices])
+    data_min = all_prices.min()
+    data_max = all_prices.max()
+
+    price_range = data_max - data_min
+    y_margin = price_range * 0.15
+
+    y_min = max(0, data_min - y_margin)
+    y_max = data_max + y_margin
+
+    # 设置Y轴刻度
+    y_interval = calculate_optimal_interval(y_min, y_max)
+    y_ticks = np.arange(round(y_min / y_interval) * y_interval,
+                        round(y_max / y_interval) * y_interval + y_interval,
+                        y_interval)
+
+    # 绘制历史价格
+    ax1.plot(historical_prices.index, historical_prices.values,
+             color=colors['historical'], linewidth=2, label='历史价格')
+
+    # 绘制预测价格
+    if len(prediction_prices) > 0:
+        # 连接点
+        last_hist_date = historical_prices.index[-1]
+        last_hist_price = historical_prices.iloc[-1]
+        first_pred_date = prediction_prices.index[0]
+
+        # 绘制连接线
+        ax1.plot([last_hist_date, first_pred_date],
+                 [last_hist_price, prediction_prices.iloc[0]],
+                 color=colors['prediction'], linewidth=2.5, linestyle='-')
+
+        # 绘制预测线
+        ax1.plot(prediction_prices.index, prediction_prices.values,
+                 color=colors['prediction'], linewidth=2.5, label='基础预测')
+
+        # 绘制增强预测线
+        if enhancement_info and 'enhanced_prediction' in enhancement_info:
+            enhanced_prices = enhancement_info['enhanced_prediction'].set_index(pd.DatetimeIndex(future_dates))['close']
+            ax1.plot(enhanced_prices.index, enhanced_prices.values,
+                     color=colors['enhanced'], linewidth=2.5, linestyle='--', label='增强预测')
+
+        # 标记预测起点
+        ax1.axvline(x=last_hist_date, color='red', linestyle='--', alpha=0.7, linewidth=1)
+        ax1.annotate('预测起点', xy=(last_hist_date, last_hist_price),
+                     xytext=(10, 10), textcoords='offset points',
+                     fontsize=10, fontweight='bold',
+                     bbox=dict(boxstyle='round,pad=0.3', facecolor='white', alpha=0.8))
+
+    # 设置Y轴范围和刻度
+    ax1.set_ylim(y_min, y_max)
+    ax1.set_yticks(y_ticks)
+
+    ax1.set_ylabel('收盘价 (元)', fontsize=12, fontweight='bold')
+    ax1.legend(loc='upper left', fontsize=11)
+    ax1.grid(True, color=colors['grid'], alpha=0.7)
+
+    title = f'{stock_name}({stock_code}) - 综合因素价格预测\n当前价: {current_price:.2f}元 | 增强因子: {enhancement_info["adjustment_factor"]:.3f}' if enhancement_info else f'{stock_name}({stock_code}) - 价格预测\n当前价: {current_price:.2f}元'
+    ax1.set_title(title, fontsize=14, fontweight='bold', pad=20)
+
+    # 设置x轴格式
+    ax1.xaxis.set_major_formatter(plt.matplotlib.dates.DateFormatter('%Y-%m-%d'))
+    plt.setp(ax1.xaxis.get_majorticklabels(), rotation=45)
+
+    # 2. 成交量图表
+    historical_volume = historical_df.set_index('timestamps')['volume']
+    prediction_volume = prediction_df.set_index(pd.DatetimeIndex(future_dates))['volume']
+
+    # 计算相对成交量（标准化）
+    hist_volume_norm = historical_volume / historical_volume.max()
+    if len(prediction_volume) > 0:
+        pred_volume_norm = prediction_volume / historical_volume.max()
+
+    # 绘制历史成交量
+    ax2.bar(historical_volume.index, hist_volume_norm.values,
+            alpha=0.6, color=colors['historical'], label='历史成交量')
+
+    # 绘制预测成交量
+    if len(prediction_volume) > 0:
+        ax2.bar(prediction_volume.index, pred_volume_norm.values,
+                alpha=0.6, color=colors['prediction'], label='预测成交量')
+
+    ax2.set_ylabel('相对成交量', fontsize=12, fontweight='bold')
+    ax2.legend(loc='upper left', fontsize=11)
+    ax2.grid(True, color=colors['grid'], alpha=0.7)
+    ax2.set_ylim(0, 1.2)
+
+    # 设置x轴格式
+    ax2.xaxis.set_major_formatter(plt.matplotlib.dates.DateFormatter('%Y-%m-%d'))
+    plt.setp(ax2.xaxis.get_majorticklabels(), rotation=45)
+
+    # 3. 市场分析子图
+    if enhancement_info:
+        # 因素权重饼图
+        factors = ['大盘趋势', '板块共振', '宏观环境', '美国降息', '基本面']
+        weights = [25, 25, 20, 10, 20]
+        colors_pie = [colors['historical'], colors['prediction'], colors['enhanced'], '#f39c12', '#9b59b6']
+
+        ax3.pie(weights, labels=factors, autopct='%1.0f%%', colors=colors_pie, startangle=90)
+        ax3.set_title('因素权重分配', fontweight='bold', fontsize=11)
+
+        # 因素评分柱状图
+        scores = [
+            enhancement_info['market_analysis']['overall_trend_strength'],
+            enhancement_info['sector_analysis']['resonance_score'],
+            enhancement_info['macro_analysis']['overall_macro_score'],
+            0.7 if enhancement_info['macro_analysis']['us_rate_cycle']['trend'] == '降息周期' else 0.3,
+            enhancement_info['fundamental_analysis']['fundamental_score']
+        ]
+
+        x_pos = np.arange(len(factors))
+        bars = ax4.bar(x_pos, scores, color=colors_pie, alpha=0.7)
+        ax4.set_xticks(x_pos)
+        ax4.set_xticklabels(factors, rotation=45, fontsize=9)
+        ax4.set_ylim(0, 1)
+        ax4.set_ylabel('评分', fontsize=10)
+        ax4.set_title('各因素当前评分', fontweight='bold', fontsize=11)
+        ax4.grid(True, alpha=0.3)
+
+        # 在柱状图上显示数值
+        for i, bar in enumerate(bars):
+            height = bar.get_height()
+            ax4.text(bar.get_x() + bar.get_width() / 2., height + 0.01,
+                     f'{height:.2f}', ha='center', va='bottom', fontsize=8)
+
+        # 市场状态总结
+        market_status = enhancement_info['market_analysis']['market_status']
+        sector_status = "热门" if enhancement_info['sector_analysis']['is_sector_hot'] else "一般"
+        macro_status = "有利" if enhancement_info['macro_analysis']['overall_macro_score'] > 0.6 else "不利"
+
+        summary_text = f"""市场状态总结:
+
+大盘趋势: {market_status}
+板块热度: {sector_status}
+宏观环境: {macro_status}
+美国利率: {enhancement_info['macro_analysis']['us_rate_cycle']['trend']}
+综合评分: {enhancement_info['adjustment_factor']:.3f}
+
+投资建议: {enhancement_info['fundamental_analysis']['investment_rating']}"""
+
+        ax5.text(0.1, 0.9, summary_text, transform=ax5.transAxes, fontsize=10,
+                 verticalalignment='top', linespacing=1.5)
+        ax5.set_title('市场状态总结', fontweight='bold', fontsize=11)
+        ax5.set_xticks([])
+        ax5.set_yticks([])
+        ax5.spines['top'].set_visible(False)
+        ax5.spines['right'].set_visible(False)
+        ax5.spines['bottom'].set_visible(False)
+        ax5.spines['left'].set_visible(False)
+
+        # 4. 详细因素分析
+        if 'analysis_summary' in enhancement_info:
+            summary = enhancement_info['analysis_summary']
+            drivers_text = "\n".join([f"• {driver}" for driver in summary['key_drivers']]) if summary[
+                'key_drivers'] else "• 暂无明显驱动"
+            risks_text = "\n".join([f"• {risk}" for risk in summary['main_risks']]) if summary[
+                'main_risks'] else "• 风险可控"
+
+            detail_text = f"""关键驱动因素:
+{drivers_text}
+
+主要风险提示:
+{risks_text}
+
+总体情绪: {summary['overall_sentiment']}
+建议: {summary['investment_suggestion']}"""
+
+            ax6.text(0.02, 0.95, detail_text, transform=ax6.transAxes, fontsize=9,
+                     verticalalignment='top', linespacing=1.3)
+            ax6.set_title('详细因素分析', fontweight='bold', fontsize=11)
+            ax6.set_xticks([])
+            ax6.set_yticks([])
+            ax6.spines['top'].set_visible(False)
+            ax6.spines['right'].set_visible(False)
+            ax6.spines['bottom'].set_visible(False)
+            ax6.spines['left'].set_visible(False)
+
+    plt.tight_layout()
+
+    # 保存图片
+    chart_filename = os.path.join(output_dir, f'{stock_code}_comprehensive_prediction.png')
+    plt.savefig(chart_filename, dpi=300, bbox_inches='tight', facecolor='white')
+    print(f"📊 综合预测图表已保存: {chart_filename}")
+
+    plt.show()
+
+    return historical_prices, prediction_prices
+
+
+# ==================== 主预测函数 ====================
+def run_comprehensive_kronos_prediction(stock_code, stock_name, data_dir, pred_days, output_dir, history_years=1):
+    """
+    运行综合版Kronos模型预测流程
+    """
+    print(f"\n🎯 开始 {stock_name}({stock_code}) 综合版Kronos模型价格预测")
+    print("=" * 60)
+
+    # 初始化增强版市场分析器
+    market_analyzer = EnhancedMarketFactorAnalyzer()
+
+    try:
+        # 1. 获取数据
+        print("\n步骤1: 获取股票数据...")
+        success, csv_file_path = get_stock_data(stock_code, data_dir)
+        if not success:
+            print("❌ 无法获取股票数据，预测终止")
+            return
+
+        # 2. 加载模型和分词器
+        print("\n步骤2: 加载Kronos模型和分词器...")
+        try:
+            tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base")
+            model = Kronos.from_pretrained("NeoQuasar/Kronos-base")
+            print("✅ 模型加载完成 - 使用Kronos-base模型")
+        except Exception as e:
+            print(f"❌ 模型加载失败: {e}")
+            print("⚠️ 预测功能不可用，请检查模型安装")
+            return
+
+        # 3. 实例化预测器
+        print("步骤3: 初始化预测器...")
+        predictor = KronosPredictor(model, tokenizer, device="cuda:0", max_context=512)
+        print("✅ 预测器初始化完成")
+
+        # 4. 准备数据
+        print("步骤4: 准备股票数据...")
+        df = prepare_stock_data(csv_file_path, stock_code, history_years)
+
+        # 5. 计算预测参数
+        print("步骤5: 计算预测参数...")
+        lookback, pred_len = calculate_prediction_parameters(df, target_days=pred_days)
+
+        if pred_len <= 0:
+            print("❌ 数据量不足，无法进行预测")
+            return
+
+        print(f"✅ 最终参数 - 回看期: {lookback}, 预测期: {pred_len}")
+
+        # 6. 准备输入数据
+        print("步骤6: 准备输入数据...")
+        x_df = df.loc[-lookback:, ['open', 'high', 'low', 'close', 'volume', 'amount']].reset_index(drop=True)
+        x_timestamp = df.loc[-lookback:, 'timestamps'].reset_index(drop=True)
+
+        # 生成未来日期
+        last_historical_date = df['timestamps'].iloc[-1]
+        future_dates = generate_future_dates(last_historical_date, pred_len)
+
+        print(f"输入数据形状: {x_df.shape}")
+        print(f"历史数据时间范围: {x_timestamp.iloc[0]} 到 {x_timestamp.iloc[-1]}")
+        print(f"预测时间范围: {future_dates[0]} 到 {future_dates[-1]}")
+
+        # 7. 执行基础预测
+        print("步骤7: 执行基础价格预测...")
+        pred_df = predictor.predict(
+            df=x_df,
+            x_timestamp=x_timestamp,
+            y_timestamp=pd.Series(future_dates),
+            pred_len=pred_len,
+            T=1.0,
+            top_p=0.9,
+            sample_count=1,
+            verbose=True
+        )
+
+        print("✅ 基础预测完成")
+        print("预测数据前5行:")
+        print(pred_df.head())
+
+        # 8. 使用多维度市场因素增强预测
+        print("步骤8: 应用多维度市场因素增强预测...")
+        enhanced_pred_df, enhancement_info = enhance_prediction_with_market_factors(
+            df.loc[-lookback:].reset_index(drop=True),
+            pred_df,
+            stock_code,
+            market_analyzer
+        )
+
+        # 将增强预测结果添加到信息中
+        enhancement_info['enhanced_prediction'] = enhanced_pred_df
+
+        # 9. 创建综合市场分析报告
+        market_report = create_comprehensive_market_report(enhancement_info, output_dir, stock_code)
+
+        # 10. 可视化结果
+        print("步骤9: 生成综合版可视化图表...")
+        historical_df = df.loc[-lookback:].reset_index(drop=True)
+        hist_prices, base_pred_prices = plot_comprehensive_prediction(
+            historical_df, pred_df, future_dates, stock_code, stock_name, output_dir, enhancement_info
+        )
+
+        # 11. 生成综合预测报告
+        print("步骤10: 生成综合预测报告...")
+        if len(enhanced_pred_df) > 0:
+            current_price = hist_prices.iloc[-1]
+            base_predicted_price = base_pred_prices.iloc[-1] if len(base_pred_prices) > 0 else current_price
+            enhanced_predicted_price = enhanced_pred_df.set_index(pd.DatetimeIndex(future_dates))['close'].iloc[-1]
+
+            base_change_pct = (base_predicted_price / current_price - 1) * 100
+            enhanced_change_pct = (enhanced_predicted_price / current_price - 1) * 100
+
+            print(f"\n📈 综合版Kronos模型预测报告")
+            print("=" * 70)
+            print(f"股票: {stock_name}({stock_code})")
+            print(f"当前价格: {current_price:.2f} 元")
+            print(f"基础预测价格: {base_predicted_price:.2f} 元 ({base_change_pct:+.2f}%)")
+            print(f"增强预测价格: {enhanced_predicted_price:.2f} 元 ({enhanced_change_pct:+.2f}%)")
+            print(f"市场因素调整因子: {enhancement_info['adjustment_factor']:.4f}")
+            print(f"大盘状态: {enhancement_info['market_analysis']['market_status']}")
+            print(
+                f"板块共振: {enhancement_info['sector_analysis']['main_sector']['sector']} (分数: {enhancement_info['sector_analysis']['resonance_score']:.2f})")
+            print(f"宏观环境: 美国{enhancement_info['macro_analysis']['us_rate_cycle']['trend']}")
+            print(f"公司评级: {enhancement_info['fundamental_analysis']['investment_rating']}")
+            print(f"预测期间: {pred_len} 个交易日")
+
+            # 输出关键因素
+            print(f"\n🔑 关键影响因素:")
+            for driver in enhancement_info['analysis_summary']['key_drivers']:
+                print(f"  ✅ {driver}")
+            for risk in enhancement_info['analysis_summary']['main_risks']:
+                print(f"  ⚠️  {risk}")
+            print(f"  💡 投资建议: {enhancement_info['analysis_summary']['investment_suggestion']}")
+
+            # 保存详细预测数据
+            prediction_details = pd.DataFrame({
+                '日期': future_dates,
+                '基础预测收盘价': base_pred_prices.values if len(base_pred_prices) > 0 else [current_price] * len(
+                    future_dates),
+                '增强预测收盘价': enhanced_pred_df['close'].values,
+                '预测成交量': enhanced_pred_df['volume'].values
+            })
+
+            prediction_file = os.path.join(output_dir, f'{stock_code}_comprehensive_predictions.csv')
+            prediction_details.to_csv(prediction_file, index=False, encoding='utf-8-sig')
+            print(f"💾 详细预测数据已保存: {prediction_file}")
+
+        print(f"\n🎉 {stock_name}({stock_code}) 综合版Kronos模型预测完成!")
+
+    except Exception as e:
+        print(f"❌ 预测过程中出现错误: {e}")
+        import traceback
+        traceback.print_exc()
+
+
+# ==================== 主函数 ====================
+def main():
+    """
+    主函数：综合版Kronos模型股票预测系统
+    """
+    # ==================== 配置参数 ====================
+    STOCK_CONFIG = {
+        "stock_code": "603288",
+        "stock_name": "海天味业",
+        "data_dir": r"D:\lianghuajiaoyi\Kronos\examples\data",
+        "pred_days": 60,
+        "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\yuce",
+        "history_years": 1
+    }
+
+    print("🤖 综合版Kronos模型股票价格预测系统")
+    print("=" * 50)
+    print("📊 新增功能: 多维度市场因素分析")
+    print("🎯 包含: 大盘趋势 + 板块共振 + 宏观政策 + 公司基本面")
+    print("🚀 使用模型: Kronos-base (更适合3070Ti显卡)")
+    print(f"当前预测股票: {STOCK_CONFIG['stock_name']}({STOCK_CONFIG['stock_code']})")
+    print(f"预测天数: {STOCK_CONFIG['pred_days']} 天")
+    print(f"输出目录: {STOCK_CONFIG['output_dir']}")
+    print()
+
+    # 运行综合版Kronos模型预测流程
+    run_comprehensive_kronos_prediction(**STOCK_CONFIG)
+
+    print(f"\n💡 提示：综合版模型已整合多维度市场环境分析因子")
+
+
+if __name__ == "__main__":
+    main()
+
+
+================================================================================
+FILE: Kronos-master\examples\prediction_new_GUI.py
+SIZE: 65400
+SHA256: 8AF93C21A37C8611AA1939D0173F79349041E87FD972469C1AC0AE6353F4CDEB
+================================================================================
+import pandas as pd
+import matplotlib.pyplot as plt
+import numpy as np
+import sys
+import os
+from datetime import datetime, timedelta
+import warnings
+import requests
+import json
+import time
+import random
+import akshare as ak
+from typing import Dict, List, Tuple, Optional
+import tkinter as tk
+from tkinter import ttk, messagebox, filedialog
+import threading
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+import matplotlib.dates as mdates
+import matplotlib.ticker as ticker
+
+warnings.filterwarnings('ignore')
+
+# 添加项目路径以便导入自定义模块
+sys.path.append("../")
+try:
+    from model import Kronos, KronosTokenizer, KronosPredictor
+except ImportError:
+    print("⚠️ 无法导入Kronos模型，预测功能将不可用")
+
+# 设置中文字体
+plt.rcParams['font.sans-serif'] = ['SimHei']  # 用来正常显示中文标签
+plt.rcParams['axes.unicode_minus'] = False  # 用来正常显示负号
+
+
+class StockPredictorGUI:
+    """股票预测图形界面"""
+
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Kronos股票预测系统")
+        self.root.geometry("800x600")
+        self.root.configure(bg='#f0f0f0')
+
+        # 初始化市场分析器
+        self.market_analyzer = EnhancedMarketFactorAnalyzer()
+
+        # 创建界面
+        self.create_widgets()
+
+        # 默认配置
+        self.default_config = {
+            "stock_code": "600580",
+            "stock_name": "卧龙电驱",
+            "data_dir": r"D:\lianghuajiaoyi\Kronos\examples\data",
+            "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\yuce",
+            "pred_days": 60,
+            "history_years": 1
+        }
+
+    def create_widgets(self):
+        """创建界面组件"""
+        # 主标题
+        title_label = tk.Label(
+            self.root,
+            text="🤖 Kronos股票预测系统",
+            font=("Arial", 16, "bold"),
+            bg='#f0f0f0',
+            fg='#2c3e50'
+        )
+        title_label.pack(pady=10)
+
+        # 说明标签
+        desc_label = tk.Label(
+            self.root,
+            text="基于Kronos模型的多维度股票价格预测系统",
+            font=("Arial", 10),
+            bg='#f0f0f0',
+            fg='#7f8c8d'
+        )
+        desc_label.pack(pady=5)
+
+        # 创建主框架
+        main_frame = tk.Frame(self.root, bg='#f0f0f0')
+        main_frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=10)
+
+        # 输入框架
+        input_frame = tk.LabelFrame(main_frame, text="股票参数设置", font=("Arial", 11, "bold"),
+                                    bg='#f0f0f0', fg='#2c3e50')
+        input_frame.pack(fill=tk.X, pady=10)
+
+        # 股票代码输入
+        tk.Label(input_frame, text="股票代码:", bg='#f0f0f0', font=("Arial", 10)).grid(row=0, column=0, sticky=tk.W,
+                                                                                       padx=5, pady=5)
+        self.stock_code_var = tk.StringVar(value="600580")
+        stock_code_entry = tk.Entry(input_frame, textvariable=self.stock_code_var, font=("Arial", 10), width=15)
+        stock_code_entry.grid(row=0, column=1, padx=5, pady=5)
+
+        # 股票名称输入
+        tk.Label(input_frame, text="股票名称:", bg='#f0f0f0', font=("Arial", 10)).grid(row=0, column=2, sticky=tk.W,
+                                                                                       padx=5, pady=5)
+        self.stock_name_var = tk.StringVar(value="卧龙电驱")
+        stock_name_entry = tk.Entry(input_frame, textvariable=self.stock_name_var, font=("Arial", 10), width=15)
+        stock_name_entry.grid(row=0, column=3, padx=5, pady=5)
+
+        # 预测天数
+        tk.Label(input_frame, text="预测天数:", bg='#f0f0f0', font=("Arial", 10)).grid(row=1, column=0, sticky=tk.W,
+                                                                                       padx=5, pady=5)
+        self.pred_days_var = tk.StringVar(value="60")
+        pred_days_entry = tk.Entry(input_frame, textvariable=self.pred_days_var, font=("Arial", 10), width=15)
+        pred_days_entry.grid(row=1, column=1, padx=5, pady=5)
+
+        # 历史数据年限
+        tk.Label(input_frame, text="历史年限:", bg='#f0f0f0', font=("Arial", 10)).grid(row=1, column=2, sticky=tk.W,
+                                                                                       padx=5, pady=5)
+        self.history_years_var = tk.StringVar(value="1")
+        history_years_entry = tk.Entry(input_frame, textvariable=self.history_years_var, font=("Arial", 10), width=15)
+        history_years_entry.grid(row=1, column=3, padx=5, pady=5)
+
+        # 目录设置框架
+        dir_frame = tk.LabelFrame(main_frame, text="目录设置", font=("Arial", 11, "bold"),
+                                  bg='#f0f0f0', fg='#2c3e50')
+        dir_frame.pack(fill=tk.X, pady=10)
+
+        # 数据目录
+        tk.Label(dir_frame, text="数据目录:", bg='#f0f0f0', font=("Arial", 10)).grid(row=0, column=0, sticky=tk.W,
+                                                                                     padx=5, pady=5)
+        self.data_dir_var = tk.StringVar(value=r"D:\lianghuajiaoyi\Kronos\examples\data")
+        data_dir_entry = tk.Entry(dir_frame, textvariable=self.data_dir_var, font=("Arial", 10), width=40)
+        data_dir_entry.grid(row=0, column=1, padx=5, pady=5)
+        tk.Button(dir_frame, text="浏览", command=self.browse_data_dir, font=("Arial", 9)).grid(row=0, column=2, padx=5,
+                                                                                                pady=5)
+
+        # 输出目录
+        tk.Label(dir_frame, text="输出目录:", bg='#f0f0f0', font=("Arial", 10)).grid(row=1, column=0, sticky=tk.W,
+                                                                                     padx=5, pady=5)
+        self.output_dir_var = tk.StringVar(value=r"D:\lianghuajiaoyi\Kronos\examples\yuce")
+        output_dir_entry = tk.Entry(dir_frame, textvariable=self.output_dir_var, font=("Arial", 10), width=40)
+        output_dir_entry.grid(row=1, column=1, padx=5, pady=5)
+        tk.Button(dir_frame, text="浏览", command=self.browse_output_dir, font=("Arial", 9)).grid(row=1, column=2,
+                                                                                                  padx=5, pady=5)
+
+        # 功能按钮框架
+        button_frame = tk.Frame(main_frame, bg='#f0f0f0')
+        button_frame.pack(pady=20)
+
+        # 预测按钮
+        self.predict_button = tk.Button(
+            button_frame,
+            text="🚀 开始预测",
+            command=self.start_prediction,
+            font=("Arial", 12, "bold"),
+            bg='#3498db',
+            fg='white',
+            width=15,
+            height=2
+        )
+        self.predict_button.pack(side=tk.LEFT, padx=10)
+
+        # 重置按钮
+        reset_button = tk.Button(
+            button_frame,
+            text="🔄 重置",
+            command=self.reset_fields,
+            font=("Arial", 10),
+            bg='#95a5a6',
+            fg='white',
+            width=10,
+            height=2
+        )
+        reset_button.pack(side=tk.LEFT, padx=10)
+
+        # 退出按钮
+        exit_button = tk.Button(
+            button_frame,
+            text="❌ 退出",
+            command=self.root.quit,
+            font=("Arial", 10),
+            bg='#e74c3c',
+            fg='white',
+            width=10,
+            height=2
+        )
+        exit_button.pack(side=tk.LEFT, padx=10)
+
+        # 进度显示
+        self.progress_frame = tk.LabelFrame(main_frame, text="预测进度", font=("Arial", 11, "bold"),
+                                            bg='#f0f0f0', fg='#2c3e50')
+        self.progress_frame.pack(fill=tk.X, pady=10)
+
+        self.progress_var = tk.StringVar(value="等待开始预测...")
+        progress_label = tk.Label(self.progress_frame, textvariable=self.progress_var, bg='#f0f0f0',
+                                  font=("Arial", 10), wraplength=700, justify=tk.LEFT)
+        progress_label.pack(padx=10, pady=10, fill=tk.X)
+
+        # 进度条
+        self.progress_bar = ttk.Progressbar(self.progress_frame, mode='indeterminate')
+        self.progress_bar.pack(fill=tk.X, padx=10, pady=5)
+
+        # 结果展示区域
+        self.result_frame = tk.LabelFrame(main_frame, text="预测结果", font=("Arial", 11, "bold"),
+                                          bg='#f0f0f0', fg='#2c3e50')
+        self.result_frame.pack(fill=tk.BOTH, expand=True, pady=10)
+
+        self.result_text = tk.Text(self.result_frame, height=8, font=("Arial", 9), wrap=tk.WORD)
+        scrollbar = tk.Scrollbar(self.result_frame, command=self.result_text.yview)
+        self.result_text.configure(yscrollcommand=scrollbar.set)
+        self.result_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5, pady=5)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y, pady=5)
+
+    def browse_data_dir(self):
+        """浏览数据目录"""
+        directory = filedialog.askdirectory()
+        if directory:
+            self.data_dir_var.set(directory)
+
+    def browse_output_dir(self):
+        """浏览输出目录"""
+        directory = filedialog.askdirectory()
+        if directory:
+            self.output_dir_var.set(directory)
+
+    def reset_fields(self):
+        """重置输入字段"""
+        self.stock_code_var.set("600580")
+        self.stock_name_var.set("卧龙电驱")
+        self.pred_days_var.set("60")
+        self.history_years_var.set("1")
+        self.data_dir_var.set(r"D:\lianghuajiaoyi\Kronos\examples\data")
+        self.output_dir_var.set(r"D:\lianghuajiaoyi\Kronos\examples\yuce")
+        self.result_text.delete(1.0, tk.END)
+        self.progress_var.set("等待开始预测...")
+
+    def start_prediction(self):
+        """开始预测"""
+        # 验证输入
+        if not self.validate_inputs():
+            return
+
+        # 禁用预测按钮
+        self.predict_button.config(state=tk.DISABLED)
+
+        # 清空结果区域
+        self.result_text.delete(1.0, tk.END)
+
+        # 开始进度条
+        self.progress_bar.start()
+
+        # 在新线程中运行预测
+        prediction_thread = threading.Thread(target=self.run_prediction)
+        prediction_thread.daemon = True
+        prediction_thread.start()
+
+    def validate_inputs(self):
+        """验证输入参数"""
+        try:
+            stock_code = self.stock_code_var.get().strip()
+            stock_name = self.stock_name_var.get().strip()
+            pred_days = int(self.pred_days_var.get())
+            history_years = int(self.history_years_var.get())
+
+            if not stock_code:
+                messagebox.showerror("错误", "请输入股票代码")
+                return False
+
+            if not stock_name:
+                messagebox.showerror("错误", "请输入股票名称")
+                return False
+
+            if pred_days <= 0 or pred_days > 365:
+                messagebox.showerror("错误", "预测天数应在1-365天之间")
+                return False
+
+            if history_years <= 0 or history_years > 10:
+                messagebox.showerror("错误", "历史年限应在1-10年之间")
+                return False
+
+            return True
+
+        except ValueError:
+            messagebox.showerror("错误", "请输入有效的数字")
+            return False
+
+    def run_prediction(self):
+        """运行预测流程"""
+        try:
+            # 获取输入参数
+            stock_code = self.stock_code_var.get().strip()
+            stock_name = self.stock_name_var.get().strip()
+            pred_days = int(self.pred_days_var.get())
+            history_years = int(self.history_years_var.get())
+            data_dir = self.data_dir_var.get()
+            output_dir = self.output_dir_var.get()
+
+            # 更新进度
+            self.update_progress("🎯 开始股票预测流程...")
+
+            # 运行预测
+            success, result = run_comprehensive_prediction_gui(
+                stock_code, stock_name, data_dir, pred_days, output_dir, history_years,
+                progress_callback=self.update_progress,
+                result_callback=self.update_result
+            )
+
+            if success:
+                self.update_progress("✅ 预测完成！")
+                messagebox.showinfo("完成", f"{stock_name}({stock_code})预测完成！\n图表已保存到输出目录。")
+            else:
+                self.update_progress("❌ 预测失败")
+                messagebox.showerror("错误", f"预测失败: {result}")
+
+        except Exception as e:
+            self.update_progress(f"❌ 预测过程出现错误: {str(e)}")
+            messagebox.showerror("错误", f"预测过程出现错误: {str(e)}")
+        finally:
+            # 重新启用预测按钮
+            self.root.after(0, lambda: self.predict_button.config(state=tk.NORMAL))
+            # 停止进度条
+            self.root.after(0, self.progress_bar.stop)
+
+    def update_progress(self, message):
+        """更新进度信息"""
+        self.root.after(0, lambda: self.progress_var.set(message))
+        print(message)  # 同时在控制台输出
+
+    def update_result(self, message):
+        """更新结果信息"""
+        self.root.after(0, lambda: self.result_text.insert(tk.END, message + "\n"))
+        self.root.after(0, lambda: self.result_text.see(tk.END))
+
+
+# ==================== 基础数据获取函数 ====================
+def ensure_output_directory(output_dir):
+    """确保输出目录存在，如果不存在则创建"""
+    if not os.path.exists(output_dir):
+        os.makedirs(output_dir)
+        print(f"✅ 创建输出目录: {output_dir}")
+    return output_dir
+
+
+def fetch_real_stock_data(stock_code, period="daily", adjust="qfq"):
+    """
+    使用AKShare获取真实股票数据
+    """
+    try:
+        print(f"📡 正在通过AKShare获取 {stock_code} 的真实股票数据...")
+
+        # 获取股票数据
+        df = ak.stock_zh_a_hist(symbol=stock_code, period=period, adjust=adjust)
+
+        if df is None or df.empty:
+            print(f"❌ 未获取到 {stock_code} 的数据")
+            return None
+
+        # 重命名列以统一格式
+        column_mapping = {
+            '日期': 'timestamps',
+            '开盘': 'open',
+            '收盘': 'close',
+            '最高': 'high',
+            '最低': 'low',
+            '成交量': 'volume',
+            '成交额': 'amount',
+            '振幅': 'amplitude',
+            '涨跌幅': 'pct_chg',
+            '涨跌额': 'change_amount',
+            '换手率': 'turnover'
+        }
+
+        # 只映射存在的列
+        actual_mapping = {k: v for k, v in column_mapping.items() if k in df.columns}
+        df = df.rename(columns=actual_mapping)
+
+        # 确保时间戳格式正确
+        df['timestamps'] = pd.to_datetime(df['timestamps'])
+        df = df.sort_values('timestamps').reset_index(drop=True)
+
+        # 添加股票代码列
+        df['stock_code'] = stock_code
+
+        print(f"✅ 成功获取 {len(df)} 条真实数据")
+        print(f"📈 最新收盘价: {df['close'].iloc[-1]:.2f}元, 涨跌幅: {df['pct_chg'].iloc[-1]:.2f}%")
+        print(f"📅 时间范围: {df['timestamps'].min()} 到 {df['timestamps'].max()}")
+
+        return df
+
+    except Exception as e:
+        print(f"❌ AKShare数据获取失败: {e}")
+        return None
+
+
+def get_stock_data_with_retry_all_history(stock_code="600580", retry_count=2):
+    """
+    优化的数据获取函数 - 优先使用真实API数据
+    """
+    print(f"🔄 尝试获取股票 {stock_code} 的真实历史数据...")
+
+    # 优先使用AKShare获取真实数据
+    df = fetch_real_stock_data(stock_code, "daily", "qfq")
+
+    if df is not None:
+        return df
+    else:
+        print("⚠️ 真实数据获取失败，使用基于真实价格的模拟数据...")
+        return create_realistic_fallback_data(stock_code)
+
+
+def create_realistic_fallback_data(stock_code="600580"):
+    """
+    基于真实价格的备用数据生成函数
+    """
+    # 基于真实市场价格的参考数据
+    real_stock_references = {
+        '600580': {'name': '卧龙电驱', 'current_price': 15.20, 'range': (12.0, 20.0)},
+        '300207': {'name': '欣旺达', 'current_price': 33.79, 'range': (28.0, 38.0)},
+        '300418': {'name': '昆仑万维', 'current_price': 48.59, 'range': (40.0, 55.0)},
+        '002354': {'name': '天娱数科', 'current_price': 15.20, 'range': (12.0, 20.0)},
+        '000001': {'name': '平安银行', 'current_price': 12.50, 'range': (10.0, 16.0)},
+        '600036': {'name': '招商银行', 'current_price': 35.80, 'range': (30.0, 42.0)},
+    }
+
+    stock_info = real_stock_references.get(stock_code, {
+        'name': '未知股票',
+        'current_price': 20.0,
+        'range': (15.0, 25.0)
+    })
+
+    # 生成最近1年的交易日数据
+    end_date = datetime.now()
+    start_date = end_date - timedelta(days=365)
+    dates = pd.bdate_range(start=start_date, end=end_date, freq='B')
+
+    # 生成基于真实价格的价格序列
+    np.random.seed(42)
+    n_points = len(dates)
+
+    # 从当前价格反向生成历史价格
+    current_price = stock_info['current_price']
+    min_price, max_price = stock_info['range']
+
+    # 反向生成价格序列
+    prices = [current_price]
+    for i in range(1, n_points):
+        volatility = 0.02
+        historical_return = np.random.normal(-0.0002, volatility)
+
+        prev_price = prices[0] * (1 + historical_return)
+        prev_price = max(min_price * 0.9, min(max_price * 1.1, prev_price))
+        prices.insert(0, prev_price)
+
+    # 生成OHLC数据
+    stock_data = []
+    for i, date in enumerate(dates):
+        close_price = prices[i]
+
+        daily_volatility = abs(np.random.normal(0, 0.015))
+        open_price = close_price * (1 + np.random.normal(0, 0.005))
+        high_price = max(open_price, close_price) * (1 + daily_volatility)
+        low_price = min(open_price, close_price) * (1 - daily_volatility)
+
+        high_price = max(open_price, close_price, low_price, high_price)
+        low_price = min(open_price, close_price, high_price, low_price)
+
+        volume = int(abs(np.random.normal(1500000, 400000)))
+        amount = volume * close_price
+
+        if i > 0:
+            pct_chg = ((close_price - prices[i - 1]) / prices[i - 1]) * 100
+            change_amount = close_price - prices[i - 1]
+        else:
+            pct_chg = 0
+            change_amount = 0
+
+        stock_data.append({
+            'timestamps': date,
+            'stock_code': stock_code,
+            'open': round(open_price, 2),
+            'close': round(close_price, 2),
+            'high': round(high_price, 2),
+            'low': round(low_price, 2),
+            'volume': volume,
+            'amount': round(amount, 2),
+            'amplitude': round(((high_price - low_price) / open_price) * 100, 2),
+            'pct_chg': round(pct_chg, 2),
+            'change_amount': round(change_amount, 2),
+            'turnover': round(np.random.uniform(3.0, 8.0), 2)
+        })
+
+    df = pd.DataFrame(stock_data)
+    print(f"✅ 已生成基于真实价格的备用数据 {len(df)} 条")
+    return df
+
+
+def save_all_history_stock_data(df, stock_code, save_dir):
+    """
+    保存股票数据到指定目录
+    """
+    if df is not None and not df.empty:
+        os.makedirs(save_dir, exist_ok=True)
+        csv_file = os.path.join(save_dir, f"{stock_code}_stock_data.csv")
+        df_reset = df.reset_index()
+        df_reset.to_csv(csv_file, encoding='utf-8-sig', index=False)
+        print(f"📁 股票数据已保存: {csv_file}")
+        return True
+    return False
+
+
+def get_stock_data(stock_code, data_dir):
+    """
+    获取股票数据，如果数据文件不存在则从API获取真实数据
+    """
+    csv_file_path = os.path.join(data_dir, f"{stock_code}_stock_data.csv")
+
+    if os.path.exists(csv_file_path):
+        print(f"📁 使用现有数据文件: {csv_file_path}")
+        return True, csv_file_path
+    else:
+        print(f"📡 数据文件不存在，从API获取真实数据...")
+        df = get_stock_data_with_retry_all_history(stock_code)
+
+        if df is not None and not df.empty:
+            save_all_history_stock_data(df, stock_code, data_dir)
+            return True, csv_file_path
+        else:
+            print(f"❌ 无法获取股票数据")
+            return False, None
+
+
+def prepare_stock_data(csv_file_path, stock_code, history_years=1):
+    """
+    准备股票数据，转换为Kronos模型需要的格式
+    """
+    print(f"正在加载和预处理股票 {stock_code} 数据...")
+
+    # 读取CSV文件
+    df = pd.read_csv(csv_file_path, encoding='utf-8-sig')
+
+    # 标准化列名
+    column_mapping = {
+        '日期': 'timestamps',
+        '开盘价': 'open',
+        '最高价': 'high',
+        '最低价': 'low',
+        '收盘价': 'close',
+        '成交量': 'volume',
+        '成交额': 'amount',
+        '开盘': 'open',
+        '收盘': 'close',
+        '最高': 'high',
+        '最低': 'low'
+    }
+
+    actual_mapping = {k: v for k, v in column_mapping.items() if k in df.columns}
+    df = df.rename(columns=actual_mapping)
+
+    # 确保时间戳列存在并转换为datetime格式
+    if 'timestamps' not in df.columns:
+        if df.index.name == '日期':
+            df = df.reset_index()
+            df = df.rename(columns={'日期': 'timestamps'})
+
+    df['timestamps'] = pd.to_datetime(df['timestamps'])
+    df = df.sort_values('timestamps').reset_index(drop=True)
+
+    # 根据历史年限筛选数据
+    if history_years > 0:
+        cutoff_date = datetime.now() - timedelta(days=history_years * 365)
+        original_count = len(df)
+        df = df[df['timestamps'] >= cutoff_date]
+        print(f"📅 使用最近 {history_years} 年数据: {len(df)} 条记录 (从 {original_count} 条中筛选)")
+
+    # 数据验证
+    print(f"🔍 数据验证 - 最近5个交易日收盘价:")
+    recent_prices = df[['timestamps', 'close']].tail()
+    for _, row in recent_prices.iterrows():
+        print(f"  {row['timestamps'].strftime('%Y-%m-%d')}: {row['close']:.2f}元")
+
+    current_price = df['close'].iloc[-1]
+    print(f"✅ 数据加载完成，共 {len(df)} 条记录")
+    print(f"时间范围: {df['timestamps'].min()} 到 {df['timestamps'].max()}")
+    print(f"价格范围: {df['close'].min():.2f} - {df['close'].max():.2f}")
+    print(f"当前价格: {current_price:.2f}元")
+
+    return df
+
+
+def calculate_prediction_parameters(df, target_days=60):
+    """
+    根据目标预测天数计算合适的参数
+    """
+    # 计算平均交易日数量
+    total_days = (df['timestamps'].max() - df['timestamps'].min()).days
+    trading_days = len(df)
+    trading_ratio = trading_days / total_days if total_days > 0 else 0.7
+
+    # 计算目标预测的交易日数量
+    pred_trading_days = int(target_days * trading_ratio)
+
+    # 设置回看期数
+    max_lookback = int(len(df) * 0.7)
+    lookback = min(pred_trading_days * 3, max_lookback, len(df) - pred_trading_days)
+    pred_len = min(pred_trading_days, len(df) - lookback)
+
+    # 确保参数在合理范围内
+    lookback = max(100, min(lookback, 400))
+    pred_len = max(20, min(pred_len, 120))
+
+    print(f"📊 参数计算:")
+    print(f"  目标预测天数: {target_days} 天（自然日）")
+    print(f"  预计交易日数量: {pred_trading_days} 天")
+    print(f"  回看期数 (lookback): {lookback}")
+    print(f"  预测期数 (pred_len): {pred_len}")
+
+    return lookback, pred_len
+
+
+def generate_trading_dates_only(last_date, pred_len):
+    """
+    🎯 修复版：只生成交易日，排除周末和法定节假日
+    """
+    # 2025年法定节假日安排（修正版）
+    holidays_2025 = [
+        '2025-01-01',  # 元旦
+        '2025-01-27', '2025-01-28', '2025-01-29', '2025-01-30', '2025-01-31', '2025-02-01', '2025-02-02',  # 春节
+        '2025-04-04', '2025-04-05', '2025-04-06',  # 清明
+        '2025-05-01', '2025-05-02', '2025-05-03',  # 劳动节
+        '2025-06-08', '2025-06-09', '2025-06-10',  # 端午
+        '2025-10-01', '2025-10-02', '2025-10-03', '2025-10-04', '2025-10-05', '2025-10-06', '2025-10-07',  # 国庆节
+    ]
+
+    holidays = [datetime.strptime(date, '%Y-%m-%d').date() for date in holidays_2025]
+
+    trading_dates = []
+    current_date = last_date + timedelta(days=1)
+
+    while len(trading_dates) < pred_len:
+        # 排除周末和节假日
+        if current_date.weekday() < 5 and current_date.date() not in holidays:
+            trading_dates.append(current_date)
+        current_date += timedelta(days=1)
+
+    print(f"📅 生成的纯交易日: 共 {len(trading_dates)} 天")
+    if trading_dates:
+        print(f"   起始: {trading_dates[0].strftime('%Y-%m-%d')}")
+        print(f"   结束: {trading_dates[-1].strftime('%Y-%m-%d')}")
+
+    return trading_dates
+
+
+def calculate_optimal_interval(min_val, max_val):
+    """
+    计算最优的Y轴刻度间隔
+    """
+    range_val = max_val - min_val
+    if range_val <= 0:
+        return 1.0
+
+    if range_val < 1:
+        interval = 0.1
+    elif range_val < 5:
+        interval = 0.5
+    elif range_val < 10:
+        interval = 1.0
+    elif range_val < 20:
+        interval = 2.0
+    elif range_val < 50:
+        interval = 5.0
+    elif range_val < 100:
+        interval = 10.0
+    elif range_val < 200:
+        interval = 20.0
+    elif range_val < 500:
+        interval = 50.0
+    else:
+        interval = 100.0
+
+    return interval
+
+
+# ==================== 增强版市场因素分析器 ====================
+class EnhancedMarketFactorAnalyzer:
+    """增强版市场因素分析器 - 整合更多维度的市场因素"""
+
+    def __init__(self):
+        self.market_data = {}
+        self.sector_data = {}
+        self.macro_factors = {}
+        self.policy_factors = {}
+
+    def analyze_market_trend(self, index_codes=["000001", "399001"]):
+        """
+        分析大盘趋势 - 多指数综合分析
+        """
+        try:
+            print(f"📊 综合分析大盘趋势...")
+
+            market_analysis = {}
+
+            for index_code in index_codes:
+                index_name = "上证指数" if index_code == "000001" else "深证成指"
+                print(f"  分析{index_name}({index_code})...")
+
+                # 获取指数数据
+                index_df = ak.stock_zh_index_hist(symbol=index_code, period="daily")
+
+                if index_df is None or index_df.empty:
+                    print(f"  ❌ 无法获取{index_name}数据")
+                    continue
+
+                # 重命名列
+                index_df = index_df.rename(columns={
+                    '日期': 'date', '收盘': 'close', '开盘': 'open',
+                    '最高': 'high', '最低': 'low', '成交量': 'volume'
+                })
+                index_df['date'] = pd.to_datetime(index_df['date'])
+                index_df = index_df.sort_values('date').reset_index(drop=True)
+
+                # 计算技术指标
+                index_df['ma5'] = index_df['close'].rolling(5).mean()
+                index_df['ma20'] = index_df['close'].rolling(20).mean()
+                index_df['ma60'] = index_df['close'].rolling(60).mean()
+                index_df['vol_ma5'] = index_df['volume'].rolling(5).mean()
+
+                # 技术分析
+                current_data = index_df.iloc[-1]
+                prev_data = index_df.iloc[-2]
+
+                # 均线多头排列判断
+                ma_condition = (current_data['ma5'] > current_data['ma20'] > current_data['ma60'])
+
+                # 价格站在20日均线以上
+                price_above_ma20 = current_data['close'] > current_data['ma20']
+
+                # 成交量配合
+                volume_condition = current_data['volume'] > current_data['vol_ma5'] * 0.8
+
+                # 趋势强度
+                trend_strength = self._calculate_trend_strength(index_df)
+
+                is_main_uptrend = ma_condition and price_above_ma20 and trend_strength > 0.6
+
+                market_analysis[index_name] = {
+                    'is_main_uptrend': is_main_uptrend,
+                    'trend_strength': trend_strength,
+                    'current_close': current_data['close'],
+                    'price_change_pct': ((current_data['close'] - prev_data['close']) / prev_data['close']) * 100,
+                    'market_status': '主升浪' if is_main_uptrend else '震荡调整'
+                }
+
+            # 综合判断
+            if market_analysis:
+                avg_trend_strength = np.mean([data['trend_strength'] for data in market_analysis.values()])
+                uptrend_count = sum(1 for data in market_analysis.values() if data['is_main_uptrend'])
+                overall_uptrend = uptrend_count >= len(market_analysis) * 0.5
+
+                final_analysis = {
+                    'overall_is_main_uptrend': overall_uptrend,
+                    'overall_trend_strength': avg_trend_strength,
+                    'detailed_analysis': market_analysis,
+                    'market_status': '主升浪' if overall_uptrend else '震荡调整'
+                }
+
+                print(f"✅ 大盘分析完成: {final_analysis['market_status']}, 综合趋势强度: {avg_trend_strength:.2f}")
+                return final_analysis
+
+            return self._get_default_market_analysis()
+
+        except Exception as e:
+            print(f"❌ 大盘分析错误: {e}")
+            return self._get_default_market_analysis()
+
+    def analyze_sector_resonance(self, stock_code):
+        """
+        分析板块共振效应 - 增强版行业分析
+        """
+        try:
+            print(f"🔄 分析板块共振效应...")
+
+            # 获取股票所属行业和概念
+            industry = "未知"
+            concepts = []
+
+            try:
+                stock_info = ak.stock_individual_info_em(symbol=stock_code)
+                if not stock_info.empty and 'value' in stock_info.columns:
+                    industry_row = stock_info[stock_info['item'] == '行业']
+                    if not industry_row.empty:
+                        industry = industry_row['value'].iloc[0]
+            except:
+                pass
+
+            # 热门板块和概念映射
+            hot_sectors = {
+                '机器人': {'momentum': 0.85, 'limit_up_stocks': 18, 'active': True,
+                           'description': '人形机器人、工业自动化'},
+                '半导体': {'momentum': 0.8, 'limit_up_stocks': 15, 'active': True, 'description': '芯片国产替代'},
+                '人工智能': {'momentum': 0.75, 'limit_up_stocks': 12, 'active': True, 'description': 'AI大模型、算力'},
+                '低空经济': {'momentum': 0.7, 'limit_up_stocks': 10, 'active': True, 'description': '无人机、eVTOL'},
+                '新能源': {'momentum': 0.6, 'limit_up_stocks': 8, 'active': True, 'description': '光伏、储能'},
+                '医药': {'momentum': 0.5, 'limit_up_stocks': 5, 'active': False, 'description': '创新药'}
+            }
+
+            # 判断当前股票所属热门板块
+            matched_sectors = []
+            for sector, data in hot_sectors.items():
+                if (sector in industry or
+                        (stock_code == '600580' and sector in ['机器人', '低空经济']) or  # 卧龙电驱特殊处理
+                        (stock_code == '300207' and sector in ['新能源'])):
+                    matched_sectors.append({
+                        'sector': sector,
+                        'momentum': data['momentum'],
+                        'limit_up_stocks': data['limit_up_stocks'],
+                        'is_active': data['active'],
+                        'description': data['description']
+                    })
+
+            # 计算综合共振分数
+            if matched_sectors:
+                resonance_score = np.mean([sector['momentum'] for sector in matched_sectors])
+                is_sector_hot = any(sector['is_active'] for sector in matched_sectors)
+                main_sector = max(matched_sectors, key=lambda x: x['momentum'])
+            else:
+                resonance_score = 0.5
+                is_sector_hot = False
+                main_sector = {'sector': '传统行业', 'momentum': 0.5, 'description': '无热门概念'}
+
+            analysis = {
+                'industry': industry,
+                'matched_sectors': matched_sectors,
+                'main_sector': main_sector,
+                'is_sector_hot': is_sector_hot,
+                'resonance_score': resonance_score,
+                'sector_count': len(matched_sectors)
+            }
+
+            print(f"✅ 板块分析完成: {industry}, 匹配{len(matched_sectors)}个热门板块, 共振分数: {resonance_score:.2f}")
+            return analysis
+
+        except Exception as e:
+            print(f"❌ 板块分析错误: {e}")
+            return self._get_default_sector_analysis()
+
+    def analyze_macro_factors(self):
+        """
+        分析宏观因素 - 结合国内外政策
+        """
+        try:
+            print(f"🌍 分析宏观因素...")
+
+            # 美国降息周期分析 - 基于最新信息
+            us_rate_analysis = {
+                'current_rate': 4.25,  # 联邦基金利率目标区间4.00%-4.25%
+                'trend': '降息周期',
+                'recent_cut': '2025年9月降息25个基点',
+                'expected_cuts_2025': 2,  # 市场预期2025年还有两次降息
+                'expected_cuts_2026': 2,
+                'impact_on_emerging_markets': 'positive',
+                'usd_index_support': 95.0,  # 美元指数短期支撑位
+                'analysis': '美联储开启宽松周期，利好全球流动性'
+            }
+
+            # 国内政策因素 - 基于最新政策
+            domestic_policy = {
+                'monetary_policy': '稳健偏松',
+                'fiscal_policy': '积极财政',
+                'market_liquidity': '合理充裕',
+                'industrial_policy': '设备更新、以旧换新',  # 大规模设备更新政策
+                'employment_policy': '稳就业政策加力',  # 国务院稳就业政策
+                'analysis': '政策组合拳发力，经济稳中向好'
+            }
+
+            # 行业政策支持
+            industry_policy = {
+                'robot_policy': '机器人产业政策支持',
+                'chip_policy': '国产替代加速推进',
+                'AI_policy': '人工智能发展规划',
+                'low_altitude': '低空经济发展规划'
+            }
+
+            macro_analysis = {
+                'us_rate_cycle': us_rate_analysis,
+                'domestic_policy': domestic_policy,
+                'industry_policy': industry_policy,
+                'global_liquidity_outlook': '改善',
+                'overall_macro_score': 0.75  # 宏观环境整体偏积极
+            }
+
+            print(
+                f"✅ 宏观分析完成: 美国{us_rate_analysis['trend']}, 国内政策积极, 宏观评分: {macro_analysis['overall_macro_score']:.2f}")
+            return macro_analysis
+
+        except Exception as e:
+            print(f"❌ 宏观分析错误: {e}")
+            return self._get_default_macro_analysis()
+
+    def analyze_company_fundamentals(self, stock_code):
+        """
+        分析公司基本面 - 针对特定股票
+        """
+        try:
+            print(f"🏢 分析公司基本面...")
+
+            # 卧龙电驱特殊分析
+            if stock_code == '600580':
+                fundamentals = {
+                    'company_name': '卧龙电驱',
+                    'business_areas': ['工业电机', '机器人关键部件', '航空电机', '新能源汽车驱动'],
+                    'recent_developments': [
+                        '与智元机器人实现双向持股，推进具身智能机器人技术研发',
+                        '成立浙江龙飞电驱，专注航空电机业务',
+                        '发布AI外骨骼机器人及灵巧手',
+                        '布局高爆发关节模组、伺服驱动器等人形机器人关键部件'
+                    ],
+                    'growth_drivers': [
+                        '设备更新政策推动工业电机需求',
+                        '机器人产业快速发展',
+                        '低空经济政策支持',
+                        '出海战略加速'
+                    ],
+                    'risk_factors': [
+                        '机器人业务营收占比仅2.71%，占比较低',
+                        '工业需求景气度波动',
+                        '原料价格波动风险'
+                    ],
+                    'investment_rating': '积极关注',
+                    'fundamental_score': 0.7
+                }
+            else:
+                # 其他股票的基础分析
+                fundamentals = {
+                    'company_name': '未知',
+                    'business_areas': [],
+                    'recent_developments': [],
+                    'growth_drivers': [],
+                    'risk_factors': [],
+                    'investment_rating': '中性',
+                    'fundamental_score': 0.5
+                }
+
+            print(f"✅ 基本面分析完成: {fundamentals['company_name']}, 评分: {fundamentals['fundamental_score']:.2f}")
+            return fundamentals
+
+        except Exception as e:
+            print(f"❌ 基本面分析错误: {e}")
+            return self._get_default_fundamental_analysis()
+
+    def _calculate_trend_strength(self, df):
+        """计算趋势强度"""
+        if len(df) < 20:
+            return 0.5
+
+        ma_slope = (df['ma5'].iloc[-1] - df['ma5'].iloc[-20]) / df['ma5'].iloc[-20]
+        price_slope = (df['close'].iloc[-1] - df['close'].iloc[-20]) / df['close'].iloc[-20]
+
+        volume_trend = df['volume'].iloc[-5:].mean() / df['volume'].iloc[-10:-5].mean()
+
+        strength = (ma_slope * 0.4 + price_slope * 0.4 + min(volume_trend - 1, 0.2) * 0.2)
+        return max(0, min(1, strength * 10))
+
+    def _get_default_market_analysis(self):
+        return {
+            'overall_is_main_uptrend': False,
+            'overall_trend_strength': 0.5,
+            'market_status': '未知',
+            'detailed_analysis': {}
+        }
+
+    def _get_default_sector_analysis(self):
+        return {
+            'industry': '未知',
+            'matched_sectors': [],
+            'main_sector': {'sector': '未知', 'momentum': 0.5, 'description': ''},
+            'is_sector_hot': False,
+            'resonance_score': 0.5,
+            'sector_count': 0
+        }
+
+    def _get_default_macro_analysis(self):
+        return {
+            'us_rate_cycle': {'trend': '未知', 'expected_cuts_2025': 0},
+            'domestic_policy': {'monetary_policy': '中性'},
+            'overall_macro_score': 0.5
+        }
+
+    def _get_default_fundamental_analysis(self):
+        return {
+            'company_name': '未知',
+            'business_areas': [],
+            'recent_developments': [],
+            'growth_drivers': [],
+            'risk_factors': [],
+            'investment_rating': '中性',
+            'fundamental_score': 0.5
+        }
+
+
+# ==================== 优化的预测平滑函数 ====================
+def smooth_prediction_results(prediction_df, historical_df, smooth_factor=0.3):
+    """
+    🎯 优化预测结果的平滑处理，避免剧烈波动
+    """
+    print("🔄 应用预测结果平滑处理...")
+
+    smoothed_df = prediction_df.copy()
+
+    # 获取历史数据的趋势
+    recent_trend = calculate_recent_trend(historical_df)
+
+    # 对价格序列进行平滑
+    price_columns = ['close', 'open', 'high', 'low']
+    for col in price_columns:
+        if col in smoothed_df.columns:
+            original_values = smoothed_df[col].values
+
+            # 应用移动平均平滑
+            window_size = max(3, min(7, len(original_values) // 5))
+            smoothed_values = pd.Series(original_values).rolling(
+                window=window_size, center=True, min_periods=1
+            ).mean()
+
+            # 结合历史趋势进行微调
+            trend_adjusted = smoothed_values * (1 + recent_trend * smooth_factor)
+
+            smoothed_df[col] = trend_adjusted.values
+
+    # 对成交量进行合理调整
+    if 'volume' in smoothed_df.columns:
+        hist_volume_mean = historical_df['volume'].tail(20).mean()
+        current_volume = smoothed_df['volume'].values
+
+        # 保持成交量在合理范围内
+        volume_factor = 0.8 + 0.4 * np.random.random(len(current_volume))
+        adjusted_volume = current_volume * volume_factor
+
+        # 确保成交量不会异常波动
+        volume_std = historical_df['volume'].tail(50).std()
+        volume_min = hist_volume_mean * 0.3
+        volume_max = hist_volume_mean * 3.0
+
+        smoothed_df['volume'] = np.clip(adjusted_volume, volume_min, volume_max)
+
+    print("✅ 预测结果平滑完成")
+    return smoothed_df
+
+
+def calculate_recent_trend(historical_df, lookback_days=20):
+    """
+    计算近期价格趋势
+    """
+    if len(historical_df) < lookback_days:
+        lookback_days = len(historical_df)
+
+    recent_prices = historical_df['close'].tail(lookback_days).values
+    if len(recent_prices) < 2:
+        return 0
+
+    # 计算线性回归斜率作为趋势
+    x = np.arange(len(recent_prices))
+    slope = np.polyfit(x, recent_prices, 1)[0]
+
+    # 归一化为趋势强度 (-1 到 1)
+    price_range = np.ptp(recent_prices)
+    if price_range > 0:
+        trend_strength = slope / price_range * len(recent_prices)
+    else:
+        trend_strength = 0
+
+    return np.clip(trend_strength, -0.1, 0.1)  # 限制趋势强度
+
+
+def apply_post_holiday_adjustment(prediction_df, future_dates, holiday_periods):
+    """
+    🎯 修复版：应用节后调整，避免国庆后异常下跌
+    """
+    print("🔄 应用节后日历效应调整...")
+
+    adjusted_df = prediction_df.copy()
+
+    for holiday in holiday_periods:
+        holiday_start = pd.Timestamp(holiday['start'])
+        holiday_end = pd.Timestamp(holiday['end'])
+        adjustment_days = holiday['adjustment_days']
+        effect_strength = holiday['effect_strength']
+
+        # 计算调整期结束日期
+        adjustment_end = holiday_end + timedelta(days=adjustment_days)
+
+        # 找到在节后调整期内的日期索引
+        post_holiday_indices = []
+        for i, date in enumerate(future_dates):
+            if holiday_end <= date < adjustment_end:
+                post_holiday_indices.append(i)
+
+        # 应用节后效应调整
+        if post_holiday_indices:
+            for col in ['close', 'open', 'high', 'low']:
+                if col in adjusted_df.columns:
+                    for idx in post_holiday_indices:
+                        adjusted_df.iloc[idx][col] = adjusted_df.iloc[idx][col] * (1 + effect_strength)
+
+    print("✅ 节后调整完成")
+    return adjusted_df
+
+
+# ==================== 价格合理性检查函数 ====================
+def validate_prediction_results(historical_df, prediction_df, max_price_change=0.3):
+    """
+    🎯 验证预测结果的合理性，避免异常价格波动
+    """
+    print("🔍 验证预测结果合理性...")
+
+    validated_df = prediction_df.copy()
+    current_price = historical_df['close'].iloc[-1]
+
+    # 检查价格列的合理性
+    price_columns = ['close', 'open', 'high', 'low']
+
+    for col in price_columns:
+        if col in validated_df.columns:
+            # 计算最大允许的价格变化范围
+            max_allowed_change = current_price * max_price_change
+
+            # 检查每个预测价格
+            for i in range(len(validated_df)):
+                predicted_price = validated_df[col].iloc[i]
+
+                # 如果预测价格超出合理范围，进行修正
+                if abs(predicted_price - current_price) > max_allowed_change:
+                    # 基于历史波动率进行修正
+                    correction_factor = 0.8 + 0.4 * np.random.random()
+                    corrected_price = current_price * (1 + (predicted_price / current_price - 1) * correction_factor)
+                    validated_df.iloc[i][col] = corrected_price
+
+                    print(f"⚠️  修正异常{col}价格: {predicted_price:.2f} -> {corrected_price:.2f}")
+
+    print("✅ 预测结果验证完成")
+    return validated_df
+
+
+# ==================== GUI版本预测函数 ====================
+def run_comprehensive_prediction_gui(stock_code, stock_name, data_dir, pred_days, output_dir, history_years=1,
+                                     progress_callback=None, result_callback=None):
+    """
+    GUI版本的预测函数
+    """
+
+    def update_progress(message):
+        if progress_callback:
+            progress_callback(message)
+        print(message)
+
+    def update_result(message):
+        if result_callback:
+            result_callback(message)
+        print(message)
+
+    try:
+        # 初始化市场分析器
+        market_analyzer = EnhancedMarketFactorAnalyzer()
+
+        update_progress(f"🎯 开始 {stock_name}({stock_code}) 预测流程")
+        update_progress("=" * 50)
+
+        # 1. 获取数据
+        update_progress("\n步骤1: 获取股票数据...")
+        success, csv_file_path = get_stock_data(stock_code, data_dir)
+        if not success:
+            update_result("❌ 无法获取股票数据，预测终止")
+            return False, "无法获取股票数据"
+
+        # 2. 加载模型和分词器
+        update_progress("\n步骤2: 加载Kronos模型和分词器...")
+        try:
+            tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base")
+            model = Kronos.from_pretrained("NeoQuasar/Kronos-base")
+            update_progress("✅ 模型加载完成 - 使用Kronos-base模型")
+        except Exception as e:
+            error_msg = f"❌ 模型加载失败: {e}"
+            update_result(error_msg)
+            update_progress("⚠️ 预测功能不可用，请检查模型安装")
+            return False, error_msg
+
+        # 3. 实例化预测器
+        update_progress("步骤3: 初始化预测器...")
+        predictor = KronosPredictor(model, tokenizer, device="cuda:0", max_context=512)
+        update_progress("✅ 预测器初始化完成")
+
+        # 4. 准备数据
+        update_progress("步骤4: 准备股票数据...")
+        df = prepare_stock_data(csv_file_path, stock_code, history_years)
+
+        # 5. 计算预测参数
+        update_progress("步骤5: 计算预测参数...")
+        lookback, pred_len = calculate_prediction_parameters(df, target_days=pred_days)
+
+        if pred_len <= 0:
+            update_result("❌ 数据量不足，无法进行预测")
+            return False, "数据量不足"
+
+        update_progress(f"✅ 最终参数 - 回看期: {lookback}, 预测期: {pred_len}")
+
+        # 6. 准备输入数据
+        update_progress("步骤6: 准备输入数据...")
+        x_df = df.loc[-lookback:, ['open', 'high', 'low', 'close', 'volume', 'amount']].reset_index(drop=True)
+        x_timestamp = df.loc[-lookback:, 'timestamps'].reset_index(drop=True)
+
+        # 生成未来日期 - 🎯 修复：只生成交易日
+        last_historical_date = df['timestamps'].iloc[-1]
+        future_dates = generate_trading_dates_only(last_historical_date, pred_len)
+
+        if len(future_dates) < pred_len:
+            update_progress(f"⚠️ 警告：只生成了 {len(future_dates)} 个交易日，少于请求的 {pred_len} 天")
+            pred_len = len(future_dates)
+
+        update_progress(f"输入数据形状: {x_df.shape}")
+        update_progress(f"历史数据时间范围: {x_timestamp.iloc[0]} 到 {x_timestamp.iloc[-1]}")
+        if future_dates:
+            update_progress(f"预测时间范围: {future_dates[0]} 到 {future_dates[-1]}")
+
+        # 7. 执行基础预测
+        update_progress("步骤7: 执行基础价格预测...")
+        pred_df = predictor.predict(
+            df=x_df,
+            x_timestamp=x_timestamp,
+            y_timestamp=pd.Series(future_dates),
+            pred_len=pred_len,
+            T=1.0,
+            top_p=0.9,
+            sample_count=1,
+            verbose=True
+        )
+
+        update_progress("✅ 基础预测完成")
+
+        # 🎯 新增：对基础预测进行合理性检查
+        update_progress("步骤7.2: 验证预测结果合理性...")
+        historical_df_for_validation = df.loc[-lookback:].reset_index(drop=True)
+        validated_pred_df = validate_prediction_results(historical_df_for_validation, pred_df)
+
+        # 🎯 新增：对基础预测进行平滑处理
+        update_progress("步骤7.5: 对预测结果进行平滑优化...")
+        smoothed_pred_df = smooth_prediction_results(validated_pred_df, historical_df_for_validation)
+
+        # 🎯 修复：应用节后调整（特别是国庆节后）
+        holiday_periods = [
+            {
+                'start': '2025-10-01',
+                'end': '2025-10-09',  # 国庆后第一个交易日（10月9日周四）
+                'adjustment_days': 5,
+                'effect_strength': 0.03  # 节后通常有正面效应
+            }
+        ]
+
+        adjusted_pred_df = apply_post_holiday_adjustment(smoothed_pred_df, future_dates, holiday_periods)
+
+        # 8. 使用多维度市场因素增强预测
+        update_progress("步骤8: 应用多维度市场因素增强预测...")
+        enhanced_pred_df, enhancement_info = enhance_prediction_with_market_factors(
+            df.loc[-lookback:].reset_index(drop=True),
+            adjusted_pred_df,  # 使用平滑调整后的预测结果
+            stock_code,
+            market_analyzer
+        )
+
+        # 将增强预测结果添加到信息中
+        enhancement_info['enhanced_prediction'] = enhanced_pred_df
+
+        # 9. 创建综合市场分析报告
+        update_progress("步骤9: 创建市场分析报告...")
+        market_report = create_comprehensive_market_report(enhancement_info, output_dir, stock_code)
+
+        # 10. 生成预测图表
+        update_progress("步骤10: 生成预测图表...")
+        historical_df = df.loc[-lookback:].reset_index(drop=True)
+        chart_path = plot_optimized_prediction_gui(
+            historical_df, adjusted_pred_df, enhanced_pred_df, future_dates,
+            stock_code, stock_name, output_dir, enhancement_info
+        )
+
+        # 11. 生成预测报告
+        update_progress("步骤11: 生成预测报告...")
+        if len(enhanced_pred_df) > 0:
+            current_price = historical_df['close'].iloc[-1]
+            base_predicted_price = adjusted_pred_df['close'].iloc[-1] if len(adjusted_pred_df) > 0 else current_price
+            enhanced_predicted_price = enhanced_pred_df['close'].iloc[-1]
+
+            base_change_pct = (base_predicted_price / current_price - 1) * 100
+            enhanced_change_pct = (enhanced_predicted_price / current_price - 1) * 100
+
+            # 输出预测结果
+            update_result(f"\n📈 {stock_name}({stock_code}) 预测报告")
+            update_result("=" * 50)
+            update_result(f"当前价格: {current_price:.2f} 元")
+            update_result(f"平滑预测价格: {base_predicted_price:.2f} 元 ({base_change_pct:+.2f}%)")
+            update_result(f"增强预测价格: {enhanced_predicted_price:.2f} 元 ({enhanced_change_pct:+.2f}%)")
+            update_result(f"市场因素调整因子: {enhancement_info['adjustment_factor']:.4f}")
+            update_result(f"大盘状态: {enhancement_info['market_analysis']['market_status']}")
+            update_result(f"板块共振: {enhancement_info['sector_analysis']['main_sector']['sector']}")
+            update_result(f"宏观环境: 美国{enhancement_info['macro_analysis']['us_rate_cycle']['trend']}")
+            update_result(f"公司评级: {enhancement_info['fundamental_analysis']['investment_rating']}")
+
+            # 保存详细预测数据
+            prediction_details = pd.DataFrame({
+                '日期': future_dates,
+                '平滑预测收盘价': adjusted_pred_df['close'].values if len(
+                    adjusted_pred_df) > 0 else [current_price] * len(future_dates),
+                '增强预测收盘价': enhanced_pred_df['close'].values,
+                '预测成交量': enhanced_pred_df['volume'].values
+            })
+
+            prediction_file = os.path.join(output_dir, f'{stock_code}_comprehensive_predictions.csv')
+            prediction_details.to_csv(prediction_file, index=False, encoding='utf-8-sig')
+            update_progress(f"💾 详细预测数据已保存: {prediction_file}")
+
+        update_progress(f"\n🎉 {stock_name}({stock_code}) 预测完成!")
+        update_progress(f"📊 预测图表: {chart_path}")
+
+        return True, "预测完成"
+
+    except Exception as e:
+        error_msg = f"❌ 预测过程中出现错误: {e}"
+        update_result(error_msg)
+        import traceback
+        traceback.print_exc()
+        return False, error_msg
+
+
+def enhance_prediction_with_market_factors(historical_df, prediction_df, stock_code, market_analyzer):
+    """
+    使用市场因素增强预测结果
+    """
+    print("\n🎯 使用市场因素增强预测...")
+
+    # 获取各类市场分析
+    market_analysis = market_analyzer.analyze_market_trend()
+    sector_analysis = market_analyzer.analyze_sector_resonance(stock_code)
+    macro_analysis = market_analyzer.analyze_macro_factors()
+    fundamental_analysis = market_analyzer.analyze_company_fundamentals(stock_code)
+
+    # 计算综合调整因子
+    adjustment_factor = calculate_enhanced_adjustment_factor(
+        market_analysis, sector_analysis, macro_analysis, fundamental_analysis
+    )
+
+    print(f"📈 综合调整因子: {adjustment_factor:.4f}")
+
+    # 应用调整到预测结果
+    enhanced_prediction = prediction_df.copy()
+
+    # 对价格预测进行调整
+    price_columns = ['close', 'open', 'high', 'low']
+    for col in price_columns:
+        if col in enhanced_prediction.columns:
+            enhanced_prediction[col] = enhanced_prediction[col] * adjustment_factor
+
+    # 对成交量进行调整
+    if 'volume' in enhanced_prediction.columns:
+        volume_adjustment = 1 + (adjustment_factor - 1) * 0.3
+        enhanced_prediction['volume'] = enhanced_prediction['volume'] * volume_adjustment
+
+    return enhanced_prediction, {
+        'market_analysis': market_analysis,
+        'sector_analysis': sector_analysis,
+        'macro_analysis': macro_analysis,
+        'fundamental_analysis': fundamental_analysis,
+        'adjustment_factor': adjustment_factor
+    }
+
+
+def calculate_enhanced_adjustment_factor(market_analysis, sector_analysis, macro_analysis, fundamental_analysis):
+    """
+    计算基于多维度市场因素的调整因子
+    """
+    base_factor = 1.0
+
+    # 1. 大盘趋势影响 (权重25%)
+    if market_analysis['overall_is_main_uptrend']:
+        trend_strength = market_analysis['overall_trend_strength']
+        base_factor *= (1 + trend_strength * 0.08)
+    else:
+        trend_strength = market_analysis['overall_trend_strength']
+        base_factor *= (1 + (trend_strength - 0.5) * 0.04)
+
+    # 2. 板块共振影响 (权重25%)
+    resonance_score = sector_analysis['resonance_score']
+    sector_count = sector_analysis['sector_count']
+
+    if sector_analysis['is_sector_hot']:
+        base_factor *= (1 + resonance_score * 0.06 + min(sector_count * 0.01, 0.03))
+    else:
+        base_factor *= (1 + (resonance_score - 0.5) * 0.02)
+
+    # 3. 宏观因素影响 (权重20%)
+    macro_score = macro_analysis['overall_macro_score']
+    base_factor *= (1 + (macro_score - 0.5) * 0.06)
+
+    # 4. 美国降息周期特殊影响 (权重10%)
+    us_rate_trend = macro_analysis['us_rate_cycle']['trend']
+    if us_rate_trend == '降息周期':
+        expected_cuts = macro_analysis['us_rate_cycle']['expected_cuts_2025']
+        base_factor *= (1 + expected_cuts * 0.015)
+
+    # 5. 公司基本面影响 (权重20%)
+    fundamental_score = fundamental_analysis['fundamental_score']
+    base_factor *= (1 + (fundamental_score - 0.5) * 0.08)
+
+    # 🎯 限制调整幅度在更合理范围内 (0.9 ~ 1.1)，避免过度调整
+    return max(0.9, min(1.1, base_factor))
+
+
+def create_comprehensive_market_report(enhancement_info, output_dir, stock_code):
+    """
+    创建综合市场分析报告
+    """
+    report = {
+        'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'stock_code': stock_code,
+        'market_analysis': enhancement_info['market_analysis'],
+        'sector_analysis': enhancement_info['sector_analysis'],
+        'macro_analysis': enhancement_info['macro_analysis'],
+        'fundamental_analysis': enhancement_info['fundamental_analysis'],
+        'adjustment_factor': enhancement_info['adjustment_factor']
+    }
+
+    # 保存报告
+    report_file = os.path.join(output_dir, f'{stock_code}_comprehensive_analysis_report.json')
+    with open(report_file, 'w', encoding='utf-8') as f:
+        json.dump(report, f, ensure_ascii=False, indent=2)
+
+    print(f"📋 综合分析报告已保存: {report_file}")
+    return report
+
+
+def plot_optimized_prediction_gui(historical_df, base_pred_df, enhanced_pred_df, future_trading_dates,
+                                  stock_code, stock_name, output_dir, enhancement_info=None):
+    """
+    🎯 优化版：清晰显示每个交易日的预测图表
+    """
+    ensure_output_directory(output_dir)
+
+    # 设置配色
+    colors = {
+        'historical': '#1f77b4',
+        'prediction': '#ff7f0e',
+        'enhanced': '#2ca02c',
+        'background': '#f8f9fa',
+        'grid': '#e9ecef'
+    }
+
+    # 创建图表
+    fig, ((ax1, ax2), (ax3, ax4)) = plt.subplots(2, 2, figsize=(16, 12))
+    fig.suptitle(f'{stock_name}({stock_code}) - 优化版交易日预测图表', fontsize=16, fontweight='bold')
+
+    # 设置背景色
+    fig.patch.set_facecolor('white')
+    for ax in [ax1, ax2, ax3, ax4]:
+        ax.set_facecolor(colors['background'])
+
+    # 🎯 优化1: 使用实际日期作为x轴，但只显示交易日
+    all_dates = list(historical_df['timestamps']) + future_trading_dates
+
+    # 1. 主价格图表
+    current_price = historical_df['close'].iloc[-1]
+
+    # 绘制历史价格
+    ax1.plot(historical_df['timestamps'], historical_df['close'],
+             color=colors['historical'], linewidth=2.5, label='历史价格')
+
+    # 绘制预测价格
+    if len(future_trading_dates) > 0:
+        # 绘制基础预测
+        ax1.plot(future_trading_dates, base_pred_df['close'],
+                 color=colors['prediction'], linewidth=2, label='平滑预测', linestyle='--')
+
+        # 绘制增强预测
+        ax1.plot(future_trading_dates, enhanced_pred_df['close'],
+                 color=colors['enhanced'], linewidth=2.5, label='增强预测')
+
+        # 🎯 修复：使用更安全的关键日期标记
+        mark_key_dates_safe(ax1, future_trading_dates, enhanced_pred_df)
+
+    ax1.set_ylabel('收盘价 (元)', fontsize=12, fontweight='bold')
+    ax1.legend(loc='upper left', fontsize=10)
+    ax1.grid(True, color=colors['grid'], alpha=0.7)
+    ax1.set_title(f'价格走势预测 - 当前价: {current_price:.2f}元', fontweight='bold', fontsize=13)
+
+    # 🎯 优化2: 使用每周标记，避免过于密集
+    ax1.xaxis.set_major_formatter(mdates.DateFormatter('%m-%d'))
+    ax1.xaxis.set_major_locator(mdates.WeekdayLocator(byweekday=mdates.MO, interval=2))  # 每两周一个标记
+    plt.setp(ax1.xaxis.get_majorticklabels(), rotation=45, fontsize=9)
+
+    # 2. 成交量图表
+    ax2.bar(historical_df['timestamps'], historical_df['volume'],
+            alpha=0.6, color=colors['historical'], label='历史成交量')
+
+    if len(future_trading_dates) > 0:
+        ax2.bar(future_trading_dates, enhanced_pred_df['volume'],
+                alpha=0.6, color=colors['enhanced'], label='预测成交量')
+
+    ax2.set_ylabel('成交量', fontsize=12, fontweight='bold')
+    ax2.legend(loc='upper left', fontsize=10)
+    ax2.grid(True, color=colors['grid'], alpha=0.7)
+    ax2.set_title('成交量预测', fontweight='bold', fontsize=13)
+    ax2.xaxis.set_major_formatter(mdates.DateFormatter('%m-%d'))
+    ax2.xaxis.set_major_locator(mdates.WeekdayLocator(byweekday=mdates.MO, interval=2))
+    plt.setp(ax2.xaxis.get_majorticklabels(), rotation=45, fontsize=9)
+
+    # 3. 价格变化率图表
+    ax3.plot(historical_df['timestamps'], historical_df['close'].pct_change() * 100,
+             color=colors['historical'], linewidth=1.5, label='历史涨跌幅', alpha=0.7)
+
+    if len(future_trading_dates) > 0:
+        pred_returns = enhanced_pred_df['close'].pct_change() * 100
+        ax3.plot(future_trading_dates, pred_returns,
+                 color=colors['enhanced'], linewidth=2, label='预测涨跌幅')
+
+        # 添加零线参考
+        ax3.axhline(y=0, color='red', linestyle='-', alpha=0.3, linewidth=1)
+
+    ax3.set_ylabel('日涨跌幅 (%)', fontsize=12, fontweight='bold')
+    ax3.legend(loc='upper left', fontsize=10)
+    ax3.grid(True, color=colors['grid'], alpha=0.7)
+    ax3.set_title('价格变化率分析', fontweight='bold', fontsize=13)
+    ax3.xaxis.set_major_formatter(mdates.DateFormatter('%m-%d'))
+    ax3.xaxis.set_major_locator(mdates.WeekdayLocator(byweekday=mdates.MO, interval=2))
+    plt.setp(ax3.xaxis.get_majorticklabels(), rotation=45, fontsize=9)
+
+    # 4. 市场因素分析
+    if enhancement_info:
+        factors = ['大盘趋势', '板块共振', '宏观环境', '美国降息', '基本面']
+        scores = [
+            enhancement_info['market_analysis']['overall_trend_strength'],
+            enhancement_info['sector_analysis']['resonance_score'],
+            enhancement_info['macro_analysis']['overall_macro_score'],
+            0.7 if enhancement_info['macro_analysis']['us_rate_cycle']['trend'] == '降息周期' else 0.3,
+            enhancement_info['fundamental_analysis']['fundamental_score']
+        ]
+
+        colors_bars = [colors['historical'], colors['prediction'], colors['enhanced'], '#f39c12', '#9b59b6']
+
+        bars = ax4.bar(factors, scores, color=colors_bars, alpha=0.8, edgecolor='black', linewidth=1)
+        ax4.set_ylim(0, 1)
+        ax4.set_ylabel('评分', fontsize=12, fontweight='bold')
+        ax4.set_title('市场因素评分分析', fontweight='bold', fontsize=13)
+        ax4.grid(True, alpha=0.3, axis='y')
+
+        # 在柱状图上显示具体数值
+        for i, (bar, score) in enumerate(zip(bars, scores)):
+            height = bar.get_height()
+            ax4.text(bar.get_x() + bar.get_width() / 2., height + 0.02,
+                     f'{score:.2f}', ha='center', va='bottom', fontsize=10, fontweight='bold')
+
+        # 添加平均线
+        avg_score = np.mean(scores)
+        ax4.axhline(y=avg_score, color='red', linestyle='--', alpha=0.7,
+                    label=f'平均分: {avg_score:.2f}')
+        ax4.legend(loc='upper right', fontsize=9)
+
+    plt.tight_layout()
+
+    # 保存图片
+    chart_filename = os.path.join(output_dir, f'{stock_code}_optimized_prediction.png')
+    plt.savefig(chart_filename, dpi=300, bbox_inches='tight', facecolor='white')
+    plt.close()
+
+    print(f"📊 优化版预测图表已保存: {chart_filename}")
+    return chart_filename
+
+
+def mark_key_dates_safe(ax, future_dates, pred_df):
+    """
+    🎯 安全版：标记关键日期和价格点，避免类型错误
+    """
+    if len(future_dates) == 0 or len(pred_df) == 0:
+        return
+
+    try:
+        # 重置索引确保使用整数索引
+        pred_df_reset = pred_df.reset_index(drop=True)
+
+        # 获取最高点和最低点的整数索引
+        if hasattr(pred_df_reset['close'], 'idxmax'):
+            max_idx = pred_df_reset['close'].idxmax()
+            min_idx = pred_df_reset['close'].idxmin()
+        else:
+            # 备用方法
+            max_idx = np.argmax(pred_df_reset['close'].values)
+            min_idx = np.argmin(pred_df_reset['close'].values)
+
+        # 确保索引在有效范围内
+        max_idx = min(int(max_idx), len(future_dates) - 1)
+        min_idx = min(int(min_idx), len(future_dates) - 1)
+
+        # 标记最高点
+        if 0 <= max_idx < len(future_dates):
+            max_price = pred_df_reset['close'].iloc[max_idx]
+            ax.plot(future_dates[max_idx], max_price,
+                    'v', color='red', markersize=8, label=f'最高点: {max_price:.2f}')
+
+        # 标记最低点
+        if 0 <= min_idx < len(future_dates):
+            min_price = pred_df_reset['close'].iloc[min_idx]
+            ax.plot(future_dates[min_idx], min_price,
+                    '^', color='green', markersize=8, label=f'最低点: {min_price:.2f}')
+
+        # 标记预测结束点
+        if len(future_dates) > 0:
+            final_price = pred_df_reset['close'].iloc[-1]
+            ax.plot(future_dates[-1], final_price,
+                    's', color='blue', markersize=6, label=f'最终预测: {final_price:.2f}')
+
+    except Exception as e:
+        print(f"⚠️ 标记关键日期时出现错误: {e}")
+        # 如果出错，跳过标记但不影响整体流程
+
+
+# ==================== 主函数 ====================
+def main():
+    """主函数：启动GUI界面"""
+    root = tk.Tk()
+    app = StockPredictorGUI(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
+
+
+================================================================================
+FILE: Kronos-master\examples\prediction_wo_vol_example.py
+SIZE: 1918
+SHA256: C388097DAE8AF34014FD7006D4B7CD69B7657937B0FD2833E2AE0557404CFE10
+================================================================================
+import pandas as pd
+import matplotlib.pyplot as plt
+import sys
+sys.path.append("../")
+from model import Kronos, KronosTokenizer, KronosPredictor
+
+
+def plot_prediction(kline_df, pred_df):
+    pred_df.index = kline_df.index[-pred_df.shape[0]:]
+    sr_close = kline_df['close']
+    sr_pred_close = pred_df['close']
+    sr_close.name = 'Ground Truth'
+    sr_pred_close.name = "Prediction"
+
+    close_df = pd.concat([sr_close, sr_pred_close], axis=1)
+
+    fig, ax = plt.subplots(1, 1, figsize=(8, 4))
+
+    ax.plot(close_df['Ground Truth'], label='Ground Truth', color='blue', linewidth=1.5)
+    ax.plot(close_df['Prediction'], label='Prediction', color='red', linewidth=1.5)
+    ax.set_ylabel('Close Price', fontsize=14)
+    ax.legend(loc='lower left', fontsize=12)
+    ax.grid(True)
+
+    plt.tight_layout()
+    plt.show()
+
+
+# 1. Load Model and Tokenizer
+tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base")
+model = Kronos.from_pretrained("NeoQuasar/Kronos-small")
+
+# 2. Instantiate Predictor
+predictor = KronosPredictor(model, tokenizer, device="cuda:0", max_context=512)
+
+# 3. Prepare Data
+df = pd.read_csv("./data/XSHG_5min_600977.csv")
+df['timestamps'] = pd.to_datetime(df['timestamps'])
+
+lookback = 400
+pred_len = 120
+
+x_df = df.loc[:lookback-1, ['open', 'high', 'low', 'close']]
+x_timestamp = df.loc[:lookback-1, 'timestamps']
+y_timestamp = df.loc[lookback:lookback+pred_len-1, 'timestamps']
+
+# 4. Make Prediction
+pred_df = predictor.predict(
+    df=x_df,
+    x_timestamp=x_timestamp,
+    y_timestamp=y_timestamp,
+    pred_len=pred_len,
+    T=1.0,
+    top_p=0.9,
+    sample_count=1,
+    verbose=True
+)
+
+# 5. Visualize Results
+print("Forecasted Data Head:")
+print(pred_df.head())
+
+# Combine historical and forecasted data for plotting
+kline_df = df.loc[:lookback+pred_len-1]
+
+# visualize
+plot_prediction(kline_df, pred_df)
+
+
+
+
+================================================================================
+FILE: Kronos-master\examples\run_backtest_kronos.py
+SIZE: 16811
+SHA256: 3BB7865D4B9F87CCE16FE6A4BE7D660F51176AC6A635139A3110089836F0AA83
+================================================================================
+# run_backtest.py
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import os
+from datetime import datetime, timedelta
+import warnings
+
+warnings.filterwarnings('ignore')
+
+# 设置中文字体
+plt.rcParams['font.sans-serif'] = ['SimHei']
+plt.rcParams['axes.unicode_minus'] = False
+
+
+class KronosBacktester:
+    """
+    Kronos模型回测类
+    """
+
+    def __init__(self, data_dir, model_dir, initial_capital=100000):
+        """
+        初始化回测器
+
+        参数:
+        data_dir: 数据目录
+        model_dir: 模型预测结果目录
+        initial_capital: 初始资金
+        """
+        self.data_dir = data_dir
+        self.model_dir = model_dir
+        self.initial_capital = initial_capital
+        self.results = {}
+
+    def load_historical_data(self, stock_code):
+        """
+        加载历史数据
+        """
+        csv_file = os.path.join(self.data_dir, f"{stock_code}_stock_data.csv")
+        if not os.path.exists(csv_file):
+            raise FileNotFoundError(f"数据文件不存在: {csv_file}")
+
+        df = pd.read_csv(csv_file, encoding='utf-8-sig')
+
+        # 检查列名并标准化
+        column_mapping = {
+            '日期': 'date',
+            '开盘价': 'open',
+            '最高价': 'high',
+            '最低价': 'low',
+            '收盘价': 'close',
+            '成交量': 'volume',
+            '成交额': 'amount'
+        }
+
+        # 重命名列
+        for old_col, new_col in column_mapping.items():
+            if old_col in df.columns:
+                df = df.rename(columns={old_col: new_col})
+
+        df['date'] = pd.to_datetime(df['date'])
+        df.set_index('date', inplace=True)
+        df = df.sort_index()
+
+        print(f"✅ 加载历史数据: {len(df)} 条记录")
+        print(f"时间范围: {df.index.min()} 到 {df.index.max()}")
+
+        return df
+
+    def load_predictions(self, stock_code):
+        """
+        加载模型预测结果
+        """
+        # 尝试不同的预测文件命名
+        pred_files = [
+            os.path.join(self.model_dir, f"{stock_code}_kronos_predictions.csv"),
+            os.path.join(self.model_dir, f"{stock_code}_detailed_predictions.csv"),
+            os.path.join(self.model_dir, f"{stock_code}_predictions.csv")
+        ]
+
+        pred_df = None
+        for pred_file in pred_files:
+            if os.path.exists(pred_file):
+                pred_df = pd.read_csv(pred_file, encoding='utf-8-sig')
+                print(f"✅ 找到预测文件: {pred_file}")
+                break
+
+        if pred_df is None:
+            raise FileNotFoundError(f"未找到预测文件，请检查目录: {self.model_dir}")
+
+        # 标准化列名
+        column_mapping = {
+            '日期': 'date',
+            '预测收盘价': 'predicted_close',
+            '收盘价': 'predicted_close',
+            '预测成交量': 'predicted_volume',
+            '成交量': 'predicted_volume'
+        }
+
+        for old_col, new_col in column_mapping.items():
+            if old_col in pred_df.columns:
+                pred_df = pred_df.rename(columns={old_col: new_col})
+
+        pred_df['date'] = pd.to_datetime(pred_df['date'])
+        pred_df.set_index('date', inplace=True)
+        pred_df = pred_df.sort_index()
+
+        print(f"✅ 加载预测数据: {len(pred_df)} 条记录")
+        print(f"预测时间范围: {pred_df.index.min()} 到 {pred_df.index.max()}")
+
+        return pred_df
+
+    def align_data(self, hist_df, pred_df):
+        """
+        对齐历史数据和预测数据的时间范围
+        """
+        # 找到历史数据的最后日期
+        last_hist_date = hist_df.index.max()
+
+        # 筛选预测数据，从历史数据结束后开始
+        pred_df_aligned = pred_df[pred_df.index > last_hist_date]
+
+        if len(pred_df_aligned) == 0:
+            # 如果没有未来的预测数据，使用所有预测数据
+            pred_df_aligned = pred_df.copy()
+            print("⚠️ 警告：预测数据没有未来的日期，使用所有预测数据")
+
+        print(f"✅ 数据对齐: 历史数据结束于 {last_hist_date}, 预测数据从 {pred_df_aligned.index.min()} 开始")
+
+        return pred_df_aligned
+
+    def calculate_trading_signals(self, hist_df, pred_df, threshold=0.02):
+        """
+        计算交易信号
+        """
+        # 对齐数据
+        pred_df = self.align_data(hist_df, pred_df)
+
+        # 合并历史数据和预测数据
+        combined = pd.concat([
+            hist_df[['close']].rename(columns={'close': 'actual'}),
+            pred_df[['predicted_close']].rename(columns={'predicted_close': 'predicted'})
+        ], axis=1)
+
+        # 计算预测收益率
+        combined['pred_return'] = combined['predicted'].pct_change()
+
+        # 生成交易信号
+        combined['signal'] = 0
+        combined['signal'] = np.where(combined['pred_return'] > threshold, 1,  # 买入信号
+                                      np.where(combined['pred_return'] < -threshold, -1, 0))  # 卖出信号
+
+        # 过滤信号：避免频繁交易
+        combined['position'] = combined['signal'].replace(to_replace=0, method='ffill').fillna(0)
+
+        return combined
+
+    def run_backtest(self, combined_df):
+        """
+        运行回测
+        """
+        # 初始化资金和持仓
+        capital = self.initial_capital
+        position = 0
+        trades = []
+
+        # 回测记录
+        backtest_results = pd.DataFrame(index=combined_df.index)
+        backtest_results['capital'] = capital
+        backtest_results['position'] = 0
+        backtest_results['returns'] = 0.0
+        backtest_results['price'] = combined_df['actual'].combine_first(combined_df['predicted'])
+
+        for i, (date, row) in enumerate(combined_df.iterrows()):
+            current_price = row['actual'] if not pd.isna(row['actual']) else row['predicted']
+            signal = row['position']
+
+            # 跳过无效价格
+            if pd.isna(current_price):
+                continue
+
+            # 执行交易
+            if i > 0:  # 从第二天开始
+                prev_position = backtest_results['position'].iloc[i - 1] if i > 0 else 0
+
+                # 平仓信号
+                if prev_position != 0 and signal == 0:
+                    # 平仓
+                    capital = position * current_price
+                    position = 0
+                    trades.append({
+                        'date': date,
+                        'action': 'SELL',
+                        'price': current_price,
+                        'shares': prev_position,
+                        'capital': capital
+                    })
+
+                # 开仓信号
+                elif prev_position == 0 and signal != 0:
+                    # 计算可买股数（假设全仓交易）
+                    shares = int(capital / current_price)
+                    if shares > 0:
+                        position = shares * signal
+                        capital -= shares * current_price
+                        trades.append({
+                            'date': date,
+                            'action': 'BUY',
+                            'price': current_price,
+                            'shares': shares * signal,
+                            'capital': capital
+                        })
+
+            # 更新持仓市值
+            portfolio_value = capital + position * current_price
+
+            # 记录结果
+            backtest_results.loc[date, 'capital'] = portfolio_value
+            backtest_results.loc[date, 'position'] = position
+            backtest_results.loc[date, 'price'] = current_price
+
+            # 计算日收益率
+            if i > 0:
+                prev_value = backtest_results['capital'].iloc[i - 1]
+                if prev_value > 0:
+                    backtest_results.loc[date, 'returns'] = (portfolio_value - prev_value) / prev_value
+
+        return backtest_results, trades
+
+    def calculate_metrics(self, backtest_results, trades):
+        """
+        计算回测指标
+        """
+        returns = backtest_results['returns'].replace([np.inf, -np.inf], np.nan).dropna()
+
+        if len(returns) == 0:
+            return {
+                '总收益率': 0,
+                '年化收益率': 0,
+                '波动率': 0,
+                '夏普比率': 0,
+                '最大回撤': 0,
+                '胜率': 0,
+                '平均交易收益': 0,
+                '交易次数': 0,
+                '最终资金': self.initial_capital
+            }
+
+        total_return = (backtest_results['capital'].iloc[-1] - self.initial_capital) / self.initial_capital
+        annual_return = (1 + total_return) ** (252 / len(returns)) - 1
+
+        # 波动率
+        volatility = returns.std() * np.sqrt(252)
+
+        # 夏普比率（假设无风险利率为3%）
+        risk_free_rate = 0.03
+        sharpe_ratio = (annual_return - risk_free_rate) / volatility if volatility > 0 else 0
+
+        # 最大回撤
+        cumulative_returns = (1 + returns).cumprod()
+        peak = cumulative_returns.expanding().max()
+        drawdown = (cumulative_returns - peak) / peak
+        max_drawdown = drawdown.min()
+
+        # 交易统计
+        trade_returns = []
+        buy_trades = [t for t in trades if t['action'] == 'BUY']
+        sell_trades = [t for t in trades if t['action'] == 'SELL']
+
+        for i in range(min(len(buy_trades), len(sell_trades))):
+            buy = buy_trades[i]
+            sell = sell_trades[i]
+            trade_return = (sell['price'] - buy['price']) / buy['price']
+            trade_returns.append(trade_return)
+
+        win_rate = len([r for r in trade_returns if r > 0]) / len(trade_returns) if trade_returns else 0
+        avg_trade_return = np.mean(trade_returns) if trade_returns else 0
+
+        metrics = {
+            '总收益率': total_return,
+            '年化收益率': annual_return,
+            '波动率': volatility,
+            '夏普比率': sharpe_ratio,
+            '最大回撤': max_drawdown,
+            '胜率': win_rate,
+            '平均交易收益': avg_trade_return,
+            '交易次数': len(trades),
+            '最终资金': backtest_results['capital'].iloc[-1]
+        }
+
+        return metrics
+
+    def plot_backtest_results(self, backtest_results, metrics, stock_code, output_dir):
+        """
+        绘制回测结果图表
+        """
+        fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(15, 12))
+
+        # 1. 资金曲线
+        ax1.plot(backtest_results.index, backtest_results['capital'],
+                 linewidth=2, label='策略资金曲线', color='#1f77b4')
+        ax1.axhline(y=self.initial_capital, color='red', linestyle='--',
+                    label=f'初始资金 ({self.initial_capital:,.0f}元)')
+        ax1.set_ylabel('资金 (元)', fontsize=12)
+        ax1.legend()
+        ax1.grid(True, alpha=0.3)
+        ax1.set_title(f'{stock_code} Kronos模型回测结果', fontsize=14, fontweight='bold')
+
+        # 2. 收益率曲线
+        cumulative_returns = (1 + backtest_results['returns'].fillna(0)).cumprod()
+        ax2.plot(backtest_results.index, cumulative_returns,
+                 linewidth=2, label='策略累计收益', color='#2ca02c')
+
+        # 基准收益（买入持有）
+        price_returns = backtest_results['price'].pct_change().fillna(0)
+        benchmark_returns = (1 + price_returns).cumprod()
+        ax2.plot(backtest_results.index, benchmark_returns,
+                 linewidth=2, label='基准收益（买入持有）', color='#ff7f0e', alpha=0.7)
+
+        ax2.set_ylabel('累计收益', fontsize=12)
+        ax2.legend()
+        ax2.grid(True, alpha=0.3)
+
+        # 3. 回撤曲线
+        peak = cumulative_returns.expanding().max()
+        drawdown = (cumulative_returns - peak) / peak
+        ax3.fill_between(backtest_results.index, drawdown, 0,
+                         alpha=0.3, color='red', label='回撤')
+        ax3.set_ylabel('回撤', fontsize=12)
+        ax3.set_xlabel('日期', fontsize=12)
+        ax3.legend()
+        ax3.grid(True, alpha=0.3)
+
+        # 添加指标文本
+        metrics_text = (
+            f"总收益率: {metrics['总收益率']:.2%}\n"
+            f"年化收益率: {metrics['年化收益率']:.2%}\n"
+            f"夏普比率: {metrics['夏普比率']:.2f}\n"
+            f"最大回撤: {metrics['最大回撤']:.2%}\n"
+            f"胜率: {metrics['胜率']:.2%}\n"
+            f"交易次数: {metrics['交易次数']}\n"
+            f"最终资金: {metrics['最终资金']:,.0f}元"
+        )
+
+        ax1.text(0.02, 0.98, metrics_text, transform=ax1.transAxes, fontsize=10,
+                 verticalalignment='top', bbox=dict(boxstyle="round,pad=0.3",
+                                                    facecolor="lightyellow", alpha=0.8))
+
+        plt.tight_layout()
+
+        # 保存图表
+        os.makedirs(output_dir, exist_ok=True)
+        chart_file = os.path.join(output_dir, f'{stock_code}_backtest_results.png')
+        plt.savefig(chart_file, dpi=300, bbox_inches='tight')
+        print(f"📊 回测图表已保存: {chart_file}")
+
+        plt.show()
+
+    def run_complete_backtest(self, stock_code, output_dir, threshold=0.02):
+        """
+        运行完整的回测流程
+        """
+        print(f"🎯 开始 {stock_code} 回测分析")
+        print("=" * 50)
+
+        try:
+            # 1. 加载数据
+            print("步骤1: 加载历史数据和预测数据...")
+            hist_df = self.load_historical_data(stock_code)
+            pred_df = self.load_predictions(stock_code)
+
+            # 2. 计算交易信号
+            print("步骤2: 计算交易信号...")
+            combined_df = self.calculate_trading_signals(hist_df, pred_df, threshold)
+
+            # 3. 运行回测
+            print("步骤3: 运行回测...")
+            backtest_results, trades = self.run_backtest(combined_df)
+
+            # 4. 计算指标
+            print("步骤4: 计算回测指标...")
+            metrics = self.calculate_metrics(backtest_results, trades)
+
+            # 5. 绘制结果
+            print("步骤5: 生成回测图表...")
+            self.plot_backtest_results(backtest_results, metrics, stock_code, output_dir)
+
+            # 6. 打印详细报告
+            print("\n" + "=" * 70)
+            print(f"📊 {stock_code} 回测报告")
+            print("=" * 70)
+            for key, value in metrics.items():
+                if isinstance(value, float):
+                    if '率' in key or '收益' in key or '回撤' in key:
+                        print(f"  {key}: {value:.2%}")
+                    else:
+                        print(f"  {key}: {value:.2f}")
+                else:
+                    print(f"  {key}: {value}")
+
+            print(f"\n交易记录 (共{len(trades)}次交易):")
+            for i, trade in enumerate(trades[-10:], 1):  # 显示最后10次交易
+                print(f"  交易{i}: {trade['date'].strftime('%Y-%m-%d')} "
+                      f"{trade['action']} {abs(trade['shares'])}股 @ {trade['price']:.2f}元")
+
+            return metrics, backtest_results, trades
+
+        except Exception as e:
+            print(f"❌ 回测过程中出现错误: {e}")
+            import traceback
+            traceback.print_exc()
+            return None, None, None
+
+
+def main():
+    """
+    主函数：运行Kronos模型回测
+    """
+    # 配置参数
+    BACKTEST_CONFIG = {
+        "stock_code": "000831",  # 要回测的股票代码
+        "data_dir": r"D:\lianghuajiaoyi\Kronos\examples\data",  # 历史数据目录
+        "model_dir": r"D:\lianghuajiaoyi\Kronos\examples\yuce",  # 模型预测结果目录
+        "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\backtest",  # 回测结果输出目录
+        "initial_capital": 100000,  # 初始资金
+        "threshold": 0.02  # 交易阈值（2%）
+    }
+
+    print("🤖 Kronos模型回测系统")
+    print("=" * 50)
+    print(f"回测股票: {BACKTEST_CONFIG['stock_code']}")
+    print(f"初始资金: {BACKTEST_CONFIG['initial_capital']:,.0f}元")
+    print(f"交易阈值: {BACKTEST_CONFIG['threshold']:.1%}")
+    print()
+
+    # 创建回测器并运行
+    backtester = KronosBacktester(
+        data_dir=BACKTEST_CONFIG["data_dir"],
+        model_dir=BACKTEST_CONFIG["model_dir"],
+        initial_capital=BACKTEST_CONFIG["initial_capital"]
+    )
+
+    metrics, results, trades = backtester.run_complete_backtest(
+        stock_code=BACKTEST_CONFIG["stock_code"],
+        output_dir=BACKTEST_CONFIG["output_dir"],
+        threshold=BACKTEST_CONFIG["threshold"]
+    )
+
+    if metrics:
+        print(f"\n✅ {BACKTEST_CONFIG['stock_code']} 回测完成!")
+        print(f"📁 结果保存在: {BACKTEST_CONFIG['output_dir']}")
+
+
+if __name__ == "__main__":
+    main()
+
+
+================================================================================
+FILE: Kronos-master\examples\yuce\000021_comprehensive_analysis_report.json
+SIZE: 1793
+SHA256: 2766B78AB57A57BD2B8C3057C6397299B276F4E0145876909858CA68834E6759
+================================================================================
+{
+  "timestamp": "2025-10-10 16:09:38",
+  "stock_code": "000021",
+  "market_analysis": {
+    "overall_is_main_uptrend": false,
+    "overall_trend_strength": 0.5,
+    "market_status": "未知",
+    "detailed_analysis": {}
+  },
+  "sector_analysis": {
+    "industry": "消费电子",
+    "matched_sectors": [],
+    "main_sector": {
+      "sector": "传统行业",
+      "momentum": 0.5,
+      "description": "无热门概念"
+    },
+    "is_sector_hot": false,
+    "resonance_score": 0.5,
+    "sector_count": 0
+  },
+  "macro_analysis": {
+    "us_rate_cycle": {
+      "current_rate": 4.25,
+      "trend": "降息周期",
+      "recent_cut": "2025年9月降息25个基点",
+      "expected_cuts_2025": 2,
+      "expected_cuts_2026": 2,
+      "impact_on_emerging_markets": "positive",
+      "usd_index_support": 95.0,
+      "analysis": "美联储开启宽松周期，利好全球流动性"
+    },
+    "domestic_policy": {
+      "monetary_policy": "稳健偏松",
+      "fiscal_policy": "积极财政",
+      "market_liquidity": "合理充裕",
+      "industrial_policy": "设备更新、以旧换新",
+      "employment_policy": "稳就业政策加力",
+      "analysis": "政策组合拳发力，经济稳中向好"
+    },
+    "industry_policy": {
+      "robot_policy": "机器人产业政策支持",
+      "chip_policy": "国产替代加速推进",
+      "AI_policy": "人工智能发展规划",
+      "low_altitude": "低空经济发展规划"
+    },
+    "global_liquidity_outlook": "改善",
+    "overall_macro_score": 0.75
+  },
+  "fundamental_analysis": {
+    "company_name": "未知",
+    "business_areas": [],
+    "recent_developments": [],
+    "growth_drivers": [],
+    "risk_factors": [],
+    "investment_rating": "中性",
+    "fundamental_score": 0.5
+  },
+  "adjustment_factor": 1.04545
 }
 
-export function mockCandles() {
-  S.candles = [];
-  let p = S.last || 83000;
-  const now = Math.floor(Date.now() / 1000);
-  const st = TF_SEC[S.tf] || 900;
 
-  for (let i = 100; i >= 0; i--) {
-    const o = p;
-    const ch = (Math.random() - 0.5) * p * 0.004;
-    const c = o + ch;
-    const h = Math.max(o, c) * (1 + Math.random() * 0.0015);
-    const l = Math.min(o, c) * (1 - Math.random() * 0.0015);
-    S.candles.push({ time: now - i * st, open: o, high: h, low: l, close: c });
-    p = c;
-  }
+================================================================================
+FILE: Kronos-master\examples\yuce\002354_comprehensive_analysis_report.json
+SIZE: 1796
+SHA256: 37E98F985F88B75839097C48E5DB9F5065F9FCE9C77EF90B073C9FA64FC86704
+================================================================================
+{
+  "timestamp": "2025-10-01 01:55:50",
+  "stock_code": "002354",
+  "market_analysis": {
+    "overall_is_main_uptrend": false,
+    "overall_trend_strength": 0.5,
+    "market_status": "未知",
+    "detailed_analysis": {}
+  },
+  "sector_analysis": {
+    "industry": "互联网服务",
+    "matched_sectors": [],
+    "main_sector": {
+      "sector": "传统行业",
+      "momentum": 0.5,
+      "description": "无热门概念"
+    },
+    "is_sector_hot": false,
+    "resonance_score": 0.5,
+    "sector_count": 0
+  },
+  "macro_analysis": {
+    "us_rate_cycle": {
+      "current_rate": 4.25,
+      "trend": "降息周期",
+      "recent_cut": "2025年9月降息25个基点",
+      "expected_cuts_2025": 2,
+      "expected_cuts_2026": 2,
+      "impact_on_emerging_markets": "positive",
+      "usd_index_support": 95.0,
+      "analysis": "美联储开启宽松周期，利好全球流动性"
+    },
+    "domestic_policy": {
+      "monetary_policy": "稳健偏松",
+      "fiscal_policy": "积极财政",
+      "market_liquidity": "合理充裕",
+      "industrial_policy": "设备更新、以旧换新",
+      "employment_policy": "稳就业政策加力",
+      "analysis": "政策组合拳发力，经济稳中向好"
+    },
+    "industry_policy": {
+      "robot_policy": "机器人产业政策支持",
+      "chip_policy": "国产替代加速推进",
+      "AI_policy": "人工智能发展规划",
+      "low_altitude": "低空经济发展规划"
+    },
+    "global_liquidity_outlook": "改善",
+    "overall_macro_score": 0.75
+  },
+  "fundamental_analysis": {
+    "company_name": "未知",
+    "business_areas": [],
+    "recent_developments": [],
+    "growth_drivers": [],
+    "risk_factors": [],
+    "investment_rating": "中性",
+    "fundamental_score": 0.5
+  },
+  "adjustment_factor": 1.04545
+}
 
-  if (S.series) {
-    try {
-      const bars = (S.candles||[]).map(sanitizeBar).filter(Boolean);
-      if (bars.length) S.series.setData(bars);
-    } catch (e) { console.warn('[candles] setData', e); }
-    S.chart.timeScale().setVisibleLogicalRange({
-      from: S.candles.length - 60,
-      to:   S.candles.length + 2
-    });
-  }
+
+================================================================================
+FILE: Kronos-master\examples\yuce\300207_comprehensive_analysis_report.json
+SIZE: 2022
+SHA256: 62F479820C239F01BE909A08E1CFFCBCDAA6441AE236E10413BD6D6696714AF6
+================================================================================
+{
+  "timestamp": "2025-10-01 01:54:37",
+  "stock_code": "300207",
+  "market_analysis": {
+    "overall_is_main_uptrend": false,
+    "overall_trend_strength": 0.5,
+    "market_status": "未知",
+    "detailed_analysis": {}
+  },
+  "sector_analysis": {
+    "industry": "电池",
+    "matched_sectors": [
+      {
+        "sector": "新能源",
+        "momentum": 0.6,
+        "limit_up_stocks": 8,
+        "is_active": true,
+        "description": "光伏、储能"
+      }
+    ],
+    "main_sector": {
+      "sector": "新能源",
+      "momentum": 0.6,
+      "limit_up_stocks": 8,
+      "is_active": true,
+      "description": "光伏、储能"
+    },
+    "is_sector_hot": true,
+    "resonance_score": 0.6,
+    "sector_count": 1
+  },
+  "macro_analysis": {
+    "us_rate_cycle": {
+      "current_rate": 4.25,
+      "trend": "降息周期",
+      "recent_cut": "2025年9月降息25个基点",
+      "expected_cuts_2025": 2,
+      "expected_cuts_2026": 2,
+      "impact_on_emerging_markets": "positive",
+      "usd_index_support": 95.0,
+      "analysis": "美联储开启宽松周期，利好全球流动性"
+    },
+    "domestic_policy": {
+      "monetary_policy": "稳健偏松",
+      "fiscal_policy": "积极财政",
+      "market_liquidity": "合理充裕",
+      "industrial_policy": "设备更新、以旧换新",
+      "employment_policy": "稳就业政策加力",
+      "analysis": "政策组合拳发力，经济稳中向好"
+    },
+    "industry_policy": {
+      "robot_policy": "机器人产业政策支持",
+      "chip_policy": "国产替代加速推进",
+      "AI_policy": "人工智能发展规划",
+      "low_altitude": "低空经济发展规划"
+    },
+    "global_liquidity_outlook": "改善",
+    "overall_macro_score": 0.75
+  },
+  "fundamental_analysis": {
+    "company_name": "未知",
+    "business_areas": [],
+    "recent_developments": [],
+    "growth_drivers": [],
+    "risk_factors": [],
+    "investment_rating": "中性",
+    "fundamental_score": 0.5
+  },
+  "adjustment_factor": 1.0935407000000001
+}
+
+
+================================================================================
+FILE: Kronos-master\examples\yuce\600580_comprehensive_analysis_report.json
+SIZE: 2937
+SHA256: 2578DDB7C39ADE879F277AD87070AE619CC4D0E3EEC7086279A2A2DF4E9225FF
+================================================================================
+{
+  "timestamp": "2025-10-01 01:53:45",
+  "stock_code": "600580",
+  "market_analysis": {
+    "overall_is_main_uptrend": false,
+    "overall_trend_strength": 0.5,
+    "market_status": "未知",
+    "detailed_analysis": {}
+  },
+  "sector_analysis": {
+    "industry": "电机",
+    "matched_sectors": [
+      {
+        "sector": "机器人",
+        "momentum": 0.85,
+        "limit_up_stocks": 18,
+        "is_active": true,
+        "description": "人形机器人、工业自动化"
+      },
+      {
+        "sector": "低空经济",
+        "momentum": 0.7,
+        "limit_up_stocks": 10,
+        "is_active": true,
+        "description": "无人机、eVTOL"
+      }
+    ],
+    "main_sector": {
+      "sector": "机器人",
+      "momentum": 0.85,
+      "limit_up_stocks": 18,
+      "is_active": true,
+      "description": "人形机器人、工业自动化"
+    },
+    "is_sector_hot": true,
+    "resonance_score": 0.7749999999999999,
+    "sector_count": 2
+  },
+  "macro_analysis": {
+    "us_rate_cycle": {
+      "current_rate": 4.25,
+      "trend": "降息周期",
+      "recent_cut": "2025年9月降息25个基点",
+      "expected_cuts_2025": 2,
+      "expected_cuts_2026": 2,
+      "impact_on_emerging_markets": "positive",
+      "usd_index_support": 95.0,
+      "analysis": "美联储开启宽松周期，利好全球流动性"
+    },
+    "domestic_policy": {
+      "monetary_policy": "稳健偏松",
+      "fiscal_policy": "积极财政",
+      "market_liquidity": "合理充裕",
+      "industrial_policy": "设备更新、以旧换新",
+      "employment_policy": "稳就业政策加力",
+      "analysis": "政策组合拳发力，经济稳中向好"
+    },
+    "industry_policy": {
+      "robot_policy": "机器人产业政策支持",
+      "chip_policy": "国产替代加速推进",
+      "AI_policy": "人工智能发展规划",
+      "low_altitude": "低空经济发展规划"
+    },
+    "global_liquidity_outlook": "改善",
+    "overall_macro_score": 0.75
+  },
+  "fundamental_analysis": {
+    "company_name": "卧龙电驱",
+    "business_areas": [
+      "工业电机",
+      "机器人关键部件",
+      "航空电机",
+      "新能源汽车驱动"
+    ],
+    "recent_developments": [
+      "与智元机器人实现双向持股，推进具身智能机器人技术研发",
+      "成立浙江龙飞电驱，专注航空电机业务",
+      "发布AI外骨骼机器人及灵巧手",
+      "布局高爆发关节模组、伺服驱动器等人形机器人关键部件"
+    ],
+    "growth_drivers": [
+      "设备更新政策推动工业电机需求",
+      "机器人产业快速发展",
+      "低空经济政策支持",
+      "出海战略加速"
+    ],
+    "risk_factors": [
+      "机器人业务营收占比仅2.71%，占比较低",
+      "工业需求景气度波动",
+      "原料价格波动风险"
+    ],
+    "investment_rating": "积极关注",
+    "fundamental_score": 0.7
+  },
+  "adjustment_factor": 1.1
+}
+
+
+================================================================================
+FILE: Kronos-master\examples\yuce\historical_backtest.py
+SIZE: 14807
+SHA256: 0F8DBD415B1621D844BCA702C73F42F3F482CE325846A3E3E71BE8A86BE5DB77
+================================================================================
+# historical_backtest.py
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import os
+from datetime import datetime, timedelta
+import warnings
+
+warnings.filterwarnings('ignore')
+
+# 设置中文字体
+plt.rcParams['font.sans-serif'] = ['SimHei']
+plt.rcParams['axes.unicode_minus'] = False
+
+
+class HistoricalBacktester:
+    """
+    历史回测类：用历史数据验证模型预测效果
+    """
+
+    def __init__(self, data_dir, initial_capital=100000):
+        self.data_dir = data_dir
+        self.initial_capital = initial_capital
+
+    def load_historical_data(self, stock_code):
+        """加载历史数据"""
+        csv_file = os.path.join(self.data_dir, f"{stock_code}_stock_data.csv")
+        if not os.path.exists(csv_file):
+            raise FileNotFoundError(f"数据文件不存在: {csv_file}")
+
+        df = pd.read_csv(csv_file, encoding='utf-8-sig')
+
+        # 标准化列名
+        column_mapping = {
+            '日期': 'date',
+            '开盘价': 'open',
+            '最高价': 'high',
+            '最低价': 'low',
+            '收盘价': 'close',
+            '成交量': 'volume',
+            '成交额': 'amount'
+        }
+
+        for old_col, new_col in column_mapping.items():
+            if old_col in df.columns:
+                df = df.rename(columns={old_col: new_col})
+
+        df['date'] = pd.to_datetime(df['date'])
+        df.set_index('date', inplace=True)
+        df = df.sort_index()
+
+        print(f"✅ 加载历史数据: {len(df)} 条记录")
+        print(f"时间范围: {df.index.min()} 到 {df.index.max()}")
+
+        return df
+
+    def simulate_model_prediction(self, df, lookback_days=60, pred_days=30):
+        """
+        模拟模型预测：使用历史数据进行"预测"，然后与实际结果对比
+        """
+        results = []
+
+        # 从数据中选取多个时间点进行"预测"
+        test_points = range(lookback_days, len(df) - pred_days, pred_days)
+
+        for start_idx in test_points:
+            # 模拟预测：使用前lookback_days天数据"预测"后pred_days天
+            historical_data = df.iloc[start_idx - lookback_days:start_idx]
+            actual_future = df.iloc[start_idx:start_idx + pred_days]
+
+            # 简单的预测策略（这里应该替换为您的实际模型预测）
+            # 这里使用移动平均作为示例预测
+            pred_close = self.simple_prediction(historical_data, pred_days)
+
+            # 记录结果
+            for i in range(min(len(pred_close), len(actual_future))):
+                results.append({
+                    'date': actual_future.index[i],
+                    'actual_close': actual_future['close'].iloc[i],
+                    'predicted_close': pred_close[i],
+                    'lookback_start': historical_data.index[0],
+                    'prediction_date': historical_data.index[-1]
+                })
+
+        return pd.DataFrame(results)
+
+    def simple_prediction(self, historical_data, pred_days):
+        """简单的预测方法（示例）"""
+        # 使用移动平均 + 随机波动作为预测
+        last_price = historical_data['close'].iloc[-1]
+        avg_volatility = historical_data['close'].pct_change().std()
+
+        predictions = []
+        current_price = last_price
+
+        for _ in range(pred_days):
+            # 模拟价格变化（正态分布）
+            change = np.random.normal(0, avg_volatility)
+            current_price = current_price * (1 + change)
+            predictions.append(current_price)
+
+        return predictions
+
+    def calculate_prediction_accuracy(self, results_df):
+        """计算预测准确率"""
+        results_df['error'] = results_df['predicted_close'] - results_df['actual_close']
+        results_df['error_pct'] = results_df['error'] / results_df['actual_close']
+        results_df['abs_error_pct'] = abs(results_df['error_pct'])
+
+        accuracy_metrics = {
+            '平均绝对误差率': results_df['abs_error_pct'].mean(),
+            '预测准确率': (results_df['abs_error_pct'] < 0.05).mean(),  # 误差小于5%算准确
+            '方向准确率': (np.sign(results_df['predicted_close'].diff()) ==
+                           np.sign(results_df['actual_close'].diff())).mean(),
+            '相关系数': results_df['predicted_close'].corr(results_df['actual_close'])
+        }
+
+        return accuracy_metrics
+
+    def run_trading_strategy(self, results_df, threshold=0.03):
+        """基于预测结果运行交易策略"""
+        capital = self.initial_capital
+        position = 0
+        trades = []
+        portfolio_values = []
+
+        # 按日期排序
+        results_df = results_df.sort_index()
+
+        for date, row in results_df.iterrows():
+            current_price = row['actual_close']
+            predicted_price = row['predicted_close']
+            predicted_return = (predicted_price - current_price) / current_price
+
+            # 交易逻辑
+            if position == 0 and predicted_return > threshold:
+                # 买入信号
+                shares = int(capital / current_price)
+                if shares > 0:
+                    position = shares
+                    capital -= shares * current_price
+                    trades.append({
+                        'date': date,
+                        'action': 'BUY',
+                        'price': current_price,
+                        'shares': shares,
+                        'reason': f'预测上涨{predicted_return:.2%}'
+                    })
+
+            elif position > 0 and predicted_return < -threshold:
+                # 卖出信号
+                capital += position * current_price
+                trades.append({
+                    'date': date,
+                    'action': 'SELL',
+                    'price': current_price,
+                    'shares': position,
+                    'reason': f'预测下跌{predicted_return:.2%}'
+                })
+                position = 0
+
+            # 计算当前资产总值
+            portfolio_value = capital + position * current_price
+            portfolio_values.append({
+                'date': date,
+                'portfolio_value': portfolio_value,
+                'position': position,
+                'price': current_price
+            })
+
+        return pd.DataFrame(portfolio_values), trades
+
+    def calculate_performance(self, portfolio_df, trades):
+        """计算策略表现"""
+        portfolio_df = portfolio_df.set_index('date')
+        returns = portfolio_df['portfolio_value'].pct_change().dropna()
+
+        total_return = (portfolio_df['portfolio_value'].iloc[-1] - self.initial_capital) / self.initial_capital
+
+        if len(returns) > 0:
+            annual_return = (1 + total_return) ** (252 / len(returns)) - 1
+            volatility = returns.std() * np.sqrt(252)
+            sharpe_ratio = (annual_return - 0.03) / volatility if volatility > 0 else 0
+
+            # 最大回撤
+            cumulative = (1 + returns).cumprod()
+            peak = cumulative.expanding().max()
+            drawdown = (cumulative - peak) / peak
+            max_drawdown = drawdown.min()
+        else:
+            annual_return = 0
+            volatility = 0
+            sharpe_ratio = 0
+            max_drawdown = 0
+
+        # 买入持有策略对比
+        buy_hold_return = (portfolio_df['price'].iloc[-1] - portfolio_df['price'].iloc[0]) / portfolio_df['price'].iloc[
+            0]
+
+        performance = {
+            '策略总收益': total_return,
+            '策略年化收益': annual_return,
+            '买入持有收益': buy_hold_return,
+            '波动率': volatility,
+            '夏普比率': sharpe_ratio,
+            '最大回撤': max_drawdown,
+            '交易次数': len(trades),
+            '最终资金': portfolio_df['portfolio_value'].iloc[-1],
+            '超额收益': total_return - buy_hold_return
+        }
+
+        return performance
+
+    def plot_comparison(self, results_df, portfolio_df, stock_code, output_dir):
+        """绘制预测对比图表"""
+        fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(15, 12))
+
+        # 1. 价格预测对比
+        ax1.plot(results_df.index, results_df['actual_close'],
+                 label='实际价格', color='blue', linewidth=2)
+        ax1.plot(results_df.index, results_df['predicted_close'],
+                 label='预测价格', color='red', linestyle='--', alpha=0.7)
+        ax1.set_ylabel('价格 (元)')
+        ax1.legend()
+        ax1.set_title(f'{stock_code} - 价格预测 vs 实际走势', fontsize=14, fontweight='bold')
+        ax1.grid(True, alpha=0.3)
+
+        # 2. 预测误差
+        ax2.bar(results_df.index, results_df['error_pct'] * 100,
+                alpha=0.6, color='orange')
+        ax2.axhline(y=0, color='black', linestyle='-', linewidth=1)
+        ax2.set_ylabel('预测误差 (%)')
+        ax2.set_title('预测误差分析')
+        ax2.grid(True, alpha=0.3)
+
+        # 3. 策略表现
+        ax3.plot(portfolio_df['date'], portfolio_df['portfolio_value'],
+                 label='策略资金曲线', color='green', linewidth=2)
+        ax3.axhline(y=self.initial_capital, color='red', linestyle='--',
+                    label=f'初始资金 ({self.initial_capital:,.0f}元)')
+
+        # 买入持有对比
+        initial_shares = self.initial_capital / portfolio_df['price'].iloc[0]
+        buy_hold_values = portfolio_df['price'] * initial_shares
+        ax3.plot(portfolio_df['date'], buy_hold_values,
+                 label='买入持有策略', color='blue', linestyle=':', alpha=0.7)
+
+        ax3.set_ylabel('资金 (元)')
+        ax3.set_xlabel('日期')
+        ax3.legend()
+        ax3.set_title('策略表现对比')
+        ax3.grid(True, alpha=0.3)
+
+        plt.tight_layout()
+
+        # 保存图表
+        os.makedirs(output_dir, exist_ok=True)
+        chart_file = os.path.join(output_dir, f'{stock_code}_historical_backtest.png')
+        plt.savefig(chart_file, dpi=300, bbox_inches='tight')
+        print(f"📊 历史回测图表已保存: {chart_file}")
+
+        plt.show()
+
+    def run_complete_backtest(self, stock_code, output_dir, lookback_days=60, pred_days=30, threshold=0.03):
+        """运行完整的历史回测"""
+        print(f"🎯 开始 {stock_code} 历史回测分析")
+        print("=" * 60)
+
+        try:
+            # 1. 加载历史数据
+            print("步骤1: 加载历史数据...")
+            df = self.load_historical_data(stock_code)
+
+            # 2. 模拟模型预测
+            print("步骤2: 模拟模型预测...")
+            results_df = self.simulate_model_prediction(df, lookback_days, pred_days)
+
+            # 3. 计算预测准确率
+            print("步骤3: 计算预测准确率...")
+            accuracy_metrics = self.calculate_prediction_accuracy(results_df)
+
+            # 4. 运行交易策略
+            print("步骤4: 运行交易策略...")
+            portfolio_df, trades = self.run_trading_strategy(results_df, threshold)
+
+            # 5. 计算策略表现
+            print("步骤5: 计算策略表现...")
+            performance = self.calculate_performance(portfolio_df, trades)
+
+            # 6. 绘制结果
+            print("步骤6: 生成回测图表...")
+            self.plot_comparison(results_df, portfolio_df, stock_code, output_dir)
+
+            # 7. 打印报告
+            print("\n" + "=" * 70)
+            print(f"📊 {stock_code} 历史回测报告")
+            print("=" * 70)
+
+            print("\n🔍 预测准确率分析:")
+            for metric, value in accuracy_metrics.items():
+                if isinstance(value, float):
+                    print(f"  {metric}: {value:.2%}")
+                else:
+                    print(f"  {metric}: {value:.4f}")
+
+            print("\n💰 策略表现分析:")
+            for metric, value in performance.items():
+                if isinstance(value, float):
+                    if '收益' in metric or '回撤' in metric:
+                        print(f"  {metric}: {value:.2%}")
+                    else:
+                        print(f"  {metric}: {value:.4f}")
+                else:
+                    print(f"  {metric}: {value}")
+
+            print(f"\n📈 交易统计:")
+            print(f"  总交易次数: {len(trades)}")
+            print(f"  买入次数: {len([t for t in trades if t['action'] == 'BUY'])}")
+            print(f"  卖出次数: {len([t for t in trades if t['action'] == 'SELL'])}")
+
+            if len(trades) > 0:
+                print(f"\n最近5次交易:")
+                for trade in trades[-5:]:
+                    print(f"  {trade['date'].strftime('%Y-%m-%d')} {trade['action']} "
+                          f"{trade['shares']}股 @ {trade['price']:.2f}元 - {trade['reason']}")
+
+            return accuracy_metrics, performance, results_df
+
+        except Exception as e:
+            print(f"❌ 回测过程中出现错误: {e}")
+            import traceback
+            traceback.print_exc()
+            return None, None, None
+
+
+def main():
+    """主函数"""
+    # 配置参数
+    BACKTEST_CONFIG = {
+        "stock_code": "300418",
+        "data_dir": r"D:\lianghuajiaoyi\Kronos\examples\data",
+        "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\historical_backtest",
+        "initial_capital": 100000,
+        "lookback_days": 60,  # 使用60天历史数据
+        "pred_days": 30,  # 预测30天
+        "threshold": 0.03  # 3%的交易阈值
+    }
+
+    print("🤖 Kronos模型历史回测系统")
+    print("=" * 50)
+    print(f"回测股票: {BACKTEST_CONFIG['stock_code']}")
+    print(f"回看天数: {BACKTEST_CONFIG['lookback_days']}天")
+    print(f"预测天数: {BACKTEST_CONFIG['pred_days']}天")
+    print(f"初始资金: {BACKTEST_CONFIG['initial_capital']:,.0f}元")
+    print()
+
+    # 创建回测器并运行
+    backtester = HistoricalBacktester(
+        data_dir=BACKTEST_CONFIG["data_dir"],
+        initial_capital=BACKTEST_CONFIG["initial_capital"]
+    )
+
+    accuracy, performance, results = backtester.run_complete_backtest(
+        stock_code=BACKTEST_CONFIG["stock_code"],
+        output_dir=BACKTEST_CONFIG["output_dir"],
+        lookback_days=BACKTEST_CONFIG["lookback_days"],
+        pred_days=BACKTEST_CONFIG["pred_days"],
+        threshold=BACKTEST_CONFIG["threshold"]
+    )
+
+    if accuracy and performance:
+        print(f"\n✅ {BACKTEST_CONFIG['stock_code']} 历史回测完成!")
+
+        # 简单结论
+        if performance['超额收益'] > 0:
+            print("🎉 结论: 模型策略跑赢了买入持有策略!")
+        else:
+            print("⚠️ 结论: 模型策略未能跑赢买入持有策略。")
+
+        print(f"📁 详细结果保存在: {BACKTEST_CONFIG['output_dir']}")
+
+
+if __name__ == "__main__":
+    main()
+
+
+================================================================================
+FILE: Kronos-master\examples\yuce\market_analysis_report.json
+SIZE: 1084
+SHA256: 0A5F35048AE70A83FE2E8D463C9CEC190576CD6828BBA4F33779B8423D88B689
+================================================================================
+{
+  "timestamp": "2025-09-30 22:45:36",
+  "market_analysis": {
+    "is_main_uptrend": false,
+    "trend_strength": 0.5,
+    "market_status": "未知",
+    "support_level": null,
+    "resistance_level": null
+  },
+  "sector_analysis": {
+    "industry": "电机",
+    "sector_momentum": 0.5,
+    "sector_limit_up_count": 0,
+    "is_sector_hot": false,
+    "resonance_score": 0.35
+  },
+  "macro_analysis": {
+    "us_rate_cycle": {
+      "current_rate": 4.25,
+      "trend": "降息周期",
+      "expected_cuts_2025": 2,
+      "expected_cuts_2026": 2,
+      "impact_on_emerging_markets": "positive",
+      "usd_index_support": 95.0
+    },
+    "domestic_policy": {
+      "monetary_policy": "宽松",
+      "fiscal_policy": "积极",
+      "market_liquidity": "充足",
+      "holiday_effect": {
+        "effect": "节前震荡，节后上涨概率大",
+        "historical_win_rate": 0.8,
+        "expected_return": 0.0227,
+        "period": "节后5个交易日"
+      }
+    },
+    "global_liquidity_outlook": "改善",
+    "overall_macro_score": 0.7
+  },
+  "adjustment_factor": 1.00776
+}
+
+
+================================================================================
+FILE: Kronos-master\finetune\config.py
+SIZE: 6247
+SHA256: 9368111B74A20D133C3DAA591EF6DB39EBA97AA6EE7FB27481CB08217B489D7A
+================================================================================
+import os
+
+class Config:
+    """
+    Configuration class for the entire project.
+    """
+
+    def __init__(self):
+        # =================================================================
+        # Data & Feature Parameters
+        # =================================================================
+        # TODO: Update this path to your Qlib data directory.
+        self.qlib_data_path = "~/.qlib/qlib_data/cn_data"
+        self.instrument = 'csi300'
+
+        # Overall time range for data loading from Qlib.
+        self.dataset_begin_time = "2011-01-01"
+        self.dataset_end_time = '2025-06-05'
+
+        # Sliding window parameters for creating samples.
+        self.lookback_window = 90  # Number of past time steps for input.
+        self.predict_window = 10  # Number of future time steps for prediction.
+        self.max_context = 512  # Maximum context length for the model.
+
+        # Features to be used from the raw data.
+        self.feature_list = ['open', 'high', 'low', 'close', 'vol', 'amt']
+        # Time-based features to be generated.
+        self.time_feature_list = ['minute', 'hour', 'weekday', 'day', 'month']
+
+        # =================================================================
+        # Dataset Splitting & Paths
+        # =================================================================
+        # Note: The validation/test set starts earlier than the training/validation set ends
+        # to account for the `lookback_window`.
+        self.train_time_range = ["2011-01-01", "2022-12-31"]
+        self.val_time_range = ["2022-09-01", "2024-06-30"]
+        self.test_time_range = ["2024-04-01", "2025-06-05"]
+        self.backtest_time_range = ["2024-07-01", "2025-06-05"]
+
+        # TODO: Directory to save the processed, pickled datasets.
+        self.dataset_path = "./data/processed_datasets"
+
+        # =================================================================
+        # Training Hyperparameters
+        # =================================================================
+        self.clip = 5.0  # Clipping value for normalized data to prevent outliers.
+
+        self.epochs = 30
+        self.log_interval = 100  # Log training status every N batches.
+        self.batch_size = 50  # Batch size per GPU.
+
+        # Number of samples to draw for one "epoch" of training/validation.
+        # This is useful for large datasets where a true epoch is too long.
+        self.n_train_iter = 2000 * self.batch_size
+        self.n_val_iter = 400 * self.batch_size
+
+        # Learning rates for different model components.
+        self.tokenizer_learning_rate = 2e-4
+        self.predictor_learning_rate = 4e-5
+
+        # Gradient accumulation to simulate a larger batch size.
+        self.accumulation_steps = 1
+
+        # AdamW optimizer parameters.
+        self.adam_beta1 = 0.9
+        self.adam_beta2 = 0.95
+        self.adam_weight_decay = 0.1
+
+        # Miscellaneous
+        self.seed = 100  # Global random seed for reproducibility.
+
+        # =================================================================
+        # Experiment Logging & Saving
+        # =================================================================
+        self.use_comet = True # Set to False if you don't want to use Comet ML
+        self.comet_config = {
+            # It is highly recommended to load secrets from environment variables
+            # for security purposes. Example: os.getenv("COMET_API_KEY")
+            "api_key": "YOUR_COMET_API_KEY",
+            "project_name": "Kronos-Finetune-Demo",
+            "workspace": "your_comet_workspace" # TODO: Change to your Comet ML workspace name
+        }
+        self.comet_tag = 'finetune_demo'
+        self.comet_name = 'finetune_demo'
+
+        # Base directory for saving model checkpoints and results.
+        # Using a general 'outputs' directory is a common practice.
+        self.save_path = "./outputs/models"
+        self.tokenizer_save_folder_name = 'finetune_tokenizer_demo'
+        self.predictor_save_folder_name = 'finetune_predictor_demo'
+        self.backtest_save_folder_name = 'finetune_backtest_demo'
+
+        # Path for backtesting results.
+        self.backtest_result_path = "./outputs/backtest_results"
+
+        # =================================================================
+        # Model & Checkpoint Paths
+        # =================================================================
+        # TODO: Update these paths to your pretrained model locations.
+        # These can be local paths or Hugging Face Hub model identifiers.
+        self.pretrained_tokenizer_path = "path/to/your/Kronos-Tokenizer-base"
+        self.pretrained_predictor_path = "path/to/your/Kronos-small"
+
+        # Paths to the fine-tuned models, derived from the save_path.
+        # These will be generated automatically during training.
+        self.finetuned_tokenizer_path = f"{self.save_path}/{self.tokenizer_save_folder_name}/checkpoints/best_model"
+        self.finetuned_predictor_path = f"{self.save_path}/{self.predictor_save_folder_name}/checkpoints/best_model"
+
+        # =================================================================
+        # Backtesting Parameters
+        # =================================================================
+        self.backtest_n_symbol_hold = 50  # Number of symbols to hold in the portfolio.
+        self.backtest_n_symbol_drop = 5  # Number of symbols to drop from the pool.
+        self.backtest_hold_thresh = 5  # Minimum holding period for a stock.
+        self.inference_T = 0.6
+        self.inference_top_p = 0.9
+        self.inference_top_k = 0
+        self.inference_sample_count = 5
+        self.backtest_batch_size = 1000
+        self.backtest_benchmark = self._set_benchmark(self.instrument)
+
+    def _set_benchmark(self, instrument):
+        dt_benchmark = {
+            'csi800': "SH000906",
+            'csi1000': "SH000852",
+            'csi300': "SH000300",
+        }
+        if instrument in dt_benchmark:
+            return dt_benchmark[instrument]
+        else:
+            raise ValueError(f"Benchmark not defined for instrument: {instrument}")
+
+
+
+================================================================================
+FILE: Kronos-master\finetune\dataset.py
+SIZE: 5434
+SHA256: 774A37A3003FF2DE31C078DA53F4DCBD068FC45C56ADA0D7B5A4BEFF4381B225
+================================================================================
+import pickle
+import random
+import numpy as np
+import torch
+from torch.utils.data import Dataset
+from config import Config
+
+
+class QlibDataset(Dataset):
+    """
+    A PyTorch Dataset for handling Qlib financial time series data.
+
+    This dataset pre-computes all possible start indices for sliding windows
+    and then randomly samples from them during training/validation.
+
+    Args:
+        data_type (str): The type of dataset to load, either 'train' or 'val'.
+
+    Raises:
+        ValueError: If `data_type` is not 'train' or 'val'.
+    """
+
+    def __init__(self, data_type: str = 'train'):
+        self.config = Config()
+        if data_type not in ['train', 'val']:
+            raise ValueError("data_type must be 'train' or 'val'")
+        self.data_type = data_type
+
+        # Use a dedicated random number generator for sampling to avoid
+        # interfering with other random processes (e.g., in model initialization).
+        self.py_rng = random.Random(self.config.seed)
+
+        # Set paths and number of samples based on the data type.
+        if data_type == 'train':
+            self.data_path = f"{self.config.dataset_path}/train_data.pkl"
+            self.n_samples = self.config.n_train_iter
+        else:
+            self.data_path = f"{self.config.dataset_path}/val_data.pkl"
+            self.n_samples = self.config.n_val_iter
+
+        with open(self.data_path, 'rb') as f:
+            self.data = pickle.load(f)
+
+        self.window = self.config.lookback_window + self.config.predict_window + 1
+
+        self.symbols = list(self.data.keys())
+        self.feature_list = self.config.feature_list
+        self.time_feature_list = self.config.time_feature_list
+
+        # Pre-compute all possible (symbol, start_index) pairs.
+        self.indices = []
+        print(f"[{data_type.upper()}] Pre-computing sample indices...")
+        for symbol in self.symbols:
+            df = self.data[symbol].reset_index()
+            series_len = len(df)
+            num_samples = series_len - self.window + 1
+
+            if num_samples > 0:
+                # Generate time features and store them directly in the dataframe.
+                df['minute'] = df['datetime'].dt.minute
+                df['hour'] = df['datetime'].dt.hour
+                df['weekday'] = df['datetime'].dt.weekday
+                df['day'] = df['datetime'].dt.day
+                df['month'] = df['datetime'].dt.month
+                # Keep only necessary columns to save memory.
+                self.data[symbol] = df[self.feature_list + self.time_feature_list]
+
+                # Add all valid starting indices for this symbol to the global list.
+                for i in range(num_samples):
+                    self.indices.append((symbol, i))
+
+        # The effective dataset size is the minimum of the configured iterations
+        # and the total number of available samples.
+        self.n_samples = min(self.n_samples, len(self.indices))
+        print(f"[{data_type.upper()}] Found {len(self.indices)} possible samples. Using {self.n_samples} per epoch.")
+
+    def set_epoch_seed(self, epoch: int):
+        """
+        Sets a new seed for the random sampler for each epoch. This is crucial
+        for reproducibility in distributed training.
+
+        Args:
+            epoch (int): The current epoch number.
+        """
+        epoch_seed = self.config.seed + epoch
+        self.py_rng.seed(epoch_seed)
+
+    def __len__(self) -> int:
+        """Returns the number of samples per epoch."""
+        return self.n_samples
+
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
+        
+        # Select a random sample from the entire pool of indices.
+        random_idx = self.py_rng.randint(0, len(self.indices) - 1)
+        symbol, start_idx = self.indices[random_idx]
+
+        # Extract the sliding window from the dataframe.
+        df = self.data[symbol]
+        end_idx = start_idx + self.window
+        win_df = df.iloc[start_idx:end_idx]
+
+        # Separate main features and time features.
+        x = win_df[self.feature_list].values.astype(np.float32)
+        x_stamp = win_df[self.time_feature_list].values.astype(np.float32)
+
+        # Normalize the window. Mean and std are calculated strictly on the
+        # lookback window (past data) to prevent future data leakage.
+        past_len = self.config.lookback_window
+        past_x = x[:past_len]
+
+        x_mean = np.mean(past_x, axis=0)
+        x_std  = np.std(past_x, axis=0)
+
+        # Apply normalization and robust clipping to the entire sequence
+        x = (x - x_mean) / (x_std + 1e-5)
+        x = np.clip(x, -self.config.clip, self.config.clip)
+
+        # Convert to PyTorch tensors.
+        x_tensor = torch.from_numpy(x)
+        x_stamp_tensor = torch.from_numpy(x_stamp)
+
+        return x_tensor, x_stamp_tensor
+
+
+if __name__ == '__main__':
+    # Example usage and verification.
+    print("Creating training dataset instance...")
+    train_dataset = QlibDataset(data_type='train')
+
+    print(f"Dataset length: {len(train_dataset)}")
+
+    if len(train_dataset) > 0:
+        try_x, try_x_stamp = train_dataset[100]  # Index 100 is ignored.
+        print(f"Sample feature shape: {try_x.shape}")
+        print(f"Sample time feature shape: {try_x_stamp.shape}")
+    else:
+        print("Dataset is empty.")
+
+
+
+================================================================================
+FILE: Kronos-master\finetune\qlib_data_preprocess.py
+SIZE: 5645
+SHA256: D699CA8E1FFCF0110670C1A89C1795AD77FFD0AD11851D24A9A9984C56FD221B
+================================================================================
+import os
+import pickle
+import numpy as np
+import pandas as pd
+import qlib
+from qlib.config import REG_CN
+from qlib.data import D
+from qlib.data.dataset.loader import QlibDataLoader
+from tqdm import trange
+
+from config import Config
+
+
+class QlibDataPreprocessor:
+    """
+    A class to handle the loading, processing, and splitting of Qlib financial data.
+    """
+
+    def __init__(self):
+        """Initializes the preprocessor with configuration and data fields."""
+        self.config = Config()
+        self.data_fields = ['open', 'close', 'high', 'low', 'volume', 'vwap']
+        self.data = {}  # A dictionary to store processed data for each symbol.
+
+    def initialize_qlib(self):
+        """Initializes the Qlib environment."""
+        print("Initializing Qlib...")
+        qlib.init(provider_uri=self.config.qlib_data_path, region=REG_CN)
+
+    def load_qlib_data(self):
+        """
+        Loads raw data from Qlib, processes it symbol by symbol, and stores
+        it in the `self.data` attribute.
+        """
+        print("Loading and processing data from Qlib...")
+        data_fields_qlib = ['$' + f for f in self.data_fields]
+        cal: np.ndarray = D.calendar()
+
+        # Determine the actual start and end times to load, including buffer for lookback and predict windows.
+        start_index = cal.searchsorted(pd.Timestamp(self.config.dataset_begin_time))
+        end_index = cal.searchsorted(pd.Timestamp(self.config.dataset_end_time))
+
+        # Check if start_index lookbackw_window will cause negative index
+        adjusted_start_index = max(start_index - self.config.lookback_window, 0)
+        real_start_time = cal[adjusted_start_index]
+
+        # Check if end_index exceeds the range of the array
+        if end_index >= len(cal):
+            end_index = len(cal) - 1
+        elif cal[end_index] != pd.Timestamp(self.config.dataset_end_time):
+            end_index -= 1
+
+        # Check if end_index+predictw_window will exceed the range of the array
+        adjusted_end_index = min(end_index + self.config.predict_window, len(cal) - 1)
+        real_end_time = cal[adjusted_end_index]
+
+        # Load data using Qlib's data loader.
+        data_df = QlibDataLoader(config=data_fields_qlib).load(
+            self.config.instrument, real_start_time, real_end_time
+        )
+        data_df = data_df.stack().unstack(level=1)  # Reshape for easier access.
+
+        symbol_list = list(data_df.columns)
+        for i in trange(len(symbol_list), desc="Processing Symbols"):
+            symbol = symbol_list[i]
+            symbol_df = data_df[symbol]
+
+            # Pivot the table to have features as columns and datetime as index.
+            symbol_df = symbol_df.reset_index().rename(columns={'level_1': 'field'})
+            symbol_df = pd.pivot(symbol_df, index='datetime', columns='field', values=symbol)
+            symbol_df = symbol_df.rename(columns={f'${field}': field for field in self.data_fields})
+
+            # Calculate amount and select final features.
+            symbol_df['vol'] = symbol_df['volume']
+            symbol_df['amt'] = (symbol_df['open'] + symbol_df['high'] + symbol_df['low'] + symbol_df['close']) / 4 * symbol_df['vol']
+            symbol_df = symbol_df[self.config.feature_list]
+
+            # Filter out symbols with insufficient data.
+            symbol_df = symbol_df.dropna()
+            if len(symbol_df) < self.config.lookback_window + self.config.predict_window + 1:
+                continue
+
+            self.data[symbol] = symbol_df
+
+    def prepare_dataset(self):
+        """
+        Splits the loaded data into train, validation, and test sets and saves them to disk.
+        """
+        print("Splitting data into train, validation, and test sets...")
+        train_data, val_data, test_data = {}, {}, {}
+
+        symbol_list = list(self.data.keys())
+        for i in trange(len(symbol_list), desc="Preparing Datasets"):
+            symbol = symbol_list[i]
+            symbol_df = self.data[symbol]
+
+            # Define time ranges from config.
+            train_start, train_end = self.config.train_time_range
+            val_start, val_end = self.config.val_time_range
+            test_start, test_end = self.config.test_time_range
+
+            # Create boolean masks for each dataset split.
+            train_mask = (symbol_df.index >= train_start) & (symbol_df.index <= train_end)
+            val_mask = (symbol_df.index >= val_start) & (symbol_df.index <= val_end)
+            test_mask = (symbol_df.index >= test_start) & (symbol_df.index <= test_end)
+
+            # Apply masks to create the final datasets.
+            train_data[symbol] = symbol_df[train_mask]
+            val_data[symbol] = symbol_df[val_mask]
+            test_data[symbol] = symbol_df[test_mask]
+
+        # Save the datasets using pickle.
+        os.makedirs(self.config.dataset_path, exist_ok=True)
+        with open(f"{self.config.dataset_path}/train_data.pkl", 'wb') as f:
+            pickle.dump(train_data, f)
+        with open(f"{self.config.dataset_path}/val_data.pkl", 'wb') as f:
+            pickle.dump(val_data, f)
+        with open(f"{self.config.dataset_path}/test_data.pkl", 'wb') as f:
+            pickle.dump(test_data, f)
+
+        print("Datasets prepared and saved successfully.")
+
+
+if __name__ == '__main__':
+    # This block allows the script to be run directly to perform data preprocessing.
+    preprocessor = QlibDataPreprocessor()
+    preprocessor.initialize_qlib()
+    preprocessor.load_qlib_data()
+    preprocessor.prepare_dataset()
+
+
+
+
+================================================================================
+FILE: Kronos-master\finetune\qlib_test.py
+SIZE: 15140
+SHA256: 027C04211AF371D6AC8408A0F17F4249FDEF068C6BA23A8FD46A16CA71B4E875
+================================================================================
+import os
+import sys
+import argparse
+import pickle
+from collections import defaultdict
+
+import numpy as np
+import pandas as pd
+import torch
+from torch.utils.data import Dataset, DataLoader
+from tqdm import trange, tqdm
+from matplotlib import pyplot as plt
+
+import qlib
+from qlib.config import REG_CN
+from qlib.backtest import backtest, executor, CommonInfrastructure
+from qlib.contrib.evaluate import risk_analysis
+from qlib.contrib.strategy import TopkDropoutStrategy
+from qlib.utils import flatten_dict
+from qlib.utils.time import Freq
+
+# Ensure project root is in the Python path
+sys.path.append("../")
+from config import Config
+from model.kronos import Kronos, KronosTokenizer, auto_regressive_inference
+
+
+# =================================================================================
+# 1. Data Loading and Processing for Inference
+# =================================================================================
+
+class QlibTestDataset(Dataset):
+    """
+    PyTorch Dataset for handling Qlib test data, specifically for inference.
+
+    This dataset iterates through all possible sliding windows sequentially. It also
+    yields metadata like symbol and timestamp, which are crucial for mapping
+    predictions back to the original time series.
+    """
+
+    def __init__(self, data: dict, config: Config):
+        self.data = data
+        self.config = config
+        self.window_size = config.lookback_window + config.predict_window
+        self.symbols = list(self.data.keys())
+        self.feature_list = config.feature_list
+        self.time_feature_list = config.time_feature_list
+        self.indices = []
+
+        print("Preprocessing and building indices for test dataset...")
+        for symbol in self.symbols:
+            df = self.data[symbol].reset_index()
+            # Generate time features on-the-fly
+            df['minute'] = df['datetime'].dt.minute
+            df['hour'] = df['datetime'].dt.hour
+            df['weekday'] = df['datetime'].dt.weekday
+            df['day'] = df['datetime'].dt.day
+            df['month'] = df['datetime'].dt.month
+            self.data[symbol] = df  # Store preprocessed dataframe
+
+            num_samples = len(df) - self.window_size + 1
+            if num_samples > 0:
+                for i in range(num_samples):
+                    timestamp = df.iloc[i + self.config.lookback_window - 1]['datetime']
+                    self.indices.append((symbol, i, timestamp))
+
+    def __len__(self) -> int:
+        return len(self.indices)
+
+    def __getitem__(self, idx: int):
+        symbol, start_idx, timestamp = self.indices[idx]
+        df = self.data[symbol]
+
+        context_end = start_idx + self.config.lookback_window
+        predict_end = context_end + self.config.predict_window
+
+        context_df = df.iloc[start_idx:context_end]
+        predict_df = df.iloc[context_end:predict_end]
+
+        x = context_df[self.feature_list].values.astype(np.float32)
+        x_stamp = context_df[self.time_feature_list].values.astype(np.float32)
+        y_stamp = predict_df[self.time_feature_list].values.astype(np.float32)
+
+        # Instance-level normalization, consistent with training
+        x_mean, x_std = np.mean(x, axis=0), np.std(x, axis=0)
+        x = (x - x_mean) / (x_std + 1e-5)
+        x = np.clip(x, -self.config.clip, self.config.clip)
+
+        return torch.from_numpy(x), torch.from_numpy(x_stamp), torch.from_numpy(y_stamp), symbol, timestamp
+
+
+# =================================================================================
+# 2. Backtesting Logic
+# =================================================================================
+
+class QlibBacktest:
+    """
+    A wrapper class for conducting backtesting experiments using Qlib.
+    """
+
+    def __init__(self, config: Config):
+        self.config = config
+        self.initialize_qlib()
+
+    def initialize_qlib(self):
+        """Initializes the Qlib environment."""
+        print("Initializing Qlib for backtesting...")
+        qlib.init(provider_uri=self.config.qlib_data_path, region=REG_CN)
+
+    def run_single_backtest(self, signal_series: pd.Series) -> pd.DataFrame:
+        """
+        Runs a single backtest for a given prediction signal.
+
+        Args:
+            signal_series (pd.Series): A pandas Series with a MultiIndex
+                                       (instrument, datetime) and prediction scores.
+        Returns:
+            pd.DataFrame: A DataFrame containing the performance report.
+        """
+        strategy = TopkDropoutStrategy(
+            topk=self.config.backtest_n_symbol_hold,
+            n_drop=self.config.backtest_n_symbol_drop,
+            hold_thresh=self.config.backtest_hold_thresh,
+            signal=signal_series,
+        )
+        executor_config = {
+            "time_per_step": "day",
+            "generate_portfolio_metrics": True,
+            "delay_execution": True,
+        }
+        backtest_config = {
+            "start_time": self.config.backtest_time_range[0],
+            "end_time": self.config.backtest_time_range[1],
+            "account": 100_000_000,
+            "benchmark": self.config.backtest_benchmark,
+            "exchange_kwargs": {
+                "freq": "day", "limit_threshold": 0.095, "deal_price": "open",
+                "open_cost": 0.001, "close_cost": 0.0015, "min_cost": 5,
+            },
+            "executor": executor.SimulatorExecutor(**executor_config),
+        }
+
+        portfolio_metric_dict, _ = backtest(strategy=strategy, **backtest_config)
+        analysis_freq = "{0}{1}".format(*Freq.parse("day"))
+        report, _ = portfolio_metric_dict.get(analysis_freq)
+
+        # --- Analysis and Reporting ---
+        analysis = {
+            "excess_return_without_cost": risk_analysis(report["return"] - report["bench"], freq=analysis_freq),
+            "excess_return_with_cost": risk_analysis(report["return"] - report["bench"] - report["cost"], freq=analysis_freq),
+        }
+        print("\n--- Backtest Analysis ---")
+        print("Benchmark Return:", risk_analysis(report["bench"], freq=analysis_freq), sep='\n')
+        print("\nExcess Return (w/o cost):", analysis["excess_return_without_cost"], sep='\n')
+        print("\nExcess Return (w/ cost):", analysis["excess_return_with_cost"], sep='\n')
+
+        report_df = pd.DataFrame({
+            "cum_bench": report["bench"].cumsum(),
+            "cum_return_w_cost": (report["return"] - report["cost"]).cumsum(),
+            "cum_ex_return_w_cost": (report["return"] - report["bench"] - report["cost"]).cumsum(),
+        })
+        return report_df
+
+    def run_and_plot_results(self, signals: dict[str, pd.DataFrame]):
+        """
+        Runs backtests for multiple signals and plots the cumulative return curves.
+
+        Args:
+            signals (dict[str, pd.DataFrame]): A dictionary where keys are signal names
+                                               and values are prediction DataFrames.
+        """
+        return_df, ex_return_df, bench_df = pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
+
+        for signal_name, pred_df in signals.items():
+            print(f"\nBacktesting signal: {signal_name}...")
+            pred_series = pred_df.stack()
+            pred_series.index.names = ['datetime', 'instrument']
+            pred_series = pred_series.swaplevel().sort_index()
+            report_df = self.run_single_backtest(pred_series)
+
+            return_df[signal_name] = report_df['cum_return_w_cost']
+            ex_return_df[signal_name] = report_df['cum_ex_return_w_cost']
+            if 'return' not in bench_df:
+                bench_df['return'] = report_df['cum_bench']
+
+        # Plotting results
+        fig, axes = plt.subplots(2, 1, figsize=(12, 8), sharex=True)
+        return_df.plot(ax=axes[0], title='Cumulative Return with Cost', grid=True)
+        axes[0].plot(bench_df['return'], label=self.config.instrument.upper(), color='black', linestyle='--')
+        axes[0].legend()
+        axes[0].set_ylabel("Cumulative Return")
+
+        ex_return_df.plot(ax=axes[1], title='Cumulative Excess Return with Cost', grid=True)
+        axes[1].legend()
+        axes[1].set_xlabel("Date")
+        axes[1].set_ylabel("Cumulative Excess Return")
+
+        plt.tight_layout()
+        plt.savefig("../figures/backtest_result_example.png", dpi=200)
+        plt.show()
+
+
+# =================================================================================
+# 3. Inference Logic
+# =================================================================================
+
+def load_models(config: dict) -> tuple[KronosTokenizer, Kronos]:
+    """Loads the fine-tuned tokenizer and predictor model."""
+    device = torch.device(config['device'])
+    print(f"Loading models onto device: {device}...")
+    tokenizer = KronosTokenizer.from_pretrained(config['tokenizer_path']).to(device).eval()
+    model = Kronos.from_pretrained(config['model_path']).to(device).eval()
+    return tokenizer, model
+
+
+def collate_fn_for_inference(batch):
+    """
+    Custom collate function to handle batches containing Tensors, strings, and Timestamps.
+
+    Args:
+        batch (list): A list of samples, where each sample is the tuple returned by
+                      QlibTestDataset.__getitem__.
+
+    Returns:
+        A single tuple containing the batched data.
+    """
+    # Unzip the list of samples into separate lists for each data type
+    x, x_stamp, y_stamp, symbols, timestamps = zip(*batch)
+
+    # Stack the tensors to create a batch
+    x_batch = torch.stack(x, dim=0)
+    x_stamp_batch = torch.stack(x_stamp, dim=0)
+    y_stamp_batch = torch.stack(y_stamp, dim=0)
+
+    # Return the strings and timestamps as lists
+    return x_batch, x_stamp_batch, y_stamp_batch, list(symbols), list(timestamps)
+
+
+def generate_predictions(config: dict, test_data: dict) -> dict[str, pd.DataFrame]:
+    """
+    Runs inference on the test dataset to generate prediction signals.
+
+    Args:
+        config (dict): A dictionary containing inference parameters.
+        test_data (dict): The raw test data loaded from a pickle file.
+
+    Returns:
+        A dictionary where keys are signal types (e.g., 'mean', 'last') and
+        values are DataFrames of predictions (datetime index, symbol columns).
+    """
+    tokenizer, model = load_models(config)
+    device = torch.device(config['device'])
+
+    # Use the Dataset and DataLoader for efficient batching and processing
+    dataset = QlibTestDataset(data=test_data, config=Config())
+    loader = DataLoader(
+        dataset,
+        batch_size=config['batch_size'] // config['sample_count'],
+        shuffle=False,
+        num_workers=os.cpu_count() // 2,
+        collate_fn=collate_fn_for_inference
+    )
+
+    results = defaultdict(list)
+    with torch.no_grad():
+        for x, x_stamp, y_stamp, symbols, timestamps in tqdm(loader, desc="Inference"):
+            preds = auto_regressive_inference(
+                tokenizer, model, x.to(device), x_stamp.to(device), y_stamp.to(device),
+                max_context=config['max_context'], pred_len=config['pred_len'], clip=config['clip'],
+                T=config['T'], top_k=config['top_k'], top_p=config['top_p'], sample_count=config['sample_count']
+            )
+            # You can try commenting on this line to keep the history data
+            preds = preds[:, -config['pred_len']:, :]
+
+            # The 'close' price is at index 3 in `feature_list`
+            last_day_close = x[:, -1, 3].numpy()
+            signals = {
+                'last': preds[:, -1, 3] - last_day_close,
+                'mean': np.mean(preds[:, :, 3], axis=1) - last_day_close,
+                'max': np.max(preds[:, :, 3], axis=1) - last_day_close,
+                'min': np.min(preds[:, :, 3], axis=1) - last_day_close,
+            }
+
+            for i in range(len(symbols)):
+                for sig_type, sig_values in signals.items():
+                    results[sig_type].append((timestamps[i], symbols[i], sig_values[i]))
+
+    print("Post-processing predictions into DataFrames...")
+    prediction_dfs = {}
+    for sig_type, records in results.items():
+        df = pd.DataFrame(records, columns=['datetime', 'instrument', 'score'])
+        pivot_df = df.pivot_table(index='datetime', columns='instrument', values='score')
+        prediction_dfs[sig_type] = pivot_df.sort_index()
+
+    return prediction_dfs
+
+
+# =================================================================================
+# 4. Main Execution
+# =================================================================================
+
+def main():
+    """Main function to set up config, run inference, and execute backtesting."""
+    parser = argparse.ArgumentParser(description="Run Kronos Inference and Backtesting")
+    parser.add_argument("--device", type=str, default="cuda:1", help="Device for inference (e.g., 'cuda:0', 'cpu')")
+    args = parser.parse_args()
+
+    # --- 1. Configuration Setup ---
+    base_config = Config()
+
+    # Create a dedicated dictionary for this run's configuration
+    run_config = {
+        'device': args.device,
+        'data_path': base_config.dataset_path,
+        'result_save_path': base_config.backtest_result_path,
+        'result_name': base_config.backtest_save_folder_name,
+        'tokenizer_path': base_config.finetuned_tokenizer_path,
+        'model_path': base_config.finetuned_predictor_path,
+        'max_context': base_config.max_context,
+        'pred_len': base_config.predict_window,
+        'clip': base_config.clip,
+        'T': base_config.inference_T,
+        'top_k': base_config.inference_top_k,
+        'top_p': base_config.inference_top_p,
+        'sample_count': base_config.inference_sample_count,
+        'batch_size': base_config.backtest_batch_size,
+    }
+
+    print("--- Running with Configuration ---")
+    for key, val in run_config.items():
+        print(f"{key:>20}: {val}")
+    print("-" * 35)
+
+    # --- 2. Load Data ---
+    test_data_path = os.path.join(run_config['data_path'], "test_data.pkl")
+    print(f"Loading test data from {test_data_path}...")
+    with open(test_data_path, 'rb') as f:
+        test_data = pickle.load(f)
+    print(test_data)
+    # --- 3. Generate Predictions ---
+    model_preds = generate_predictions(run_config, test_data)
+
+    # --- 4. Save Predictions ---
+    save_dir = os.path.join(run_config['result_save_path'], run_config['result_name'])
+    os.makedirs(save_dir, exist_ok=True)
+    predictions_file = os.path.join(save_dir, "predictions.pkl")
+    print(f"Saving prediction signals to {predictions_file}...")
+    with open(predictions_file, 'wb') as f:
+        pickle.dump(model_preds, f)
+
+    # --- 5. Run Backtesting ---
+    with open(predictions_file, 'rb') as f:
+        model_preds = pickle.load(f)
+
+    backtester = QlibBacktest(base_config)
+    backtester.run_and_plot_results(model_preds)
+
+
+if __name__ == '__main__':
+    main()
+
+
+
+
+
+================================================================================
+FILE: Kronos-master\finetune\train_predictor.py
+SIZE: 10026
+SHA256: B0D31D94DA98E96636326674CEF7EBC01C72D0DE8A1B9E5B27123FD258529790
+================================================================================
+import os
+import sys
+import json
+import time
+from time import gmtime, strftime
+import torch.distributed as dist
+import torch
+from torch.utils.data import DataLoader
+from torch.utils.data.distributed import DistributedSampler
+from torch.nn.parallel import DistributedDataParallel as DDP
+
+import comet_ml
+
+# Ensure project root is in path
+sys.path.append('../')
+from config import Config
+from dataset import QlibDataset
+from model.kronos import KronosTokenizer, Kronos
+# Import shared utilities
+from utils.training_utils import (
+    setup_ddp,
+    cleanup_ddp,
+    set_seed,
+    get_model_size,
+    format_time
+)
+
+
+def create_dataloaders(config: dict, rank: int, world_size: int):
+    """
+    Creates and returns distributed dataloaders for training and validation.
+
+    Args:
+        config (dict): A dictionary of configuration parameters.
+        rank (int): The global rank of the current process.
+        world_size (int): The total number of processes.
+
+    Returns:
+        tuple: (train_loader, val_loader, train_dataset, valid_dataset).
+    """
+    print(f"[Rank {rank}] Creating distributed dataloaders...")
+    train_dataset = QlibDataset('train')
+    valid_dataset = QlibDataset('val')
+    print(f"[Rank {rank}] Train dataset size: {len(train_dataset)}, Validation dataset size: {len(valid_dataset)}")
+
+    train_sampler = DistributedSampler(train_dataset, num_replicas=world_size, rank=rank, shuffle=True)
+    val_sampler = DistributedSampler(valid_dataset, num_replicas=world_size, rank=rank, shuffle=False)
+
+    train_loader = DataLoader(
+        train_dataset, batch_size=config['batch_size'], sampler=train_sampler,
+        num_workers=config.get('num_workers', 2), pin_memory=True, drop_last=True
+    )
+    val_loader = DataLoader(
+        valid_dataset, batch_size=config['batch_size'], sampler=val_sampler,
+        num_workers=config.get('num_workers', 2), pin_memory=True, drop_last=False
+    )
+    return train_loader, val_loader, train_dataset, valid_dataset
+
+
+def train_model(model, tokenizer, device, config, save_dir, logger, rank, world_size):
+    """
+    The main training and validation loop for the predictor.
+    """
+    start_time = time.time()
+    if rank == 0:
+        effective_bs = config['batch_size'] * world_size
+        print(f"Effective BATCHSIZE per GPU: {config['batch_size']}, Total: {effective_bs}")
+
+    train_loader, val_loader, train_dataset, valid_dataset = create_dataloaders(config, rank, world_size)
+
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=config['predictor_learning_rate'],
+        betas=(config['adam_beta1'], config['adam_beta2']),
+        weight_decay=config['adam_weight_decay']
+    )
+    scheduler = torch.optim.lr_scheduler.OneCycleLR(
+        optimizer, max_lr=config['predictor_learning_rate'],
+        steps_per_epoch=len(train_loader), epochs=config['epochs'],
+        pct_start=0.03, div_factor=10
+    )
+
+    best_val_loss = float('inf')
+    dt_result = {}
+    batch_idx_global = 0
+
+    for epoch_idx in range(config['epochs']):
+        epoch_start_time = time.time()
+        model.train()
+        train_loader.sampler.set_epoch(epoch_idx)
+
+        train_dataset.set_epoch_seed(epoch_idx * 10000 + rank)
+        valid_dataset.set_epoch_seed(0)
+
+        for i, (batch_x, batch_x_stamp) in enumerate(train_loader):
+            batch_x = batch_x.to(device, non_blocking=True)
+            batch_x_stamp = batch_x_stamp.to(device, non_blocking=True)
+
+            # Tokenize input data on-the-fly
+            with torch.no_grad():
+                token_seq_0, token_seq_1 = tokenizer.encode(batch_x, half=True)
+
+            # Prepare inputs and targets for the language model
+            token_in = [token_seq_0[:, :-1], token_seq_1[:, :-1]]
+            token_out = [token_seq_0[:, 1:], token_seq_1[:, 1:]]
+
+            # Forward pass and loss calculation
+            logits = model(token_in[0], token_in[1], batch_x_stamp[:, :-1, :])
+            loss, s1_loss, s2_loss = model.module.head.compute_loss(logits[0], logits[1], token_out[0], token_out[1])
+
+            # Backward pass and optimization
+            optimizer.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=3.0)
+            optimizer.step()
+            scheduler.step()
+
+            # Logging (Master Process Only)
+            if rank == 0 and (batch_idx_global + 1) % config['log_interval'] == 0:
+                lr = optimizer.param_groups[0]['lr']
+                print(
+                    f"[Rank {rank}, Epoch {epoch_idx + 1}/{config['epochs']}, Step {i + 1}/{len(train_loader)}] "
+                    f"LR {lr:.6f}, Loss: {loss.item():.4f}"
+                )
+            if rank == 0 and logger:
+                lr = optimizer.param_groups[0]['lr']
+                logger.log_metric('train_predictor_loss_batch', loss.item(), step=batch_idx_global)
+                logger.log_metric('train_S1_loss_each_batch', s1_loss.item(), step=batch_idx_global)
+                logger.log_metric('train_S2_loss_each_batch', s2_loss.item(), step=batch_idx_global)
+                logger.log_metric('predictor_learning_rate', lr, step=batch_idx_global)
+
+            batch_idx_global += 1
+
+        # --- Validation Loop ---
+        model.eval()
+        tot_val_loss_sum_rank = 0.0
+        val_batches_processed_rank = 0
+        with torch.no_grad():
+            for batch_x, batch_x_stamp in val_loader:
+                batch_x = batch_x.to(device, non_blocking=True)
+                batch_x_stamp = batch_x_stamp.to(device, non_blocking=True)
+
+                token_seq_0, token_seq_1 = tokenizer.encode(batch_x, half=True)
+                token_in = [token_seq_0[:, :-1], token_seq_1[:, :-1]]
+                token_out = [token_seq_0[:, 1:], token_seq_1[:, 1:]]
+
+                logits = model(token_in[0], token_in[1], batch_x_stamp[:, :-1, :])
+                val_loss, _, _ = model.module.head.compute_loss(logits[0], logits[1], token_out[0], token_out[1])
+
+                tot_val_loss_sum_rank += val_loss.item()
+                val_batches_processed_rank += 1
+
+        # Reduce validation metrics
+        val_loss_sum_tensor = torch.tensor(tot_val_loss_sum_rank, device=device)
+        val_batches_tensor = torch.tensor(val_batches_processed_rank, device=device)
+        dist.all_reduce(val_loss_sum_tensor, op=dist.ReduceOp.SUM)
+        dist.all_reduce(val_batches_tensor, op=dist.ReduceOp.SUM)
+
+        avg_val_loss = val_loss_sum_tensor.item() / val_batches_tensor.item() if val_batches_tensor.item() > 0 else 0
+
+        # --- End of Epoch Summary & Checkpointing (Master Process Only) ---
+        if rank == 0:
+            print(f"\n--- Epoch {epoch_idx + 1}/{config['epochs']} Summary ---")
+            print(f"Validation Loss: {avg_val_loss:.4f}")
+            print(f"Time This Epoch: {format_time(time.time() - epoch_start_time)}")
+            print(f"Total Time Elapsed: {format_time(time.time() - start_time)}\n")
+            if logger:
+                logger.log_metric('val_predictor_loss_epoch', avg_val_loss, epoch=epoch_idx)
+
+            if avg_val_loss < best_val_loss:
+                best_val_loss = avg_val_loss
+                save_path = f"{save_dir}/checkpoints/best_model"
+                model.module.save_pretrained(save_path)
+                print(f"Best model saved to {save_path} (Val Loss: {best_val_loss:.4f})")
+
+        dist.barrier()
+
+    dt_result['best_val_loss'] = best_val_loss
+    return dt_result
+
+
+def main(config: dict):
+    """Main function to orchestrate the DDP training process."""
+    rank, world_size, local_rank = setup_ddp()
+    device = torch.device(f"cuda:{local_rank}")
+    set_seed(config['seed'], rank)
+
+    save_dir = os.path.join(config['save_path'], config['predictor_save_folder_name'])
+
+    # Logger and summary setup (master process only)
+    comet_logger, master_summary = None, {}
+    if rank == 0:
+        os.makedirs(os.path.join(save_dir, 'checkpoints'), exist_ok=True)
+        master_summary = {
+            'start_time': strftime("%Y-%m-%dT%H-%M-%S", gmtime()),
+            'save_directory': save_dir,
+            'world_size': world_size,
+        }
+        if config['use_comet']:
+            comet_logger = comet_ml.Experiment(
+                api_key=config['comet_config']['api_key'],
+                project_name=config['comet_config']['project_name'],
+                workspace=config['comet_config']['workspace'],
+            )
+            comet_logger.add_tag(config['comet_tag'])
+            comet_logger.set_name(config['comet_name'])
+            comet_logger.log_parameters(config)
+            print("Comet Logger Initialized.")
+
+    dist.barrier()
+
+    # Model Initialization
+    tokenizer = KronosTokenizer.from_pretrained(config['finetuned_tokenizer_path'])
+    tokenizer.eval().to(device)
+
+    model = Kronos.from_pretrained(config['pretrained_predictor_path'])
+    model.to(device)
+    model = DDP(model, device_ids=[local_rank], find_unused_parameters=False)
+
+    if rank == 0:
+        print(f"Predictor Model Size: {get_model_size(model.module)}")
+
+    # Start Training
+    dt_result = train_model(
+        model, tokenizer, device, config, save_dir, comet_logger, rank, world_size
+    )
+
+    if rank == 0:
+        master_summary['final_result'] = dt_result
+        with open(os.path.join(save_dir, 'summary.json'), 'w') as f:
+            json.dump(master_summary, f, indent=4)
+        print('Training finished. Summary file saved.')
+        if comet_logger: comet_logger.end()
+
+    cleanup_ddp()
+
+
+if __name__ == '__main__':
+    # Usage: torchrun --standalone --nproc_per_node=NUM_GPUS train_predictor.py
+    if "WORLD_SIZE" not in os.environ:
+        raise RuntimeError("This script must be launched with `torchrun`.")
+
+    config_instance = Config()
+    main(config_instance.__dict__)
+
+
+
+================================================================================
+FILE: Kronos-master\finetune\train_tokenizer.py
+SIZE: 11455
+SHA256: 2E1AE7E569DE6FC03E4219A796AAF2D276663C44F61497495EEE30261E3F0E98
+================================================================================
+import os
+import sys
+import json
+import time
+from time import gmtime, strftime
+import argparse
+import datetime
+import torch.distributed as dist
+import torch
+import torch.nn.functional as F
+from torch.utils.data import DataLoader
+from torch.utils.data.distributed import DistributedSampler
+from torch.nn.parallel import DistributedDataParallel as DDP
+
+import comet_ml
+
+# Ensure project root is in path
+sys.path.append("../")
+from config import Config
+from dataset import QlibDataset
+from model.kronos import KronosTokenizer
+# Import shared utilities
+from utils.training_utils import (
+    setup_ddp,
+    cleanup_ddp,
+    set_seed,
+    get_model_size,
+    format_time,
+)
+
+
+def create_dataloaders(config: dict, rank: int, world_size: int):
+    """
+    Creates and returns distributed dataloaders for training and validation.
+
+    Args:
+        config (dict): A dictionary of configuration parameters.
+        rank (int): The global rank of the current process.
+        world_size (int): The total number of processes.
+
+    Returns:
+        tuple: A tuple containing (train_loader, val_loader, train_dataset, valid_dataset).
+    """
+    print(f"[Rank {rank}] Creating distributed dataloaders...")
+    train_dataset = QlibDataset('train')
+    valid_dataset = QlibDataset('val')
+    print(f"[Rank {rank}] Train dataset size: {len(train_dataset)}, Validation dataset size: {len(valid_dataset)}")
+
+    train_sampler = DistributedSampler(train_dataset, num_replicas=world_size, rank=rank, shuffle=True)
+    val_sampler = DistributedSampler(valid_dataset, num_replicas=world_size, rank=rank, shuffle=False)
+
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=config['batch_size'],
+        sampler=train_sampler,
+        shuffle=False,  # Shuffle is handled by the sampler
+        num_workers=config.get('num_workers', 2),
+        pin_memory=True,
+        drop_last=True
+    )
+    val_loader = DataLoader(
+        valid_dataset,
+        batch_size=config['batch_size'],
+        sampler=val_sampler,
+        shuffle=False,
+        num_workers=config.get('num_workers', 2),
+        pin_memory=True,
+        drop_last=False
+    )
+    print(f"[Rank {rank}] Dataloaders created. Train steps/epoch: {len(train_loader)}, Val steps: {len(val_loader)}")
+    return train_loader, val_loader, train_dataset, valid_dataset
+
+
+def train_model(model, device, config, save_dir, logger, rank, world_size):
+    """
+    The main training and validation loop for the tokenizer.
+
+    Args:
+        model (DDP): The DDP-wrapped model to train.
+        device (torch.device): The device for the current process.
+        config (dict): Configuration dictionary.
+        save_dir (str): Directory to save checkpoints.
+        logger (comet_ml.Experiment): Comet logger instance.
+        rank (int): Global rank of the process.
+        world_size (int): Total number of processes.
+
+    Returns:
+        tuple: A tuple containing the trained model and a dictionary of results.
+    """
+    start_time = time.time()
+    if rank == 0:
+        effective_bs = config['batch_size'] * world_size * config['accumulation_steps']
+        print(f"[Rank {rank}] BATCHSIZE (per GPU): {config['batch_size']}")
+        print(f"[Rank {rank}] Effective total batch size: {effective_bs}")
+
+    train_loader, val_loader, train_dataset, valid_dataset = create_dataloaders(config, rank, world_size)
+
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=config['tokenizer_learning_rate'],
+        weight_decay=config['adam_weight_decay']
+    )
+
+    scheduler = torch.optim.lr_scheduler.OneCycleLR(
+        optimizer=optimizer,
+        max_lr=config['tokenizer_learning_rate'],
+        steps_per_epoch=len(train_loader),
+        epochs=config['epochs'],
+        pct_start=0.03,
+        div_factor=10
+    )
+
+    best_val_loss = float('inf')
+    dt_result = {}
+    batch_idx_global_train = 0
+
+    for epoch_idx in range(config['epochs']):
+        epoch_start_time = time.time()
+        model.train()
+        train_loader.sampler.set_epoch(epoch_idx)
+
+        # Set dataset seeds for reproducible sampling
+        train_dataset.set_epoch_seed(epoch_idx * 10000 + rank)
+        valid_dataset.set_epoch_seed(0)  # Keep validation sampling consistent
+
+        for i, (ori_batch_x, _) in enumerate(train_loader):
+            ori_batch_x = ori_batch_x.to(device, non_blocking=True)
+
+            # --- Gradient Accumulation Loop ---
+            current_batch_total_loss = 0.0
+            for j in range(config['accumulation_steps']):
+                start_idx = j * (ori_batch_x.shape[0] // config['accumulation_steps'])
+                end_idx = (j + 1) * (ori_batch_x.shape[0] // config['accumulation_steps'])
+                batch_x = ori_batch_x[start_idx:end_idx]
+
+                # Forward pass
+                zs, bsq_loss, _, _ = model(batch_x)
+                z_pre, z = zs
+
+                # Loss calculation
+                recon_loss_pre = F.mse_loss(z_pre, batch_x)
+                recon_loss_all = F.mse_loss(z, batch_x)
+                recon_loss = recon_loss_pre + recon_loss_all
+                loss = (recon_loss + bsq_loss) / 2  # Assuming w_1=w_2=1
+
+                loss_scaled = loss / config['accumulation_steps']
+                current_batch_total_loss += loss.item()
+                loss_scaled.backward()
+
+            # --- Optimizer Step after Accumulation ---
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=2.0)
+            optimizer.step()
+            scheduler.step()
+            optimizer.zero_grad()
+
+            # --- Logging (Master Process Only) ---
+            if rank == 0 and (batch_idx_global_train + 1) % config['log_interval'] == 0:
+                avg_loss = current_batch_total_loss / config['accumulation_steps']
+                print(
+                    f"[Rank {rank}, Epoch {epoch_idx + 1}/{config['epochs']}, Step {i + 1}/{len(train_loader)}] "
+                    f"LR {optimizer.param_groups[0]['lr']:.6f}, Loss: {avg_loss:.4f}"
+                )
+            if rank == 0 and logger:
+                avg_loss = current_batch_total_loss / config['accumulation_steps']
+                logger.log_metric('train_tokenizer_loss_batch', avg_loss, step=batch_idx_global_train)
+                logger.log_metric(f'train_vqvae_vq_loss_each_batch', bsq_loss.item(), step=batch_idx_global_train)
+                logger.log_metric(f'train_recon_loss_pre_each_batch', recon_loss_pre.item(), step=batch_idx_global_train)
+                logger.log_metric(f'train_recon_loss_each_batch', recon_loss_all.item(), step=batch_idx_global_train)
+                logger.log_metric('tokenizer_learning_rate', optimizer.param_groups[0]["lr"], step=batch_idx_global_train)
+
+            batch_idx_global_train += 1
+
+        # --- Validation Loop ---
+        model.eval()
+        tot_val_loss_sum_rank = 0.0
+        val_sample_count_rank = 0
+        with torch.no_grad():
+            for ori_batch_x, _ in val_loader:
+                ori_batch_x = ori_batch_x.to(device, non_blocking=True)
+                zs, _, _, _ = model(ori_batch_x)
+                _, z = zs
+                val_loss_item = F.mse_loss(z, ori_batch_x)
+
+                tot_val_loss_sum_rank += val_loss_item.item() * ori_batch_x.size(0)
+                val_sample_count_rank += ori_batch_x.size(0)
+
+        # Reduce validation losses from all processes
+        val_loss_sum_tensor = torch.tensor(tot_val_loss_sum_rank, device=device)
+        val_count_tensor = torch.tensor(val_sample_count_rank, device=device)
+        dist.all_reduce(val_loss_sum_tensor, op=dist.ReduceOp.SUM)
+        dist.all_reduce(val_count_tensor, op=dist.ReduceOp.SUM)
+
+        avg_val_loss = val_loss_sum_tensor.item() / val_count_tensor.item() if val_count_tensor.item() > 0 else 0
+
+        # --- End of Epoch Summary & Checkpointing (Master Process Only) ---
+        if rank == 0:
+            print(f"\n--- Epoch {epoch_idx + 1}/{config['epochs']} Summary ---")
+            print(f"Validation Loss: {avg_val_loss:.4f}")
+            print(f"Time This Epoch: {format_time(time.time() - epoch_start_time)}")
+            print(f"Total Time Elapsed: {format_time(time.time() - start_time)}\n")
+            if logger:
+                logger.log_metric('val_tokenizer_loss_epoch', avg_val_loss, epoch=epoch_idx)
+
+            if avg_val_loss < best_val_loss:
+                best_val_loss = avg_val_loss
+                save_path = f"{save_dir}/checkpoints/best_model"
+                model.module.save_pretrained(save_path)
+                print(f"Best model saved to {save_path} (Val Loss: {best_val_loss:.4f})")
+                if logger:
+                    logger.log_model("best_model", save_path)
+
+        dist.barrier()  # Ensure all processes finish the epoch before starting the next one.
+
+    dt_result['best_val_loss'] = best_val_loss
+    return model, dt_result
+
+
+def main(config: dict):
+    """
+    Main function to orchestrate the DDP training process.
+    """
+    rank, world_size, local_rank = setup_ddp()
+    device = torch.device(f"cuda:{local_rank}")
+    set_seed(config['seed'], rank)
+
+    save_dir = os.path.join(config['save_path'], config['tokenizer_save_folder_name'])
+
+    # Logger and summary setup (master process only)
+    comet_logger, master_summary = None, {}
+    if rank == 0:
+        os.makedirs(os.path.join(save_dir, 'checkpoints'), exist_ok=True)
+        master_summary = {
+            'start_time': strftime("%Y-%m-%dT%H-%M-%S", gmtime()),
+            'save_directory': save_dir,
+            'world_size': world_size,
+        }
+        if config['use_comet']:
+            comet_logger = comet_ml.Experiment(
+                api_key=config['comet_config']['api_key'],
+                project_name=config['comet_config']['project_name'],
+                workspace=config['comet_config']['workspace'],
+            )
+            comet_logger.add_tag(config['comet_tag'])
+            comet_logger.set_name(config['comet_name'])
+            comet_logger.log_parameters(config)
+            print("Comet Logger Initialized.")
+
+    dist.barrier()  # Ensure save directory is created before proceeding
+
+    # Model Initialization
+    model = KronosTokenizer.from_pretrained(config['pretrained_tokenizer_path'])
+    model.to(device)
+    model = DDP(model, device_ids=[local_rank], find_unused_parameters=False)
+
+    if rank == 0:
+        print(f"Model Size: {get_model_size(model.module)}")
+
+    # Start Training
+    _, dt_result = train_model(
+        model, device, config, save_dir, comet_logger, rank, world_size
+    )
+
+    # Finalize and save summary (master process only)
+    if rank == 0:
+        master_summary['final_result'] = dt_result
+        with open(os.path.join(save_dir, 'summary.json'), 'w') as f:
+            json.dump(master_summary, f, indent=4)
+        print('Training finished. Summary file saved.')
+        if comet_logger:
+            comet_logger.end()
+
+    cleanup_ddp()
+
+
+if __name__ == '__main__':
+    # Usage: torchrun --standalone --nproc_per_node=NUM_GPUS train_tokenizer.py
+    if "WORLD_SIZE" not in os.environ:
+        raise RuntimeError("This script must be launched with `torchrun`.")
+
+    config_instance = Config()
+    main(config_instance.__dict__)
+
+
+
+================================================================================
+FILE: Kronos-master\finetune\utils\__init__.py
+SIZE: 0
+SHA256: E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855
+================================================================================
+
+
+
+================================================================================
+FILE: Kronos-master\finetune\utils\training_utils.py
+SIZE: 3830
+SHA256: 4339A9DDE41A7FB2A949414C9C3E5D2C551A0E10C6B87E4B83E2444BF92A30E1
+================================================================================
+import os
+import random
+import datetime
+import numpy as np
+import torch
+import torch.distributed as dist
+
+
+def setup_ddp():
+    """
+    Initializes the distributed data parallel environment.
+
+    This function relies on environment variables set by `torchrun` or a similar
+    launcher. It initializes the process group and sets the CUDA device for the
+    current process.
+
+    Returns:
+        tuple: A tuple containing (rank, world_size, local_rank).
+    """
+    if not dist.is_available():
+        raise RuntimeError("torch.distributed is not available.")
+
+    dist.init_process_group(backend="nccl")
+    rank = int(os.environ["RANK"])
+    world_size = int(os.environ["WORLD_SIZE"])
+    local_rank = int(os.environ["LOCAL_RANK"])
+    torch.cuda.set_device(local_rank)
+    print(
+        f"[DDP Setup] Global Rank: {rank}/{world_size}, "
+        f"Local Rank (GPU): {local_rank} on device {torch.cuda.current_device()}"
+    )
+    return rank, world_size, local_rank
+
+
+def cleanup_ddp():
+    """Cleans up the distributed process group."""
+    if dist.is_initialized():
+        dist.destroy_process_group()
+
+
+def set_seed(seed: int, rank: int = 0):
+    """
+    Sets the random seed for reproducibility across all relevant libraries.
+
+    Args:
+        seed (int): The base seed value.
+        rank (int): The process rank, used to ensure different processes have
+                    different seeds, which can be important for data loading.
+    """
+    actual_seed = seed + rank
+    random.seed(actual_seed)
+    np.random.seed(actual_seed)
+    torch.manual_seed(actual_seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(actual_seed)
+        # The two lines below can impact performance, so they are often
+        # reserved for final experiments where reproducibility is critical.
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+
+
+def get_model_size(model: torch.nn.Module) -> str:
+    """
+    Calculates the number of trainable parameters in a PyTorch model and returns
+    it as a human-readable string.
+
+    Args:
+        model (torch.nn.Module): The PyTorch model.
+
+    Returns:
+        str: A string representing the model size (e.g., "175.0B", "7.1M", "50.5K").
+    """
+    total_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+
+    if total_params >= 1e9:
+        return f"{total_params / 1e9:.1f}B"  # Billions
+    elif total_params >= 1e6:
+        return f"{total_params / 1e6:.1f}M"  # Millions
+    else:
+        return f"{total_params / 1e3:.1f}K"  # Thousands
+
+
+def reduce_tensor(tensor: torch.Tensor, world_size: int, op=dist.ReduceOp.SUM) -> torch.Tensor:
+    """
+    Reduces a tensor's value across all processes in a distributed setup.
+
+    Args:
+        tensor (torch.Tensor): The tensor to be reduced.
+        world_size (int): The total number of processes.
+        op (dist.ReduceOp, optional): The reduction operation (SUM, AVG, etc.).
+                                      Defaults to dist.ReduceOp.SUM.
+
+    Returns:
+        torch.Tensor: The reduced tensor, which will be identical on all processes.
+    """
+    rt = tensor.clone()
+    dist.all_reduce(rt, op=op)
+    # Note: `dist.ReduceOp.AVG` is available in newer torch versions.
+    # For compatibility, manual division is sometimes used after a SUM.
+    if op == dist.ReduceOp.AVG:
+        rt /= world_size
+    return rt
+
+
+def format_time(seconds: float) -> str:
+    """
+    Formats a duration in seconds into a human-readable H:M:S string.
+
+    Args:
+        seconds (float): The total seconds.
+
+    Returns:
+        str: The formatted time string (e.g., "0:15:32").
+    """
+    return str(datetime.timedelta(seconds=int(seconds)))
+
+
+
+
+
+
+================================================================================
+FILE: Kronos-master\finetune_csv\config_loader.py
+SIZE: 11688
+SHA256: 42DE95078C9445DC9BBC2374C98CE2F0E5B2B420BC80BB0806A8CC666744CD15
+================================================================================
+import os
+import yaml
+from typing import Dict, Any
+
+
+class ConfigLoader:
+    
+    def __init__(self, config_path: str):
+
+        self.config_path = config_path
+        self.config = self._load_config()
+    
+    def _load_config(self) -> Dict[str, Any]:
+
+        if not os.path.exists(self.config_path):
+            raise FileNotFoundError(f"config file not found: {self.config_path}")
+        
+        with open(self.config_path, 'r', encoding='utf-8') as f:
+            config = yaml.safe_load(f)
+        
+        config = self._resolve_dynamic_paths(config)
+        
+        return config
+    
+    def _resolve_dynamic_paths(self, config: Dict[str, Any]) -> Dict[str, Any]:
+
+        exp_name = config.get('model_paths', {}).get('exp_name', '')
+        if not exp_name:
+            return config
+        
+        base_path = config.get('model_paths', {}).get('base_path', '')
+        path_templates = {
+            'base_save_path': f"{base_path}/{exp_name}",
+            'finetuned_tokenizer': f"{base_path}/{exp_name}/tokenizer/best_model"
+        }
+        
+        if 'model_paths' in config:
+            for key, template in path_templates.items():
+                if key in config['model_paths']:
+                    # only use template when the original value is empty string
+                    current_value = config['model_paths'][key]
+                    if current_value == "" or current_value is None:
+                        config['model_paths'][key] = template
+                    else:
+                        # if the original value is not empty, use template to replace the {exp_name} placeholder
+                        if isinstance(current_value, str) and '{exp_name}' in current_value:
+                            config['model_paths'][key] = current_value.format(exp_name=exp_name)
+        
+        return config
+    
+    def get(self, key: str, default=None):
+ 
+        keys = key.split('.')
+        value = self.config
+        
+        try:
+            for k in keys:
+                value = value[k]
+            return value
+        except (KeyError, TypeError):
+            return default
+    
+    def get_data_config(self) -> Dict[str, Any]:
+        return self.config.get('data', {})
+    
+    def get_training_config(self) -> Dict[str, Any]:
+        return self.config.get('training', {})
+    
+    def get_model_paths(self) -> Dict[str, str]:
+        return self.config.get('model_paths', {})
+    
+    def get_experiment_config(self) -> Dict[str, Any]:
+        return self.config.get('experiment', {})
+    
+    def get_device_config(self) -> Dict[str, Any]:
+        return self.config.get('device', {})
+    
+    def get_distributed_config(self) -> Dict[str, Any]:
+        return self.config.get('distributed', {})
+    
+    def update_config(self, updates: Dict[str, Any]):
+
+        def update_nested_dict(d, u):
+            for k, v in u.items():
+                if isinstance(v, dict):
+                    d[k] = update_nested_dict(d.get(k, {}), v)
+                else:
+                    d[k] = v
+            return d
+        
+        self.config = update_nested_dict(self.config, updates)
+    
+    def save_config(self, save_path: str = None):
+
+        if save_path is None:
+            save_path = self.config_path
+        
+        with open(save_path, 'w', encoding='utf-8') as f:
+            yaml.dump(self.config, f, default_flow_style=False, allow_unicode=True, indent=2)
+    
+    def print_config(self):
+        print("=" * 50)
+        print("Current configuration:")
+        print("=" * 50)
+        yaml.dump(self.config, default_flow_style=False, allow_unicode=True, indent=2)
+        print("=" * 50)
+
+
+class CustomFinetuneConfig:
+    
+    def __init__(self, config_path: str = None):
+
+        if config_path is None:
+            config_path = os.path.join(os.path.dirname(__file__), 'config.yaml')
+        
+        self.loader = ConfigLoader(config_path)
+        self._load_all_configs()
+    
+    def _load_all_configs(self):
+
+        data_config = self.loader.get_data_config()
+        self.data_path = data_config.get('data_path')
+        self.lookback_window = data_config.get('lookback_window', 512)
+        self.predict_window = data_config.get('predict_window', 48)
+        self.max_context = data_config.get('max_context', 512)
+        self.clip = data_config.get('clip', 5.0)
+        self.train_ratio = data_config.get('train_ratio', 0.9)
+        self.val_ratio = data_config.get('val_ratio', 0.1)
+        self.test_ratio = data_config.get('test_ratio', 0.0)
+        
+        # training configuration
+        training_config = self.loader.get_training_config()
+        # support training epochs of tokenizer and basemodel separately
+        self.tokenizer_epochs = training_config.get('tokenizer_epochs', 30)
+        self.basemodel_epochs = training_config.get('basemodel_epochs', 30)
+
+        if 'epochs' in training_config and 'tokenizer_epochs' not in training_config:
+            self.tokenizer_epochs = training_config.get('epochs', 30)
+        if 'epochs' in training_config and 'basemodel_epochs' not in training_config:
+            self.basemodel_epochs = training_config.get('epochs', 30)
+        
+        self.batch_size = training_config.get('batch_size', 160)
+        self.log_interval = training_config.get('log_interval', 50)
+        self.num_workers = training_config.get('num_workers', 6)
+        self.seed = training_config.get('seed', 100)
+        self.tokenizer_learning_rate = training_config.get('tokenizer_learning_rate', 2e-4)
+        self.predictor_learning_rate = training_config.get('predictor_learning_rate', 4e-5)
+        self.adam_beta1 = training_config.get('adam_beta1', 0.9)
+        self.adam_beta2 = training_config.get('adam_beta2', 0.95)
+        self.adam_weight_decay = training_config.get('adam_weight_decay', 0.1)
+        self.accumulation_steps = training_config.get('accumulation_steps', 1)
+        
+        model_paths = self.loader.get_model_paths()
+        self.exp_name = model_paths.get('exp_name', 'default_experiment')
+        self.pretrained_tokenizer_path = model_paths.get('pretrained_tokenizer')
+        self.pretrained_predictor_path = model_paths.get('pretrained_predictor')
+        self.base_save_path = model_paths.get('base_save_path')
+        self.tokenizer_save_name = model_paths.get('tokenizer_save_name', 'tokenizer')
+        self.basemodel_save_name = model_paths.get('basemodel_save_name', 'basemodel')
+        self.finetuned_tokenizer_path = model_paths.get('finetuned_tokenizer')
+        
+        experiment_config = self.loader.get_experiment_config()
+        self.experiment_name = experiment_config.get('name', 'kronos_custom_finetune')
+        self.experiment_description = experiment_config.get('description', '')
+        self.use_comet = experiment_config.get('use_comet', False)
+        self.train_tokenizer = experiment_config.get('train_tokenizer', True)
+        self.train_basemodel = experiment_config.get('train_basemodel', True)
+        self.skip_existing = experiment_config.get('skip_existing', False)
+
+        unified_pretrained = experiment_config.get('pre_trained', None)
+        self.pre_trained_tokenizer = experiment_config.get('pre_trained_tokenizer', unified_pretrained if unified_pretrained is not None else True)
+        self.pre_trained_predictor = experiment_config.get('pre_trained_predictor', unified_pretrained if unified_pretrained is not None else True)
+        
+        device_config = self.loader.get_device_config()
+        self.use_cuda = device_config.get('use_cuda', True)
+        self.device_id = device_config.get('device_id', 0)
+        
+        distributed_config = self.loader.get_distributed_config()
+        self.use_ddp = distributed_config.get('use_ddp', False)
+        self.ddp_backend = distributed_config.get('backend', 'nccl')
+        
+        self._compute_full_paths()
+    
+    def _compute_full_paths(self):
+
+        self.tokenizer_save_path = os.path.join(self.base_save_path, self.tokenizer_save_name)
+        self.tokenizer_best_model_path = os.path.join(self.tokenizer_save_path, 'best_model')
+        
+        self.basemodel_save_path = os.path.join(self.base_save_path, self.basemodel_save_name)
+        self.basemodel_best_model_path = os.path.join(self.basemodel_save_path, 'best_model')
+    
+    def get_tokenizer_config(self):
+
+        return {
+            'data_path': self.data_path,
+            'lookback_window': self.lookback_window,
+            'predict_window': self.predict_window,
+            'max_context': self.max_context,
+            'clip': self.clip,
+            'train_ratio': self.train_ratio,
+            'val_ratio': self.val_ratio,
+            'test_ratio': self.test_ratio,
+            'epochs': self.tokenizer_epochs,
+            'batch_size': self.batch_size,
+            'log_interval': self.log_interval,
+            'num_workers': self.num_workers,
+            'seed': self.seed,
+            'learning_rate': self.tokenizer_learning_rate,
+            'adam_beta1': self.adam_beta1,
+            'adam_beta2': self.adam_beta2,
+            'adam_weight_decay': self.adam_weight_decay,
+            'accumulation_steps': self.accumulation_steps,
+            'pretrained_model_path': self.pretrained_tokenizer_path,
+            'save_path': self.tokenizer_save_path,
+            'use_comet': self.use_comet
+        }
+    
+    def get_basemodel_config(self):
+
+        return {
+            'data_path': self.data_path,
+            'lookback_window': self.lookback_window,
+            'predict_window': self.predict_window,
+            'max_context': self.max_context,
+            'clip': self.clip,
+            'train_ratio': self.train_ratio,
+            'val_ratio': self.val_ratio,
+            'test_ratio': self.test_ratio,
+            'epochs': self.basemodel_epochs,
+            'batch_size': self.batch_size,
+            'log_interval': self.log_interval,
+            'num_workers': self.num_workers,
+            'seed': self.seed,
+            'predictor_learning_rate': self.predictor_learning_rate,
+            'tokenizer_learning_rate': self.tokenizer_learning_rate,
+            'adam_beta1': self.adam_beta1,
+            'adam_beta2': self.adam_beta2,
+            'adam_weight_decay': self.adam_weight_decay,
+            'pretrained_tokenizer_path': self.finetuned_tokenizer_path,
+            'pretrained_predictor_path': self.pretrained_predictor_path,
+            'save_path': self.basemodel_save_path,
+            'use_comet': self.use_comet
+        }
+    
+    def print_config_summary(self):
+
+        print("=" * 60)
+        print("Kronos finetuning configuration summary")
+        print("=" * 60)
+        print(f"Experiment name: {self.exp_name}")
+        print(f"Data path: {self.data_path}")
+        print(f"Lookback window: {self.lookback_window}")
+        print(f"Predict window: {self.predict_window}")
+        print(f"Tokenizer training epochs: {self.tokenizer_epochs}")
+        print(f"Basemodel training epochs: {self.basemodel_epochs}")
+        print(f"Batch size: {self.batch_size}")
+        print(f"Tokenizer learning rate: {self.tokenizer_learning_rate}")
+        print(f"Predictor learning rate: {self.predictor_learning_rate}")
+        print(f"Train tokenizer: {self.train_tokenizer}")
+        print(f"Train basemodel: {self.train_basemodel}")
+        print(f"Skip existing: {self.skip_existing}")
+        print(f"Use pre-trained tokenizer: {self.pre_trained_tokenizer}")
+        print(f"Use pre-trained predictor: {self.pre_trained_predictor}")
+        print(f"Base save path: {self.base_save_path}")
+        print(f"Tokenizer save path: {self.tokenizer_save_path}")
+        print(f"Basemodel save path: {self.basemodel_save_path}")
+        print("=" * 60)
+
+
+
+================================================================================
+FILE: Kronos-master\finetune_csv\configs\config_ali09988_candle-5min.yaml
+SIZE: 2132
+SHA256: 623B4CFEBA27C92F5567E488E421AED23B119CD32279A2B08B1F3627752855E3
+================================================================================
+#This is a template config for custom finetuning kronos on csv data
+#这是一份模板config，用于kronos的csv自定义数据微调
+
+data:
+  data_path: "/xxxx/Kronos/finetune_csv/data/HK_ali_09988_kline_5min_all.csv"
+  lookback_window: 512
+  predict_window: 48
+  max_context: 512
+  clip: 5.0
+  # dataset split ratio
+  train_ratio: 0.9
+  val_ratio: 0.1
+  test_ratio: 0.0
+
+training:
+  # control the training epochs of tokenizer and basemodel
+  tokenizer_epochs: 30
+  basemodel_epochs: 20
+  batch_size: 32
+  log_interval: 50
+  num_workers: 6
+  seed: 42
   
-  const status = document.getElementById('chartStatus');
-  if (status) status.textContent = 'mock · ' + S.tf;
+  tokenizer_learning_rate: 0.0002
+  predictor_learning_rate: 0.000001
   
-  try { applyIndicators(); } catch (e) {}
-}
-
-/**
- * وقتی کندل زنده بسته شد و کندل جدید شروع شد:
- * ۱) اولین کندل(های) پیش‌بینی که time ≤ آخرین کندل واقعی دارند حذف می‌شوند (جای‌گزینی با واقعیت)
- * ۲) open اولین پیش‌بینی باقی‌مانده به close واقعی هم‌تراز می‌شود (پیوستگی بصری)
- * ۳) باندها و سری‌های Focus/Lab به‌روز می‌شوند
- * سبک و سریع — سرعت تیک را کم نمی‌کند
- */
-function sanitizeCandle(c) {
-  if (!c || c.time == null || c.time === '') return null;
-  const time = Math.floor(Number(c.time));
-  const o = Number(c.open);
-  const h = Number(c.high);
-  const l = Number(c.low);
-  const cl = Number(c.close);
-  if (![time, o, h, l, cl].every(Number.isFinite)) return null;
-  const high = Math.max(o, h, cl);
-  const low = Math.min(o, l, cl);
-  return { time, open: o, high, low, close: cl };
-}
-
-/**
- * وقتی کندل زنده بسته شد:
- * - اولین کندل پیش‌بینی مصرف می‌شود (حذف)
- * - بقیه یک پله جلو می‌آیند و timeها دوباره روی bucket بعدی هم‌تراز می‌شوند
- * - open اولین باقی‌مانده به close واقعی وصل می‌شود
- */
-function shiftPredictionOnNewBar(lastTime, st) {
-  try {
-    // اجرای تأخیری + تست کندل
-    try {
-      if (typeof window.onNewBarOpened === 'function') window.onNewBarOpened(Math.floor(Number(lastTime)));
-      else if (typeof window.consumeDelayedEntry === 'function') window.consumeDelayedEntry(Math.floor(Number(lastTime)));
-    } catch (eD) {}
-    try {
-      if (typeof window.runCandleAutoTest === 'function') window.runCandleAutoTest();
-    } catch (eT) {}
-
-    const sig = S.labSignal;
-    if (!sig || !Array.isArray(sig.forecast) || !sig.forecast.length) return;
-
-    const step = Math.max(1, Math.floor(Number(st) || 900));
-    const barT = Math.floor(Number(lastTime));
-    const before = sig.forecast.length;
-
-    // مرتب‌سازی پیش‌بینی‌ها
-    let all = sig.forecast
-      .map(sanitizeCandle)
-      .filter(Boolean)
-      .sort((a, b) => a.time - b.time);
-
-    // حذف هر پیش‌بینی که time آن <= کندل واقعی جدید است
-    let kept = all.filter(c => c.time > barT);
-
-    // اگر timeها هم‌تراز نبودند و چیزی حذف نشد → اجباری اولین را بردار
-    if (kept.length === all.length && all.length > 0) {
-      kept = all.slice(1);
-    }
-    if (kept.length && kept[0].time <= barT) {
-      kept = kept.filter(c => c.time > barT);
-    }
-
-    if (!kept.length) {
-      /* keep residual forecast if any */ if (!sig.forecast) sig.forecast = [];
-      if (sig.bands) { sig.bands.upper = []; sig.bands.lower = []; }
-      try { if (focusChartReady() && S.focusPredSeries) S.focusPredSeries.setData([]); } catch (e) {}
-      try { if (window.__labPredSeries) window.__labPredSeries.setData([]); } catch (e) {}
-      try { if (focusChartReady() && S._focusQualityLine) S._focusQualityLine.setData([]); } catch (e) {}
-      console.log('🔄 pred shift · cleared · lastBar=', barT);
-      sig._shiftedAt = Date.now();
-      sig._shiftBar = barT;
-      return;
-    }
-
-    // وصل open به close واقعی آخرین کندل + زمان‌بندی دوباره
-    const realLast = (S.candles && S.candles.length) ? S.candles[S.candles.length - 1] : null;
-    let prevClose = realLast && Number.isFinite(+realLast.close) ? +realLast.close : +kept[0].open;
-
-    const retimed = [];
-    for (let i = 0; i < kept.length; i++) {
-      const src = kept[i];
-      const body = (+src.close) - (+src.open);
-      const upWick = Math.max(0, (+src.high) - Math.max(+src.open, +src.close));
-      const dnWick = Math.max(0, Math.min(+src.open, +src.close) - (+src.low));
-      const open = prevClose;
-      const close = open + body;
-      const high = Math.max(open, close) + upWick;
-      const low = Math.min(open, close) - dnWick;
-      const candle = sanitizeCandle({
-        time: barT + (i + 1) * step,
-        open, high, low, close
-      });
-      if (candle) {
-        retimed.push(candle);
-        prevClose = candle.close;
-      }
-    }
-
-    sig.forecast = retimed;
-    sig._shiftedAt = Date.now();
-    sig._shiftBar = barT;
-
-    // باندها را هم شیفت بده
-    if (sig.bands) {
-      const shiftBand = (arr) => {
-        if (!Array.isArray(arr) || !arr.length) return [];
-        const sorted = arr.filter(p => p && p.time != null).sort((a, b) => a.time - b.time);
-        let rest = sorted.filter(p => Math.floor(+p.time) > barT);
-        if (rest.length === sorted.length && sorted.length) rest = sorted.slice(1);
-        return rest.map((p, i) => ({
-          time: barT + (i + 1) * step,
-          value: +p.value
-        })).filter(p => Number.isFinite(p.value));
-      };
-      if (sig.bands.upper) sig.bands.upper = shiftBand(sig.bands.upper);
-      if (sig.bands.lower) sig.bands.lower = shiftBand(sig.bands.lower);
-    }
-
-    const safeData = retimed.slice();
-    try { if (focusChartReady() && S.focusPredSeries) S.focusPredSeries.setData(safeData); } catch (e) { }
-    try {
-      if (typeof window.updateFocusDividerBoundary === 'function') window.updateFocusDividerBoundary();
-      else if (S.focusDivider && S.candles && S.candles.length) {
-        const lastT = Math.floor(+S.candles[S.candles.length - 1].time);
-        const last = S.candles[S.candles.length - 1];
-        const v = +last.close;
-        S.focusDivider.setData([
-          { time: lastT, value: v * 0.97 },
-          { time: lastT, value: v * 1.03 }
-        ]);
-      }
-    } catch (eDiv) {}
-    // تستر: ارزیابی + ثبت پیش‌بینی باقی‌مانده حتی اگر فوکوس بسته باشد
-    try {
-      if (typeof window.evaluateClosedPredictions === 'function') window.evaluateClosedPredictions();
-      if (typeof window.recordPredictionSnapshot === 'function' && sig.forecast && sig.forecast.length) {
-        window.recordPredictionSnapshot(sig.forecast, { source: 'shift', strong: false });
-      }
-    } catch (ePT) {}
-    try {
-      if (focusChartReady() && S._focusBandUp && sig.bands && sig.bands.upper) S._focusBandUp.setData((sig.bands.upper||[]).filter(p => p && p.time != null && isFinite(+p.value)));
-      if (focusChartReady() && S._focusBandDn && sig.bands && sig.bands.lower) S._focusBandDn.setData((sig.bands.lower||[]).filter(p => p && p.time != null && isFinite(+p.value)));
-    } catch (e) {}
-    try {
-      if (window.__labPredSeries && window.__labChartActive) window.__labPredSeries.setData(safeData);
-    } catch (e) {}
-    // کیفیت خط موج‌دار
-    try {
-      if (focusChartReady() && S._focusQualityLine && safeData.length >= 2) {
-        const amp = Math.max(1e-8, (Math.max(...safeData.map(c => c.high)) - Math.min(...safeData.map(c => c.low))) * 0.08);
-        const confQ = sig.confidence || 60;
-        S._focusQualityLine.setData(safeData.map((c, i) => ({
-          time: c.time,
-          value: c.close + Math.sin(i * 1.15) * amp * (0.6 + 0.4 * (confQ / 100))
-        })));
-      }
-    } catch (e) {}
-
-    if (window.__DEBUG_PRED) console.log('🔄 pred shift · removed', before - safeData.length, '· left=', safeData.length, '· lastBar=', barT,
-      '· firstPred=', safeData[0] && safeData[0].time);
-  } catch (e) {
-    console.warn('pred shift error', e);
-  }
-}
-if (typeof window !== 'undefined') window.shiftPredictionOnNewBar = shiftPredictionOnNewBar;
-
-
-
-export function updateLiveCandle(price) {
-  if (!price || !S.candles || !S.candles.length) return;
-  price = +price;
-  if (!Number.isFinite(price)) return;
-
-  const st = TF_SEC[S.tf] || 900;
-  const now = Math.floor(Date.now() / 1000);
-  const bucket = Math.floor(now / st) * st;
-
-  // time باید عدد یونیکس باشد — نه Object (رفع Cannot update oldest data)
-  function asUnix(t) {
-    if (t == null) return null;
-    if (typeof t === 'number' && Number.isFinite(t)) return Math.floor(t);
-    if (typeof t === 'string' && t !== '' && Number.isFinite(+t)) return Math.floor(+t);
-    if (typeof t === 'object') {
-      if (t.time != null) return asUnix(t.time);
-      if (t.year != null) return Math.floor(Date.UTC(t.year, (t.month || 1) - 1, t.day || 1) / 1000);
-    }
-    const n = Number(t);
-    return Number.isFinite(n) ? Math.floor(n) : null;
-  }
-
-  let last = S.candles[S.candles.length - 1];
-  let lastT = asUnix(last && last.time);
-  if (lastT == null) return;
-  if (last.time !== lastT) {
-    last = Object.assign({}, last, { time: lastT });
-    S.candles[S.candles.length - 1] = last;
-  }
-
-  let candle;
-  let newBar = false;
-
-  if (lastT === bucket) {
-    candle = {
-      time: lastT,
-      open: +last.open,
-      high: Math.max(+last.high, price),
-      low: Math.min(+last.low, price),
-      close: price
-    };
-    S.candles[S.candles.length - 1] = candle;
-  } else if (bucket > lastT) {
-    // کندل قبلی بسته شد — کندل جدید شروع شد
-    newBar = true;
-    candle = {
-      time: bucket,
-      open: Number.isFinite(+last.close) ? +last.close : price,
-      high: price,
-      low: price,
-      close: price
-    };
-    S.candles.push(candle);
-    if (S.candles.length > 200) {
-      S.candles.shift();
-      try {
-        const bars = (S.candles || []).map(sanitizeBar).filter(Boolean);
-        if (bars.length && S.series) S.series.setData(bars);
-      } catch (e) { console.warn('[candles] setData', e); }
-      try {
-        if (focusChartReady() && S.focusSeries) {
-          const bars = (S.candles || []).map(sanitizeBar).filter(Boolean);
-          if (bars.length) S.focusSeries.setData(bars);
-        }
-      } catch (e) {}
-    }
-  } else {
-    candle = {
-      time: lastT,
-      open: +last.open,
-      high: Math.max(+last.high, price),
-      low: Math.min(+last.low, price),
-      close: price
-    };
-    S.candles[S.candles.length - 1] = candle;
-  }
-
-  if (newBar) {
-    shiftPredictionOnNewBar(candle.time, st);
-    try {
-      if (typeof window.updateFocusDividerBoundary === 'function') window.updateFocusDividerBoundary();
-    } catch (e) {}
-    try {
-      if (typeof window.evaluateClosedPredictions === 'function') window.evaluateClosedPredictions();
-    } catch (e2) {}
-  }
-
-  if (!candle || typeof candle.time !== 'number' || !Number.isFinite(candle.time)) return;
-  if (![candle.open, candle.high, candle.low, candle.close].every(Number.isFinite)) return;
-
-  const bar = {
-    time: Math.floor(candle.time),
-    open: +candle.open,
-    high: +candle.high,
-    low: +candle.low,
-    close: +candle.close
-  };
-
-  // ✅ محافظت از چارت اصلی وقتی Lab باز است
-  function safeUpdate(series, name) {
-    if (!series) return;
-    if (series === S.focusSeries && !focusChartReady()) return;
-    if (window.__labChartActive) {
-      // Lab باز است → چارت اصلی را آپدیت نکن تا از خطای Value is null جلوگیری شود
-      return;
-    }
-    try {
-      series.update(bar);
-    } catch (e) {
-      const nowMs = Date.now();
-      if (!S._lastChartUpdateErr || nowMs - S._lastChartUpdateErr > 8000) {
-        S._lastChartUpdateErr = nowMs;
-        console.warn('[candles]', name + '.update', e && e.message);
-      }
-      const msg = String((e && e.message) || e || '');
-      // lightweight-charts objects become invalid after Lab/chart teardown.
-      // Do not call setData on a disposed object; wait for the next chart init.
-      if (/disposed|Value is null/i.test(msg)) {
-        if (series === S.series) S.series = null;
-        if (series === S.focusSeries) S.focusSeries = null;
-        return;
-      }
-      try {
-        const bars = normalizedBars(S.candles);
-        if (bars.length) series.setData(bars);
-      } catch (e2) {
-        if (/disposed|Value is null/i.test(String((e2 && e2.message) || e2 || ''))) {
-          if (series === S.series) S.series = null;
-          if (series === S.focusSeries) S.focusSeries = null;
-        }
-      }
-    }
-  }
-
-  safeUpdate(S.series, 'series');
-  safeUpdate(S.focusSeries, 'focusSeries');
-
-  if (Number.isFinite(price)) S.last = price;
-  S._lastTickAt = Date.now();
-
-  try {
-    if (typeof window.checkBigTrendThrottled === 'function') {
-      window.checkBigTrendThrottled(price);
-    }
-  } catch (e) {}
-}
-
-
-/** اجرای تأخیری: وقتی کندل جدید باز شد */
-export function onNewBarOpened(barTime) {
-  try {
-    if (typeof window.consumeDelayedEntry === 'function') {
-      const entry = window.consumeDelayedEntry(barTime);
-      if (entry) {
-        S.pendingEntry = entry;
-        console.log('[DELAYED-ENTRY]', entry.side, entry.conf);
-      }
-    }
-  } catch (e) { console.warn('delayed entry', e); }
-}
-if (typeof window !== 'undefined') window.onNewBarOpened = onNewBarOpened;
-
-
-
-================================================================================
-FILE: js\market\orderbook.js
-SIZE: 2444
-SHA256: 382F600C7775045CC0B4B887D5744BED4AB40934E19150088F070859C553052E
-================================================================================
-/**
- * js/market/orderbook.js
- * Tabdeal Pro Terminal — رندر اردربوک
- */
-
-import { S } from '../core/state.js';
-import { fmt } from '../core/utils.js';
-
-/**
- * رندر اردربوک از داده depth
- * @param {{bids:Array, asks:Array}} d
- */
-export function renderOB(d) {
-  if (!d || !d.asks || !d.bids) return;
-
-  const asks = d.asks.slice(0, 12).reverse();
-  const bids = d.bids.slice(0, 12);
-
-  let ca = 0, cb = 0;
-  const ad = asks.map(a => {
-    ca += +a[1];
-    return { p: +a[0], q: +a[1], c: ca };
-  });
-  const bd = bids.map(b => {
-    cb += +b[1];
-    return { p: +b[0], q: +b[1], c: cb };
-  });
-
-  // ⭐ ذخیره عدم‌تعادل برای موتور نهنگ
-  // imbalance > 0 → فشار خرید (bid سنگین), < 0 → فروش
-  const total = ca + cb || 1;
-  S.obImbalance = (cb - ca) / total;
-  S.obBidQty = cb;
-  S.obAskQty = ca;
-  S.obUpdatedAt = Date.now();
-  // عمق چندسطحی برای Precision/Advanced
-  S.obBids = d.bids.map(x => [+x[0], +x[1]]);
-  S.obAsks = d.asks.map(x => [+x[0], +x[1]]);
-  S.lastOb = { bids: S.obBids, asks: S.obAsks };
-  try {
-    if (typeof window.computeDepthFeatures === 'function') {
-      window.computeDepthFeatures({ bids: S.obBids, asks: S.obAsks });
-    }
-  } catch (e) {}
-
-  const mx = Math.max(ca, cb, 0.001);
-  const dec = S.last < 10 ? 4 : 2;
-
-  const asksEl = document.getElementById('asks');
-  if (asksEl) {
-    asksEl.innerHTML = ad.map(a => `
-      <div class="ob-r ask" onclick="setP(${a.p})">
-        <div class="bar" style="width:${(a.c / mx) * 100}%"></div>
-        <span class="pr">${fmt(a.p, dec)}</span>
-        <span>${a.q.toFixed(4)}</span>
-        <span>${a.c.toFixed(3)}</span>
-      </div>
-    `).join('');
-  }
-
-  const bidsEl = document.getElementById('bids');
-  if (bidsEl) {
-    bidsEl.innerHTML = bd.map(b => `
-      <div class="ob-r bid" onclick="setP(${b.p})">
-        <div class="bar" style="width:${(b.c / mx) * 100}%"></div>
-        <span class="pr">${fmt(b.p, dec)}</span>
-        <span>${b.q.toFixed(4)}</span>
-        <span>${b.c.toFixed(3)}</span>
-      </div>
-    `).join('');
-  }
-}
-
-/**
- * کلیک روی قیمت اردربوک → پر کردن input قیمت
- */
-export function setP(p) {
-  const el = document.getElementById('orderPrice');
-  if (!el) return;
-  el.value = p;
-  el.dataset.auto = '0';
+  adam_beta1: 0.9
+  adam_beta2: 0.95
+  adam_weight_decay: 0.1
   
-  // اطلاع به order-form برای آپدیت notional
-  if (window.updNotional) window.updNotional();
-}
+  # gradient accumulation steps for tokenizer training
+  accumulation_steps: 1
+
+# model path configuration
+model_paths:
+  # pretrained model path
+  pretrained_tokenizer: "/xxx/Kronos/pretrained/Kronos-Tokenizer-base"
+  pretrained_predictor: "/xxx/Kronos/pretrained/Kronos-base"
+  
+  # experiment name - other paths will be generated based on this
+  exp_name: "HK_ali_09988_kline_5min_all"
+  base_path: "/xxx/Kronos/finetune_csv/finetuned/"
+
+  # the following paths will be generated based on exp_name, no need to modify manually
+  # way 1: leave empty string, the system will generate the full path
+  base_save_path: ""  #  /xxxx/Kronos/finetune_csv/finetuned/{exp_name}
+  finetuned_tokenizer: ""  # /xxxx/Kronos/finetune_csv/finetuned/{exp_name}/tokenizer/best_model
+  
+  # way 2: use template string, {exp_name} will be replaced with the actual experiment name
+  # base_save_path: "/xxxx/Kronos/finetune_csv/finetuned/{exp_name}"
+  # finetuned_tokenizer: "/xxxx/Kronos/finetune_csv/finetuned/{exp_name}/tokenizer/best_model"
+  
+  tokenizer_save_name: "tokenizer"
+  basemodel_save_name: "basemodel"
+
+experiment:
+  name: "kronos_custom_finetune"
+  description: "Custom finetune for HK stock data"
+  use_comet: false
+  
+  # control the training phase
+  train_tokenizer: true
+  train_basemodel: true
+  
+  # if true, skip the existing model training
+  skip_existing: false
+
+# device configuration
+device:
+  use_cuda: true
+  device_id: 0
+  
+
 
 
 ================================================================================
-FILE: js\market\ticker.js
-SIZE: 14080
-SHA256: DE4A3A2A7DEBD088EDDAEEC1EA100C46E0264FCBC7ABADB0761FCDC93C874C89
+FILE: Kronos-master\finetune_csv\finetune_base_model.py
+SIZE: 19127
+SHA256: 42C89111582B932F8B2D099F2748D84C7A7B5843BE101167B4B15B0D978ECE30
 ================================================================================
-/**
- * js/market/ticker.js
- * Tabdeal Pro Terminal — دریافت قیمت + اردربوک
- * 
- * ⭐ Live → Tabdeal HTTP Bridge (پورت 8788) برای قیمت + depth
- * ⭐ دمو → Binance
- */
+import os
+import sys
+import json
+import time
+import pickle
+import random
+import pandas as pd
+import numpy as np
+import torch
+import torch.nn as nn
+from torch.utils.data import Dataset, DataLoader
+from torch.utils.data.distributed import DistributedSampler
+from time import gmtime, strftime
+import logging
+from logging.handlers import RotatingFileHandler
+import datetime
+import torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel as DDP
 
-import { S } from '../core/state.js';
-import { API, CFG } from '../config/constants.js';
-import { fmt, fmtV, fetchJson, fetchFirst } from '../core/utils.js';
-import { EV, emit } from '../core/events.js';
-import { renderOB } from './orderbook.js';
-import { updateLiveCandle } from './candles.js';
-import { TD } from '../api/tabdeal-client-v2.js';
+sys.path.append('../')
+from model import Kronos, KronosTokenizer, KronosPredictor
+from config_loader import CustomFinetuneConfig
 
-// ⭐ آدرس HTTP Bridge
-const BRIDGE_BASE = 'http://127.0.0.1:8788';
 
-// ─── Binance URLs ───
-function tickerUrls(symbol, futures) {
-  const q = '?symbol=' + symbol;
-  const base = futures ? API.BINANCE_TICKER_FUT : API.BINANCE_TICKER;
-  return base.map(u => u + q);
-}
+class CustomKlineDataset(Dataset):
+    
+    def __init__(self, data_path, data_type='train', lookback_window=90, predict_window=10, 
+                 clip=5.0, seed=100, train_ratio=0.7, val_ratio=0.15, test_ratio=0.15):
+        self.data_path = data_path
+        self.data_type = data_type
+        self.lookback_window = lookback_window
+        self.predict_window = predict_window
+        self.window = lookback_window + predict_window + 1
+        self.clip = clip
+        self.seed = seed
+        self.train_ratio = train_ratio
+        self.val_ratio = val_ratio
+        self.test_ratio = test_ratio
+        
+        self.feature_list = ['open', 'high', 'low', 'close', 'volume', 'amount']
+        self.time_feature_list = ['minute', 'hour', 'weekday', 'day', 'month']
+        
+        self.py_rng = random.Random(seed)
+        
+        self._load_and_preprocess_data()
+        self._split_data_by_time()
+        
+        self.n_samples = len(self.data) - self.window + 1
+            
+        print(f"[{data_type.upper()}] Data length: {len(self.data)}, Available samples: {self.n_samples}")
+    
+    def _load_and_preprocess_data(self):
+        df = pd.read_csv(self.data_path)
+        
+        df['timestamps'] = pd.to_datetime(df['timestamps'])
+        df = df.sort_values('timestamps').reset_index(drop=True)
+        
+        self.timestamps = df['timestamps'].copy()
+        
+        df['minute'] = df['timestamps'].dt.minute
+        df['hour'] = df['timestamps'].dt.hour
+        df['weekday'] = df['timestamps'].dt.weekday
+        df['day'] = df['timestamps'].dt.day
+        df['month'] = df['timestamps'].dt.month
+        
+        self.data = df[self.feature_list + self.time_feature_list].copy()
+        
+        if self.data.isnull().any().any():
+            print("Warning: Missing values found in data, performing forward fill")
+            self.data = self.data.fillna(method='ffill')
+        
+        print(f"Original data time range: {self.timestamps.min()} to {self.timestamps.max()}")
+        print(f"Original data total length: {len(df)} records")
+    
+    def _split_data_by_time(self):
+        total_length = len(self.data)
+        
+        train_end = int(total_length * self.train_ratio)
+        val_end = int(total_length * (self.train_ratio + self.val_ratio))
+        
+        if self.data_type == 'train':
+            self.data = self.data.iloc[:train_end].copy()
+            self.timestamps = self.timestamps.iloc[:train_end].copy()
+            print(f"[{self.data_type.upper()}] Training set: first {train_end} time points ({self.train_ratio})")
+            print(f"[{self.data_type.upper()}] Training set time range: {self.timestamps.min()} to {self.timestamps.max()}")
+        elif self.data_type == 'val':
+            self.data = self.data.iloc[train_end:val_end].copy()
+            self.timestamps = self.timestamps.iloc[train_end:val_end].copy()
+            print(f"[{self.data_type.upper()}] Validation set: time points {train_end+1} to {val_end} ({self.val_ratio})")
+            print(f"[{self.data_type.upper()}] Validation set time range: {self.timestamps.min()} to {self.timestamps.max()}")
+        elif self.data_type == 'test':
+            self.data = self.data.iloc[val_end:].copy()
+            self.timestamps = self.timestamps.iloc[val_end:].copy()
+            print(f"[{self.data_type.upper()}] Test set: after time point {val_end+1}")
+            print(f"[{self.data_type.upper()}] Test set time range: {self.timestamps.min()} to {self.timestamps.max()}")
+        
+        print(f"[{self.data_type.upper()}] Data length after split: {len(self.data)} records")
+    
+    def set_epoch_seed(self, epoch):
+        epoch_seed = self.seed + epoch
+        self.py_rng.seed(epoch_seed)
+        self.current_epoch = epoch
+    
+    def __len__(self):
+        return self.n_samples
+    
+    def __getitem__(self, idx):
+        max_start = len(self.data) - self.window
+        if max_start <= 0:
+            raise ValueError("Data length insufficient to create samples")
+        
+        if self.data_type == 'train':
+            epoch = getattr(self, 'current_epoch', 0)
+            start_idx = (idx * 9973 + (epoch + 1) * 104729) % (max_start + 1)
+        else:
+            start_idx = idx % (max_start + 1)
+        
+        end_idx = start_idx + self.window
+        
+        window_data = self.data.iloc[start_idx:end_idx]
+        
+        x = window_data[self.feature_list].values.astype(np.float32)
+        x_stamp = window_data[self.time_feature_list].values.astype(np.float32)
+        
+        x_mean, x_std = np.mean(x, axis=0), np.std(x, axis=0)
+        x = (x - x_mean) / (x_std + 1e-5)
+        x = np.clip(x, -self.clip, self.clip)
+        
+        x_tensor = torch.from_numpy(x)
+        x_stamp_tensor = torch.from_numpy(x_stamp)
+        
+        return x_tensor, x_stamp_tensor
 
-function depthUrls(symbol, futures) {
-  const q = '?symbol=' + symbol + '&limit=20';
-  const base = futures ? API.BINANCE_DEPTH_FUT : API.BINANCE_DEPTH;
-  return base.map(u => u + q);
-}
 
-// ─── دریافت قیمت از HTTP Bridge (timeout کوتاه تا لایو کند نشود) ───
-async function fetchBridgePrice(symbol, market) {
-  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const ms = CFG.BRIDGE_TIMEOUT_MS || 120;
-  const to = setTimeout(() => { try { ctrl && ctrl.abort(); } catch (e) {} }, ms);
-  try {
-    const url = BRIDGE_BASE + '/price?symbol=' + encodeURIComponent(symbol) + '&market=' + market;
-    const r = await fetch(url, { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
-    if (!r.ok) return null;
-    const d = await r.json();
-    if (!d || d.error || !d.mid) return null;
-    return {
-      last: d.mid,
-      bid: d.bid,
-      ask: d.ask,
-      ts: d.ts
-    };
-  } catch (e) {
-    return null;
-  } finally {
-    clearTimeout(to);
-  }
-}
 
-// ─── دریافت depth از HTTP Bridge ───
-async function fetchBridgeDepth(symbol, market) {
-  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const to = setTimeout(() => { try { ctrl && ctrl.abort(); } catch (e) {} }, 400);
-  try {
-    const url = BRIDGE_BASE + '/depth?symbol=' + encodeURIComponent(symbol) + '&market=' + market;
-    const r = await fetch(url, { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
-    if (!r.ok) return null;
-    const d = await r.json();
-    if (!d || d.error || !d.bids || !d.asks) return null;
-    return d;
-  } catch (e) {
-    return null;
-  } finally {
-    clearTimeout(to);
-  }
-}
 
-// ─── Binance ticker ───
-export async function fetchTickerAny(symbol, futures) {
-  try {
-    const { data } = await fetchFirst(tickerUrls(symbol, futures));
-    return {
-      last: +(data.lastPrice || data.price || 0),
-      chg:  +(data.priceChangePercent || 0),
-      hi:   +(data.highPrice || 0),
-      lo:   +(data.lowPrice || 0),
-      vol:  +(data.quoteVolume || data.volume || 0),
-      src:  'binance'
-    };
-  } catch (e) {}
-  try {
-    const dp = await fetchDepthAny(symbol, futures);
-    const bid = dp.bids?.[0]?.[0] ? +dp.bids[0][0] : 0;
-    const ask = dp.asks?.[0]?.[0] ? +dp.asks[0][0] : 0;
-    const mid = bid && ask ? (bid + ask) / 2 : (bid || ask);
-    if (mid > 0) return { last: mid, chg: 0, hi: mid, lo: mid, vol: 0, src: 'depth', depth: dp };
-  } catch (e) {}
-  const err = new Error('ticker unavailable');
-  err.soft = true;
-  throw err;
-}
+def setup_logging(exp_name: str, log_dir: str, rank: int = 0) -> logging.Logger:
+    os.makedirs(log_dir, exist_ok=True)
+    
+    logger = logging.getLogger(f"basemodel_training_rank_{rank}")
+    logger.setLevel(logging.INFO)
+    
+    if logger.handlers:
+        return logger
+    
+    log_file = os.path.join(log_dir, f"basemodel_training_rank_{rank}.log")
+    file_handler = RotatingFileHandler(
+        log_file, 
+        maxBytes=10*1024*1024,
+        backupCount=5,
+        encoding='utf-8'
+    )
+    file_handler.setLevel(logging.INFO)
+    
+    console_handler = None
+    if rank == 0:
+        console_handler = logging.StreamHandler()
+        console_handler.setLevel(logging.INFO)
+    
+    formatter = logging.Formatter(
+        '%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+        datefmt='%Y-%m-%d %H:%M:%S'
+    )
+    file_handler.setFormatter(formatter)
+    if console_handler is not None:
+        console_handler.setFormatter(formatter)
+    
+    logger.addHandler(file_handler)
+    if console_handler is not None:
+        logger.addHandler(console_handler)
+    
+    logger.info(f"=== Basemodel Training Started ===")
+    logger.info(f"Experiment Name: {exp_name}")
+    logger.info(f"Log Directory: {log_dir}")
+    logger.info(f"Rank: {rank}")
+    logger.info(f"Timestamp: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    
+    return logger
 
-export async function fetchDepthAny(symbol, futures) {
-  const urls = depthUrls(symbol, futures);
-  const { data } = await fetchFirst(urls);
-  return data;
-}
 
-// ─── تابع اصلی (سنگین: ۲۴س / فاندینگ / اردربوک) — نه در مسیر داغ قیمت ───
-export async function fetchTicker() {
-  if (window.isOffline && window.isOffline()) {
-    return; // آفلاین — اسپم نکن
-  }
-  const fut = S.market === 'futures';
-  // ⭐ محافظت: اگر S.symbol آبجکت شد (باگ قبلی fillFut)، رشته را استخراج کن
-  let sym = S.symbol;
-  if (typeof sym === 'object' && sym !== null) {
-    sym = sym.symbol || 'BTCUSDT';
-    S.symbol = sym;
-    console.warn('[ticker] S.symbol was object, fixed to:', sym);
-  }
-  if (typeof sym !== 'string' || !sym) {
-    sym = 'BTCUSDT';
-    S.symbol = sym;
-  }
+def create_dataloaders(config):
+    if not dist.is_available() or not dist.is_initialized() or dist.get_rank() == 0:
+        print("Creating data loaders...")
+    
+    train_dataset = CustomKlineDataset(
+        data_path=config.data_path,
+        data_type='train',
+        lookback_window=config.lookback_window,
+        predict_window=config.predict_window,
+        clip=config.clip,
+        seed=config.seed,
+        train_ratio=config.train_ratio,
+        val_ratio=config.val_ratio,
+        test_ratio=config.test_ratio
+    )
+    
+    val_dataset = CustomKlineDataset(
+        data_path=config.data_path,
+        data_type='val',
+        lookback_window=config.lookback_window,
+        predict_window=config.predict_window,
+        clip=config.clip,
+        seed=config.seed + 1,
+        train_ratio=config.train_ratio,
+        val_ratio=config.val_ratio,
+        test_ratio=config.test_ratio
+    )
+    
+    use_ddp = dist.is_available() and dist.is_initialized()
+    train_sampler = DistributedSampler(train_dataset, num_replicas=dist.get_world_size(), rank=dist.get_rank(), shuffle=True) if use_ddp else None
+    val_sampler = DistributedSampler(val_dataset, num_replicas=dist.get_world_size(), rank=dist.get_rank(), shuffle=False, drop_last=False) if use_ddp else None
 
-  // Live: فقط متادیتا/depth اینجا — قیمت از quick-tick می‌آید
-  if (TD.connected || S.mode === 'live') {
-    try {
-      const mkt = S.market === 'futures' ? 'futures' : 'spot';
-      // depth جدا (timeout کوتاه) — قیمت را بلاک نکن
-      try {
-        const dp = await fetchBridgeDepth(sym, mkt);
-        if (dp && dp.bids && dp.asks) {
-          renderOB(dp);
-          S._obLastUpdate = Date.now();
-          setStatus('ob', 'on', 'Tabdeal');
-        }
-      } catch (e) {}
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=config.batch_size,
+        shuffle=(train_sampler is None),
+        num_workers=config.num_workers,
+        pin_memory=True,
+        drop_last=True,
+        sampler=train_sampler
+    )
+    
+    val_loader = DataLoader(
+        val_dataset,
+        batch_size=config.batch_size,
+        shuffle=False,
+        num_workers=config.num_workers,
+        pin_memory=True,
+        drop_last=False,
+        sampler=val_sampler
+    )
+    
+    if not dist.is_available() or not dist.is_initialized() or dist.get_rank() == 0:
+        print(f"Training set size: {len(train_dataset)}, Validation set size: {len(val_dataset)}")
+    
+    return train_loader, val_loader, train_dataset, val_dataset, train_sampler, val_sampler
 
-      // اگر قیمت هنوز نیامده، یک بار سریع بگیر
-      if (!(S.last > 0) || !S._lastTickAt || Date.now() - S._lastTickAt > 2000) {
-        const bridge = await fetchBridgePrice(sym, mkt);
-        if (bridge && bridge.last > 0) {
-          applyPrice(bridge.last, bridge.bid, bridge.ask, true);
-          setStatus('price', 'on', 'Tabdeal · ' + (mkt === 'futures' ? 'فیوچرز' : 'اسپات'));
-          return;
-        }
-      } else {
-        setStatus('price', 'on', 'Tabdeal · ' + (mkt === 'futures' ? 'فیوچرز' : 'اسپات'));
-        return;
-      }
-    } catch (e) {
-      console.warn('Bridge fail:', e);
-    }
-    // اگه Bridge کار نکرد، fallback به Binance
-  }
 
-  // ─── Binance (دمو یا fallback) ───
-  try {
-    let tk = null;
-    let dp = null;
+def train_model(model, tokenizer, device, config, save_dir, logger):
+    logger.info("Starting training...")
+    use_ddp = dist.is_available() and dist.is_initialized()
+    rank = dist.get_rank() if use_ddp else 0
+    world_size = dist.get_world_size() if use_ddp else 1
+    
+    train_loader, val_loader, train_dataset, val_dataset, train_sampler, val_sampler = create_dataloaders(config)
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=config.predictor_learning_rate,
+        betas=(config.adam_beta1, config.adam_beta2),
+        weight_decay=config.adam_weight_decay
+    )
+    
+    scheduler = torch.optim.lr_scheduler.OneCycleLR(
+        optimizer,
+        max_lr=config.predictor_learning_rate,
+        steps_per_epoch=len(train_loader),
+        epochs=config.basemodel_epochs,
+        pct_start=0.03,
+        div_factor=10
+    )
+    
+    if use_ddp:
+        local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+        model = DDP(model, device_ids=[local_rank], output_device=local_rank, find_unused_parameters=False)
 
-    try { tk = await fetchTickerAny(sym, fut); } catch (e) { console.warn('ticker', e); }
-    try { dp = tk?.depth || await fetchDepthAny(sym, fut); } catch (e) { console.warn('depth', e); }
+    best_val_loss = float('inf')
+    batch_idx_global = 0
+    
+    for epoch in range(config.basemodel_epochs):
+        epoch_start_time = time.time()
+        model.train()
+        
+        train_dataset.set_epoch_seed(epoch * 10000)
+        val_dataset.set_epoch_seed(0)
+        if train_sampler is not None:
+            train_sampler.set_epoch(epoch)
+        
+        epoch_train_loss = 0.0
+        train_batches = 0
+        
+        for batch_idx, (batch_x, batch_x_stamp) in enumerate(train_loader):
+            batch_x = batch_x.to(device, non_blocking=True)
+            batch_x_stamp = batch_x_stamp.to(device, non_blocking=True)
+            
+            with torch.no_grad():
+                token_seq_0, token_seq_1 = tokenizer.encode(batch_x, half=True)
+            
+            token_in = [token_seq_0[:, :-1], token_seq_1[:, :-1]]
+            token_out = [token_seq_0[:, 1:], token_seq_1[:, 1:]]
+            
+            logits = (model.module if use_ddp else model)(token_in[0], token_in[1], batch_x_stamp[:, :-1, :])
+            loss, s1_loss, s2_loss = (model.module if use_ddp else model).head.compute_loss(logits[0], logits[1], token_out[0], token_out[1])
+            
+            optimizer.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_((model.module if use_ddp else model).parameters(), max_norm=3.0)
+            optimizer.step()
+            scheduler.step()
+            
+            epoch_train_loss += loss.item()
+            train_batches += 1
+            
+            if (batch_idx_global + 1) % config.log_interval == 0:
+                lr = optimizer.param_groups[0]['lr']
+                log_msg = (f"[Epoch {epoch+1}/{config.basemodel_epochs}, Step {batch_idx+1}/{len(train_loader)}] "
+                          f"LR: {lr:.6f}, Loss: {loss.item():.4f}")
+                logger.info(log_msg)
+                if rank == 0:
+                    print(log_msg)
+            
+            batch_idx_global += 1
+        
+        model.eval()
+        val_loss = 0.0
+        val_batches = 0
+        
+        with torch.no_grad():
+            for batch_x, batch_x_stamp in val_loader:
+                batch_x = batch_x.to(device, non_blocking=True)
+                batch_x_stamp = batch_x_stamp.to(device, non_blocking=True)
+                
+                token_seq_0, token_seq_1 = tokenizer.encode(batch_x, half=True)
+                token_in = [token_seq_0[:, :-1], token_seq_1[:, :-1]]
+                token_out = [token_seq_0[:, 1:], token_seq_1[:, 1:]]
+                
+                logits = (model.module if use_ddp else model)(token_in[0], token_in[1], batch_x_stamp[:, :-1, :])
+                loss, _, _ = (model.module if use_ddp else model).head.compute_loss(logits[0], logits[1], token_out[0], token_out[1])
+                
+                val_loss += loss.item()
+                val_batches += 1
+        
+        if use_ddp:
+            tensor_sum = torch.tensor([epoch_train_loss, train_batches, val_loss, val_batches], dtype=torch.float64, device=device)
+            dist.all_reduce(tensor_sum, op=dist.ReduceOp.SUM)
+            epoch_train_loss_all = tensor_sum[0].item()
+            train_batches_all = int(tensor_sum[1].item())
+            val_loss_all = tensor_sum[2].item()
+            val_batches_all = int(tensor_sum[3].item())
+            avg_train_loss = (epoch_train_loss_all / train_batches_all) if train_batches_all > 0 else 0.0
+            avg_val_loss = (val_loss_all / val_batches_all) if val_batches_all > 0 else 0.0
+        else:
+            avg_train_loss = epoch_train_loss / train_batches if train_batches > 0 else 0
+            avg_val_loss = val_loss / val_batches if val_batches > 0 else 0
+        
+        epoch_time = time.time() - epoch_start_time
+        epoch_summary = (f"\n--- Epoch {epoch+1}/{config.basemodel_epochs} Summary ---\n"
+                       f"Training Loss: {avg_train_loss:.4f}\n"
+                       f"Validation Loss: {avg_val_loss:.4f}\n"
+                       f"Epoch Time: {epoch_time:.2f} seconds\n")
+        logger.info(epoch_summary)
+        if rank == 0:
+            print(epoch_summary)
+        
+        if avg_val_loss < best_val_loss:
+            best_val_loss = avg_val_loss
+            if rank == 0:
+                model_save_path = os.path.join(save_dir, "best_model")
+                os.makedirs(model_save_path, exist_ok=True)
+                (model.module if use_ddp else model).save_pretrained(model_save_path)
+                save_msg = f"Best model saved to: {model_save_path} (validation loss: {best_val_loss:.4f})"
+                logger.info(save_msg)
+                print(save_msg)
+    
+    return best_val_loss
 
-    if (tk && tk.last > 0) {
-      S.last = tk.last;
-      S.chg  = tk.chg;
-      S.hi   = tk.hi || tk.last;
-      S.lo   = tk.lo || tk.last;
-      S.vol  = tk.vol || 0;
-      S.mark = tk.last;
-    }
 
-    if (fut) {
-      try {
-        const pr = await fetchJson('https://fapi.binance.com/fapi/v1/premiumIndex?symbol=' + sym);
-        if (pr) {
-          S.mark = +pr.markPrice || S.mark;
-          S.fund = +pr.lastFundingRate || 0;
-        }
-      } catch (e) {}
-      try {
-        const oi = await fetchJson('https://fapi.binance.com/fapi/v1/openInterest?symbol=' + sym);
-        S.oi = +(oi?.openInterest) || 0;
-      } catch (e) {}
-    } else {
-      S.fund = 0;
-      S.oi = 0;
-    }
+def main():
+    import argparse
+    
+    parser = argparse.ArgumentParser(description='Kronos Basemodel Fine-tuning Training')
+    parser.add_argument('--config', type=str, default='config.yaml', 
+                       help='Configuration file path (default: config.yaml)')
+    args = parser.parse_args()
+    
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Using device: {device}")
+    
+    config = CustomFinetuneConfig(args.config)
+    
+    os.makedirs(config.basemodel_save_path, exist_ok=True)
+    
+    log_dir = os.path.join(config.base_save_path, "logs")
+    logger = setup_logging(config.exp_name, log_dir, 0)
+    
+    torch.manual_seed(config.seed)
+    np.random.seed(config.seed)
+    random.seed(config.seed)
+    
+    logger.info("Loading pretrained model or random initialization...")
+    print("Loading pretrained model or random initialization...")
+    if getattr(config, 'pre_trained_tokenizer', True):
+        tokenizer = KronosTokenizer.from_pretrained(config.finetuned_tokenizer_path)
+    else:
+        import json, os
+        print("pre_trained_tokenizer=False, randomly initializing Tokenizer architecture for training")
+        cfg_path_tok = os.path.join(config.pretrained_tokenizer_path if hasattr(config, 'pretrained_tokenizer_path') else config.finetuned_tokenizer_path, 'config.json')
+        with open(cfg_path_tok, 'r') as f:
+            arch_t = json.load(f)
+        tokenizer = KronosTokenizer(
+            d_in=arch_t.get('d_in', 6),
+            d_model=arch_t.get('d_model', 256),
+            n_heads=arch_t.get('n_heads', 4),
+            ff_dim=arch_t.get('ff_dim', 512),
+            n_enc_layers=arch_t.get('n_enc_layers', 4),
+            n_dec_layers=arch_t.get('n_dec_layers', 4),
+            ffn_dropout_p=arch_t.get('ffn_dropout_p', 0.0),
+            attn_dropout_p=arch_t.get('attn_dropout_p', 0.0),
+            resid_dropout_p=arch_t.get('resid_dropout_p', 0.0),
+            s1_bits=arch_t.get('s1_bits', 10),
+            s2_bits=arch_t.get('s2_bits', 10),
+            beta=arch_t.get('beta', 0.05),
+            gamma0=arch_t.get('gamma0', 1.0),
+            gamma=arch_t.get('gamma', 1.1),
+            zeta=arch_t.get('zeta', 0.05),
+            group_size=arch_t.get('group_size', 4)
+        )
 
-    if (dp) renderOB(dp);
+    if getattr(config, 'pre_trained_predictor', True):
+        model = Kronos.from_pretrained(config.pretrained_predictor_path)
+    else:
+        import json, os
+        print("pre_trained_predictor=False, randomly initializing Predictor architecture for training")
+        cfg_path = os.path.join(config.pretrained_predictor_path, 'config.json')
+        with open(cfg_path, 'r') as f:
+            arch = json.load(f)
+        model = Kronos(
+            s1_bits=arch.get('s1_bits', 10),
+            s2_bits=arch.get('s2_bits', 10),
+            n_layers=arch.get('n_layers', 12),
+            d_model=arch.get('d_model', 832),
+            n_heads=arch.get('n_heads', 16),
+            ff_dim=arch.get('ff_dim', 2048),
+            ffn_dropout_p=arch.get('ffn_dropout_p', 0.2),
+            attn_dropout_p=arch.get('attn_dropout_p', 0.0),
+            resid_dropout_p=arch.get('resid_dropout_p', 0.2),
+            token_dropout_p=arch.get('token_dropout_p', 0.0),
+            learn_te=arch.get('learn_te', True)
+        )
+    
+    tokenizer = tokenizer.to(device)
+    model = model.to(device)
+    
+    model_size = sum(p.numel() for p in model.parameters())
+    logger.info(f"Model parameters: {model_size:,}")
+    print(f"Model parameters: {model_size:,}")
+    
+    logger.info("=== Training Configuration ===")
+    logger.info(f"Data path: {config.data_path}")
+    logger.info(f"Lookback window: {config.lookback_window}")
+    logger.info(f"Predict window: {config.predict_window}")
+    logger.info(f"Batch size: {config.batch_size}")
+    logger.info(f"Learning rate: {config.predictor_learning_rate}")
+    logger.info(f"Training epochs: {config.basemodel_epochs}")
+    logger.info(f"Device: {device}")
+    logger.info(f"Tokenizer path: {config.finetuned_tokenizer_path}")
+    logger.info(f"Pretrained model path: {config.pretrained_predictor_path}")
+    
+    logger.info("Starting fine-tuning training...")
+    print("Starting fine-tuning training...")
+    best_val_loss = train_model(model, tokenizer, device, config, config.basemodel_save_path, logger)
+    
+    final_msg = f"Training completed! Best validation loss: {best_val_loss:.4f}\nModel saved to: {config.basemodel_save_path}"
+    logger.info(final_msg)
+    print(final_msg)
 
-    if (S.last > 0) {
-      S._lastTickAt = Date.now();
-      updTick();
-      updateLiveCandle(S.last);
-      setStatus('price', 'on', S.mode === 'live' ? 'Binance (fallback)' : 'زنده');
-      setStatus('ob', 'on', 'زنده');
-    } else {
-      throw new Error('no price');
-    }
-  } catch (e) {
-    console.warn('fetchTicker failed:', e);
-    setStatus('price', 'off', 'آفلاین');
-    if (!S.last) {
-      const fallback = { BTCUSDT: 83000, ETHUSDT: 3400, BNBUSDT: 580, SOLUSDT: 145, XRPUSDT: 0.55, DOGEUSDT: 0.12, ADAUSDT: 0.45, AVAXUSDT: 28, LINKUSDT: 14, DOTUSDT: 6 };
-      S.last = fallback[S.symbol] || 100;
-      S.mark = S.last;
-    }
-    updTick();
-  }
-}
 
-/** اعمال قیمت روی state + کندل + UI — مسیر داغ سبک */
-function applyPrice(price, bid, ask, isLive) {
-  if (!(price > 0)) return;
-  S.last = price;
-  S.mark = price;
-  if (bid != null) S._lastBid = bid;
-  if (ask != null) S._lastAsk = ask;
-  S._lastTickAt = Date.now();
+if __name__ == "__main__":
+    main()
 
-  if (isLive) {
-    if (S._liveStartPrice && S._liveStartPrice > 0) {
-      S.chg = ((price - S._liveStartPrice) / S._liveStartPrice) * 100;
-    } else {
-      S._liveStartPrice = price;
-      S.chg = S.chg || 0;
-    }
-  }
-
-  S.hi = Math.max(S.hi || price, price);
-  S.lo = (S.lo && S.lo > 0) ? Math.min(S.lo, price) : price;
-
-  updTick();
-  updateLiveCandle(price);
-}
-
-// ─── آپدیت UI قیمت ───
-export function updTick() {
-  const el = document.getElementById('lastPrice');
-  if (el) {
-    el.textContent = fmt(S.last, S.last < 10 ? 4 : 2);
-    el.className = 'price ' + (S.chg >= 0 ? 'up' : 'dn');
-  }
-  const c = document.getElementById('priceChg');
-  if (c) {
-    c.textContent = (S.chg >= 0 ? '+' : '') + fmt(S.chg, 2) + '%';
-    c.className = 'chg ' + (S.chg >= 0 ? 'up' : 'dn');
-  }
-  setText('markPrice', fmt(S.mark, S.mark < 10 ? 4 : 2));
-  setText('high24', fmt(S.hi, 2));
-  setText('low24', fmt(S.lo, 2));
-  setText('vol24', fmtV(S.vol));
-  setText('funding', (S.fund * 100).toFixed(4) + '%');
-  setText('oi', fmtV(S.oi));
-  setText('obMid', fmt(S.last, S.last < 10 ? 4 : 2));
-
-  const pi = document.getElementById('orderPrice');
-  if (pi && (!pi.value || pi.dataset.auto !== '0')) {
-    pi.value = S.last.toFixed(S.last < 10 ? 4 : 2);
-    pi.dataset.auto = '1';
-  }
-
-  emit(EV.TICKER_UPDATE, { last: S.last, chg: S.chg, mark: S.mark, hi: S.hi, lo: S.lo, vol: S.vol });
-}
-
-function setText(id, val) {
-  const el = document.getElementById(id);
-  if (el) el.textContent = val;
-}
-
-function setStatus(which, state, text) {
-  const dotMap = { price: 'priceDot' };
-  const statusMap = { price: 'priceStatus', ob: 'obStatus' };
-  if (dotMap[which]) {
-    const dot = document.getElementById(dotMap[which]);
-    if (dot) dot.className = 'dot ' + (state === 'on' ? 'on' : 'off');
-  }
-  if (statusMap[which]) {
-    const s = document.getElementById(statusMap[which]);
-    if (s) s.textContent = text;
-  }
-}
-
-// ─── Polling ───
-let _tickerTimer = null;
-let _quickTimer = null;
-let _obTimer = null;
-
-// قیمت سریع از Binance (timeout کوتاه — مسیر اصلی سرعت)
-async function fetchFastPrice() {
-  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const to = setTimeout(() => { try { ctrl && ctrl.abort(); } catch (e) {} }, 400);
-  const urls = S.market === 'futures'
-    ? [
-        'https://fapi.binance.com/fapi/v1/ticker/price?symbol=' + S.symbol,
-        'https://data-api.binance.vision/api/v3/ticker/price?symbol=' + S.symbol
-      ]
-    : [
-        'https://data-api.binance.vision/api/v3/ticker/price?symbol=' + S.symbol,
-        'https://api.binance.com/api/v3/ticker/price?symbol=' + S.symbol
-      ];
-  try {
-    const result = await Promise.any(urls.map(async (u) => {
-      const r = await fetch(u, { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
-      if (!r.ok) throw new Error('bad');
-      const d = await r.json();
-      const p = +(d.price || d.lastPrice || 0);
-      if (!(p > 0)) throw new Error('zero');
-      return p;
-    }));
-    return result;
-  } catch (e) {
-    return 0;
-  } finally {
-    clearTimeout(to);
-  }
-}
-
-export function startTickerPolling() {
-  stopTickerPolling();
-
-  const tickerMs = CFG.TICKER_INTERVAL_MS || 2000;
-  const quickMs = CFG.DEMO_PRICE_MS || CFG.PRICE_MS || 90;
-  const liveMs   = CFG.LIVE_BRIDGE_MS || 60;
-  const obMs     = CFG.ORDERBOOK_MS || 900;
-  const isLiveNow = () => !!(TD.connected || S.mode === 'live');
-  const tickMs = () => (isLiveNow() ? liveMs : quickMs);
-
-  // هدر/۲۴س/فاندینگ — سنگین، کم‌تکرار
-  _tickerTimer = setInterval(fetchTicker, tickerMs);
-  // یک بار فوری
-  try { fetchTicker(); } catch (e) {}
-
-  // جلوگیری از همپوشانی درخواست‌های قیمت
-  let _quickBusy = false;
-
-  async function quickTick() {
-    if (!S.symbol || document.hidden || _quickBusy) return;
-    _quickBusy = true;
-    try {
-      const live = isLiveNow();
-      let price = 0;
-      let bid, ask;
-
-      if (live) {
-        // حداکثر سرعت: اول فقط Binance (سریع) → فوری کندل را آپدیت کن
-        // Bridge در پس‌زمینه؛ اگر زودتر/همزمان آمد قیمت Tabdeal جایگزین می‌شود
-        const mkt = S.market === 'futures' ? 'futures' : 'spot';
-        price = await fetchFastPrice();
-        if (price > 0) {
-          applyPrice(price, null, null, true);
-          setStatus('price', 'on', 'Binance (live-fast)');
-        }
-        // bridge بدون بلاک کردن تیک بعدی
-        fetchBridgePrice(S.symbol, mkt).then(b => {
-          if (b && b.last > 0) {
-            applyPrice(b.last, b.bid, b.ask, true);
-            setStatus('price', 'on', 'Tabdeal');
-          }
-        }).catch(() => {});
-      } else {
-        // دمو → فقط Binance سریع
-        price = await fetchFastPrice();
-        if (price > 0) {
-          applyPrice(price, null, null, false);
-          setStatus('price', 'on', 'زنده');
-        }
-      }
-    } finally {
-      _quickBusy = false;
-    }
-  }
-
-  // interval ثابت کوتاه؛ داخل تابع mode چک می‌شود
-  // برای لایو ~60ms و دمو ~80ms — از min استفاده می‌کنیم و خودمان throttle می‌کنیم
-  const baseMs = Math.min(liveMs, quickMs);
-  let _lastQuickAt = 0;
-  _quickTimer = setInterval(() => {
-    const need = tickMs();
-    if (Date.now() - _lastQuickAt < Math.max(15, need - 8)) return;
-    _lastQuickAt = Date.now();
-    quickTick();
-  }, baseMs);
-
-  // اردربوک جدا — مسیر قیمت را مسدود نمی‌کند
-  _obTimer = setInterval(async () => {
-    if (!S.symbol || document.hidden) return;
-    if (!isLiveNow()) return;
-    if (S._obLastUpdate && Date.now() - S._obLastUpdate < obMs) return;
-    S._obLastUpdate = Date.now();
-    try {
-      const mkt = S.market === 'futures' ? 'futures' : 'spot';
-      const dp = await fetchBridgeDepth(S.symbol, mkt);
-      if (dp && dp.bids && dp.asks) {
-        renderOB(dp);
-        setStatus('ob', 'on', 'Tabdeal');
-      }
-    } catch (e) {}
-  }, obMs);
-
-  console.log('⚡ Ticker polling ON · header=' + tickerMs + 'ms · price≈' + tickMs() + 'ms · ob=' + obMs + 'ms');
-}
-
-export function stopTickerPolling() {
-  if (_tickerTimer) clearInterval(_tickerTimer);
-  if (_quickTimer)  clearInterval(_quickTimer);
-  if (_obTimer)     clearInterval(_obTimer);
-  _tickerTimer = null;
-  _quickTimer  = null;
-  _obTimer     = null;
-}
