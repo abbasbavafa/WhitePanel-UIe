@@ -1,10 +1,1758 @@
-BIT KING PRO2 - AUDIT BATCH 02
-Project: C:\Users\abbas\Desktop\New folder (6)\Bit King pro2
-Files found: 37
 
-========== brain\engines.py ==========
+
+================================================================================
+FILE: advanced_machines.py
+SIZE: 3143
+SHA256: 3EB025CCE82D2F79037402D0FF5C903A16C1565876F8685B74D200FA925DE686
+================================================================================
+# advanced_machines.py
+import numpy as np
+import pandas as pd
+import urllib.request
+import json
+from hmmlearn import hmm
+
+# ۱. ماشین HMM (تشخیص رژیم بازار)
+def detect_market_regime(returns):
+    if len(returns) < 50:
+        return "unknown"
+    
+    # آموزش مدل با ۳ حالت (صعودی، نزولی، رِنج)
+    model = hmm.GaussianHMM(n_components=3, covariance_type="full", n_iter=100)
+    model.fit(returns.reshape(-1, 1))
+    hidden_states = model.predict(returns.reshape(-1, 1))
+    
+    # تحلیل حالت آخر
+    last_state = hidden_states[-1]
+    means = model.means_.flatten()
+    
+    # پیدا کردن کدام حالت صعودی، نزولی یا رِنج است
+    bull_state = np.argmax(means)
+    bear_state = np.argmin(means)
+    
+    if last_state == bull_state:
+        return "trending_bullish"
+    elif last_state == bear_state:
+        return "trending_bearish"
+    else:
+        return "choppy_range"
+
+# ۲. ماشین همبستگی متقاطع (Cross-Asset)
+def get_cross_asset_correlation(symbol="BTCUSDT"):
+    try:
+        # دریافت داده ETH
+        url_eth = "https://fapi.binance.com/fapi/v1/klines?symbol=ETHUSDT&interval=15m&limit=50"
+        req = urllib.request.Request(url_eth, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            eth_data = json.loads(r.read().decode())
+            eth_closes = [float(k[4]) for k in eth_data]
+            
+        # دریافت داده BTC
+        url_btc = f"https://fapi.binance.com/fapi/v1/klines?symbol={symbol}&interval=15m&limit=50"
+        req = urllib.request.Request(url_btc, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            btc_data = json.loads(r.read().decode())
+            btc_closes = [float(k[4]) for k in btc_data]
+            
+        # محاسبه همبستگی
+        if len(eth_closes) == len(btc_closes):
+            corr = np.corrcoef(eth_closes, btc_closes)[0, 1]
+            return float(corr)
+    except Exception as e:
+        print(f"Error in correlation: {e}")
+    return 0.0
+
+# ۳. ماشین اوردربوک عمیق (Order Book Imbalance)
+def get_order_book_imbalance(symbol="BTCUSDT"):
+    try:
+        url = f"https://fapi.binance.com/fapi/v1/depth?symbol={symbol}&limit=10"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            data = json.loads(r.read().decode())
+            
+        bids_vol = sum(float(b[1]) for b in data['bids'])
+        asks_vol = sum(float(a[1]) for a in data['asks'])
+        
+        total_vol = bids_vol + asks_vol
+        if total_vol == 0:
+            return 0.0
+            
+        # اگر مثبت باشد، فشار خرید است. اگر منفی باشد، فشار فروش.
+        imbalance = (bids_vol - asks_vol) / total_vol
+        return float(imbalance)
+    except Exception as e:
+        print(f"Error in order book: {e}")
+    return 0.0
+
+
+================================================================================
+FILE: analysis\models\logit_15m.json
+SIZE: 1229
+SHA256: 2FE8C2C9DD1132D3C2516FD3491D0B37754A38A6FDFF8CB5468BF858A5FA6C45
+================================================================================
+{"type": "logit_v3", "tf": "15m", "w": [0.29838601805875464, -0.25126469092047327, -0.18855953715434023, -0.0636695143656491, -1.332361506283189, 0.10651325440050523, 0.2718471290604002, 0.311887294615737, 0.8009624383731326, 1.5014705890932523, -0.08089396727384708, 0.15441075728637144, -2.0730224065179774, -2.2820426985928086, -0.3080224212007807, -0.016944459453887627, -0.16178096891807037, 0.28974698532110654, -0.16549414510289126], "b": 0.6778096173241228, "features": ["r1", "r3", "r8", "r20", "rng", "vr", "body", "ema_spread", "ema200_dist", "rsi", "macd_norm", "macd_trend", "bb_pos", "bb_width", "atr_norm", "upper_wick", "lower_wick", "body_ratio", "clv"], "metrics": {"rf_train_acc": 0.7335448118603777, "rf_test_acc": 0.5261296477267439, "n": 322334, "importances": [0.054827883675715845, 0.07692182339360534, 0.058972353580078796, 0.051991469437178896, 0.04802231187188851, 0.05494455772290722, 0.053667310956183045, 0.04963157153656788, 0.052384487280341445, 0.05945427585839117, 0.05180266616290309, 0.0023141436367576456, 0.06489369727473057, 0.04817251254731139, 0.04800522193507275, 0.05333200972742471, 0.052785387516749833, 0.04889473790912695, 0.06898157797706499], "logit_test_acc": 0.519940434640979}}
+
+
+================================================================================
+FILE: analysis\models\logit_1d.json
+SIZE: 1222
+SHA256: 483381A368A5D120B2363BBCCB08949A57DB2E103028DEB7B63628E8D6390776
+================================================================================
+{"type": "logit_v3", "tf": "1d", "w": [-0.5095620633756537, 1.7990090127526066, -0.43027911546115616, -1.9388449160036425, 0.004043957373301501, 0.9258982814930874, -0.5812230363937388, 1.2491075097129039, -0.2684952847634081, -0.3605229809481619, -0.42342941117564453, -0.09639959057877055, 0.8206100366971687, -1.090695122298017, -1.4352757960715479, 0.07838526581428457, 0.9046479257921605, 0.37494039057362555, -0.40023362158196363], "b": -1.3291513980550804, "features": ["r1", "r3", "r8", "r20", "rng", "vr", "body", "ema_spread", "ema200_dist", "rsi", "macd_norm", "macd_trend", "bb_pos", "bb_width", "atr_norm", "upper_wick", "lower_wick", "body_ratio", "clv"], "metrics": {"rf_train_acc": 0.9119273301737757, "rf_test_acc": 0.5007898894154819, "n": 3165, "importances": [0.051015298312643016, 0.05326850718359942, 0.05330194538989301, 0.0541730102439476, 0.05556719104540118, 0.05839895929389593, 0.05818934031766203, 0.05795221844664977, 0.05480298387848007, 0.05175352028749021, 0.052273533960096284, 0.003362182551043613, 0.054104050322536686, 0.05381510027070209, 0.05735207601235741, 0.06913457902902949, 0.049773664341712764, 0.04705252561252864, 0.06470931350033098], "logit_test_acc": 0.4802527646129542}}
+
+
+================================================================================
+FILE: analysis\models\logit_1h.json
+SIZE: 1228
+SHA256: B76D0F67DBCF9B2D12D7F34D1DBA424D612BBF81FC7A4FEDCE043FC0CF27FB51
+================================================================================
+{"type": "logit_v3", "tf": "1h", "w": [0.3877834853300228, 1.4849982873970116, 0.6959029853035599, 0.11569642217158212, 1.0895755665551552, 0.03996371118146678, 0.36508019224651306, -0.44233492261381224, -1.2421857699059373, -0.2894423221763153, -0.010259191422770975, -0.03400066357950574, -0.9657947563220707, 0.47318485673265476, 0.3114649021907668, 0.0605393705563739, 0.16549860835212016, -0.3924147722824214, -0.09734821511096858], "b": 0.22678033463396033, "features": ["r1", "r3", "r8", "r20", "rng", "vr", "body", "ema_spread", "ema200_dist", "rsi", "macd_norm", "macd_trend", "bb_pos", "bb_width", "atr_norm", "upper_wick", "lower_wick", "body_ratio", "clv"], "metrics": {"rf_train_acc": 0.8000372919806703, "rf_test_acc": 0.5251087632069609, "n": 80447, "importances": [0.059033444646234584, 0.07425420093452519, 0.05787917765506822, 0.05141644436826168, 0.049136421444212396, 0.05498295008988868, 0.05690211156473047, 0.050553141015267984, 0.05254952493718964, 0.052443436453295716, 0.051698075589207144, 0.0021821161754504983, 0.05727168025569972, 0.05025535683135932, 0.048904738397295165, 0.054966898034182136, 0.05233646585987288, 0.05287046928875856, 0.07036334645949999], "logit_test_acc": 0.5120571783716594}}
+
+
+================================================================================
+FILE: analysis\models\logit_1m.json
+SIZE: 1231
+SHA256: 1973BD4889823C5839012425138CBAC0756F8DB06B79467994FDD885C8034321
+================================================================================
+{"type": "logit_v3", "tf": "1m", "w": [0.050235481619656304, -0.06290081825862959, -0.1285239836944558, 0.06764319645488827, 0.09965653554413012, -0.5933731396046792, 0.05008350852573277, 0.10702046583299381, 0.3067477961624494, -0.9119578315896972, -0.01324728197774533, 0.022360871337359464, -0.3606144815555919, 0.23545247657675963, 0.038667746071040246, -0.0061318147347577045, 0.012138696022180028, 0.20114419378063414, 0.255366001107285], "b": 0.20044098845871072, "features": ["r1", "r3", "r8", "r20", "rng", "vr", "body", "ema_spread", "ema200_dist", "rsi", "macd_norm", "macd_trend", "bb_pos", "bb_width", "atr_norm", "upper_wick", "lower_wick", "body_ratio", "clv"], "metrics": {"rf_train_acc": 0.6265406867862986, "rf_test_acc": 0.5342382429784455, "n": 1224799, "importances": [0.060568786563397106, 0.0556544229655652, 0.051563070818441484, 0.05154691584504949, 0.06585205819812907, 0.051845681127003, 0.060704782692762194, 0.05215759368684453, 0.054051822100429865, 0.05374849472132647, 0.04949946184756391, 0.0016906330076154469, 0.051831565099121596, 0.056715543583871, 0.08845443565463976, 0.043341389316985585, 0.05080833274011124, 0.04578531769212093, 0.05417969233902216], "logit_test_acc": 0.5177580013063358}}
+
+
+================================================================================
+FILE: analysis\models\logit_30m.json
+SIZE: 1231
+SHA256: 7643A1C6E4416A42FD39293F2D59A495EE28EEA8C8115A0AC4BC9FC543E7E806
+================================================================================
+{"type": "logit_v3", "tf": "30m", "w": [-0.06899145762537193, -0.45460019128356044, 0.3832290765240045, -0.16064795804971502, -0.6345559341098527, 0.14600109943273426, -0.08394440032229754, 0.7347085376716657, 0.9971745439948083, -2.447285460904094, -0.019164937404286316, 0.011076229269292777, 0.8828861283585357, -0.8701140039636173, -0.11858008214776761, -0.0009482633114406408, -0.16642432740029126, -0.258056013323137, -0.45079370425935106], "b": -0.32495989540894266, "features": ["r1", "r3", "r8", "r20", "rng", "vr", "body", "ema_spread", "ema200_dist", "rsi", "macd_norm", "macd_trend", "bb_pos", "bb_width", "atr_norm", "upper_wick", "lower_wick", "body_ratio", "clv"], "metrics": {"rf_train_acc": 0.774189042371566, "rf_test_acc": 0.5227999379171193, "n": 161075, "importances": [0.05994398276201952, 0.07224709222987143, 0.05469205695041726, 0.05109877563444087, 0.04918302344574798, 0.05589760480425594, 0.0632952501740233, 0.04933075529427937, 0.05324037602847098, 0.054871039844567024, 0.05190179328730411, 0.0020681659282796015, 0.05902843128072042, 0.049673194142355624, 0.0493403849799236, 0.05418896893819777, 0.052733586820524224, 0.05305445005276527, 0.0642110674018357], "logit_test_acc": 0.5222101505509855}}
+
+
+================================================================================
+FILE: analysis\models\logit_3m.json
+SIZE: 1239
+SHA256: 651B0B48F4AE5C008D683AB3D71A798E8929A5DD211A2ABA7E14B23B7AF1496C
+================================================================================
+{"type": "logit_v3", "tf": "3m", "w": [-0.1325654887608259, -0.039206400707820686, 0.022401553810198586, -0.02924974190653083, -0.061165208437088156, -0.5391099859073836, -0.13247603124447765, 0.04773273687543283, 0.10580303369452682, -1.1408580052639203, -0.0026201968999006483, 0.11324108647769418, 0.5282831174012874, 0.04771076505497314, 0.017611717969009524, -0.021312917737250994, 0.02941285016131725, -0.7817450290535303, -0.36280180494191316], "b": 0.40803972416920986, "features": ["r1", "r3", "r8", "r20", "rng", "vr", "body", "ema_spread", "ema200_dist", "rsi", "macd_norm", "macd_trend", "bb_pos", "bb_width", "atr_norm", "upper_wick", "lower_wick", "body_ratio", "clv"], "metrics": {"rf_train_acc": 0.7322437239272389, "rf_test_acc": 0.5150071462601239, "n": 419799, "importances": [0.050941678774337244, 0.06308665848311405, 0.05906035109086795, 0.05680639027332769, 0.05651875386627267, 0.05874340931783529, 0.051393231812346146, 0.05676500782554584, 0.05851474430482367, 0.06135699495560806, 0.0562303529379923, 0.0016903838390895632, 0.059287589723950374, 0.05585620439084015, 0.05963138237406711, 0.04656739928781457, 0.04692629743421789, 0.051888397588451644, 0.04873477171949778], "logit_test_acc": 0.5077298713673177}}
+
+
+================================================================================
+FILE: analysis\models\logit_4h.json
+SIZE: 1221
+SHA256: CAB386AC39F074BD0FFE0FC2A1FFCE1B6889808A2C8EFD5B40B5D05F0D007885
+================================================================================
+{"type": "logit_v3", "tf": "4h", "w": [-0.028972611704650715, 0.23790427608952874, -1.8513778863801298, 0.9211612567179108, 1.8392740542310282, 0.9613388207449121, -0.030058732765765005, -0.2590267457347516, -1.2821109050349646, 1.181281863966196, -0.043455075479220076, 0.3498487877105043, -1.2702014945622593, 1.0891454385614043, 0.5914336144902793, 0.336228666708559, 0.016834302333072516, 0.482677231830825, -0.9104360142277365], "b": -0.44512484028469235, "features": ["r1", "r3", "r8", "r20", "rng", "vr", "body", "ema_spread", "ema200_dist", "rsi", "macd_norm", "macd_trend", "bb_pos", "bb_width", "atr_norm", "upper_wick", "lower_wick", "body_ratio", "clv"], "metrics": {"rf_train_acc": 0.8414367060884801, "rf_test_acc": 0.5320320320320321, "n": 19977, "importances": [0.06218382171879394, 0.06008353327404314, 0.054659563628855636, 0.05132893451281854, 0.050677392767307164, 0.05313355686614484, 0.05873458283697123, 0.05285919779058326, 0.05394076252368195, 0.050152943965649614, 0.052856521760573025, 0.0023119319742177656, 0.0579429608540738, 0.05140346826201339, 0.05196761087022114, 0.05520261904568011, 0.054524061224769216, 0.05111994164642209, 0.0749165944771801], "logit_test_acc": 0.5267767767767768}}
+
+
+================================================================================
+FILE: analysis\models\logit_5m.json
+SIZE: 1229
+SHA256: 23ACD2D83C6E5B7FFCA03058412B1A24B599643BD8F5FC9F34877EF159059CCA
+================================================================================
+{"type": "logit_v3", "tf": "5m", "w": [-0.08328357379862608, -0.2335207139104659, -0.16736538309311666, 0.04075539156366846, 0.10799428185838204, -0.30341702385603236, -0.08382480194827668, 0.03200833869004854, -0.03788632273485835, 1.8925502323179717, -0.01537513620700166, -0.12026553864282459, -1.2825944672296803, 0.17158741852004683, 0.0237898741566217, -0.02230895665676222, 0.09149004472815452, 0.7120051919653968, 0.1674051718208297], "b": 0.6175303230516378, "features": ["r1", "r3", "r8", "r20", "rng", "vr", "body", "ema_spread", "ema200_dist", "rsi", "macd_norm", "macd_trend", "bb_pos", "bb_width", "atr_norm", "upper_wick", "lower_wick", "body_ratio", "clv"], "metrics": {"rf_train_acc": 0.7267917067404321, "rf_test_acc": 0.5159480705097665, "n": 419799, "importances": [0.0502255252687428, 0.061286029220474394, 0.0628088439745921, 0.056904401967356855, 0.05263242495545831, 0.05572342320613871, 0.050972519711346476, 0.05519158305574411, 0.05796883552149061, 0.06741642946799899, 0.054958442964269334, 0.002307415903312738, 0.06741729185246693, 0.05225007174646247, 0.054923487126705646, 0.047932175832729816, 0.04803320861029067, 0.05171426159661597, 0.04933362801780303], "logit_test_acc": 0.4975107193901858}}
+
+
+================================================================================
+FILE: backtest_ohlc_15m.py
+SIZE: 13549
+SHA256: 44797DB7C41E201C6ABAC80957605D4388CCCFC60237C0C71E45F1FBA12670E1
+================================================================================
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""ظ…ظˆطھظˆط±ظ‡ط§غŒ طھط­ظ„غŒظ„غŒ ظ…طھط¹ط¯ط¯ â†’ ط±ط£غŒâ€Œع¯غŒط±غŒ ensemble."""
+"""Leakage-aware OHLC walk-forward evaluator for 15-minute crypto candles.
+
+Input: CSV, Parquet, JSONL or JSON. Required: timestamp/time/t, OHLC; volume and
+symbol are optional. A file may contain one symbol or a `symbol` column.
+"""
+from __future__ import annotations
+import argparse, json, math, sys, time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+import numpy as np
+import pandas as pd
+
+TF_SECONDS = 900
+PRICE_FIELDS = ("open", "high", "low", "close")
+REQUIRED_FIELDS = ("timestamp",) + PRICE_FIELDS
+
+@dataclass
+class ForecastRecord:
+    symbol: str
+    origin_timestamp: int
+    target_timestamp: int
+    horizon_step: int
+    field: str
+    predicted: float
+    actual: float
+    origin_close: float
+    model: str
+
+def _timestamp_seconds(series: pd.Series) -> pd.Series:
+    if pd.api.types.is_numeric_dtype(series):
+        vals = pd.to_numeric(series, errors="coerce")
+        median = vals.dropna().abs().median() if vals.notna().any() else 0
+        if median > 1e11:
+            vals = vals / 1000.0
+        return vals.round().astype("Int64")
+    dt = pd.to_datetime(series, utc=True, errors="coerce")
+    return (dt.astype("int64") // 10**9).where(dt.notna(), pd.NA).astype("Int64")
+
+def load_frame(path: Path) -> pd.DataFrame:
+    suffix = path.suffix.lower()
+    if suffix == ".csv": frame = pd.read_csv(path)
+    elif suffix in (".parquet", ".pq"): frame = pd.read_parquet(path)
+    elif suffix in (".jsonl", ".ndjson"): frame = pd.read_json(path, lines=True)
+    elif suffix == ".json": frame = pd.read_json(path)
+    else: raise ValueError(f"Unsupported input format: {path}")
+    aliases = {"time":"timestamp", "t":"timestamp", "ts":"timestamp", "o":"open", "h":"high", "l":"low", "c":"close", "v":"volume"}
+    frame = frame.rename(columns={c: aliases.get(str(c).lower(), str(c).lower()) for c in frame.columns})
+    missing = [c for c in REQUIRED_FIELDS if c not in frame.columns]
+    if missing: raise ValueError(f"{path}: missing columns {missing}")
+    frame["timestamp"] = _timestamp_seconds(frame["timestamp"])
+    for col in (*PRICE_FIELDS, "volume"):
+        if col not in frame.columns: frame[col] = 0.0 if col == "volume" else np.nan
+        frame[col] = pd.to_numeric(frame[col], errors="coerce")
+    frame["volume"] = frame["volume"].where(np.isfinite(frame["volume"]) & (frame["volume"] >= 0), 0.0)
+    if "symbol" not in frame.columns: frame["symbol"] = path.stem.split("_")[0].upper()
+    frame = frame.dropna(subset=["timestamp", *PRICE_FIELDS]).copy()
+    frame["timestamp"] = frame["timestamp"].astype("int64")
+    return frame[["symbol", "timestamp", *PRICE_FIELDS, "volume"]]
+
+def validate_and_prepare(frame: pd.DataFrame, symbol: str):
+    x = frame[frame["symbol"].astype(str).str.upper() == symbol.upper()].copy()
+    x = x.sort_values("timestamp", kind="stable")
+    duplicates = int(x["timestamp"].duplicated(keep="last").sum())
+    x = x.drop_duplicates("timestamp", keep="last").reset_index(drop=True)
+    a = x[list(PRICE_FIELDS)].to_numpy(dtype=float)
+    finite = np.isfinite(a).all(axis=1)
+    positive = (a > 0).all(axis=1)
+    high_ok = x.high.to_numpy() >= np.maximum(x.open.to_numpy(), x.close.to_numpy())
+    low_ok = x.low.to_numpy() <= np.minimum(x.open.to_numpy(), x.close.to_numpy())
+    valid = finite & positive & high_ok & low_ok & (x.high.to_numpy() >= x.low.to_numpy())
+    invalid = int((~valid).sum())
+    x = x.loc[valid].reset_index(drop=True)
+    ts = x.timestamp.to_numpy(dtype=np.int64)
+    diffs = np.diff(ts)
+    diagnostics = {"rows_after_cleaning": int(len(x)), "duplicate_timestamps_removed": duplicates,
+                   "invalid_ohlc_rows_removed": invalid,
+                   "non_15m_intervals": int(np.sum(diffs != TF_SECONDS)) if len(diffs) else 0,
+                   "strictly_increasing": bool(not np.any(diffs <= 0))}
+    return x, diagnostics
+
+class PersistencePredictor:
+    """Naive reference model: predicts every future OHLC field at last known close."""
+    name = "persistence_last_close"
+    def predict(self, history: pd.DataFrame, horizon: int) -> pd.DataFrame:
+        c = float(history.close.iloc[-1])
+        return pd.DataFrame([{k:c for k in PRICE_FIELDS} for _ in range(horizon)])
+
+class KronosPredictorAdapter:
+    name = "kronos-small"
+    def __init__(self, device="cpu", model_name="NeoQuasar/Kronos-small", tokenizer_name="NeoQuasar/Kronos-Tokenizer-base"):
+        import torch
+        from model import Kronos, KronosPredictor, KronosTokenizer
+        self.torch = torch
+        tokenizer = KronosTokenizer.from_pretrained(tokenizer_name)
+        model = Kronos.from_pretrained(model_name)
+        self.predictor = KronosPredictor(model, tokenizer, device=device, max_context=512)
+    def predict(self, history: pd.DataFrame, horizon: int) -> pd.DataFrame:
+        hist = history.tail(512).copy()
+        x_ts = pd.to_datetime(hist.timestamp, unit="s", utc=True).dt.tz_localize(None)
+        last_ts = int(hist.timestamp.iloc[-1])
+        y_ts = pd.Series(pd.to_datetime([last_ts + TF_SECONDS*i for i in range(1,horizon+1)], unit="s", utc=True).tz_localize(None))
+        model_input = hist[list(PRICE_FIELDS)+["volume"]].copy()
+        model_input["volume"] = model_input.volume.fillna(0.0)
+        with self.torch.inference_mode():
+            pred = self.predictor.predict(df=model_input, x_timestamp=pd.Series(x_ts), y_timestamp=y_ts,
+                pred_len=horizon, T=1.0, top_p=0.9, sample_count=1, verbose=False)
+        return pred[list(PRICE_FIELDS)].reset_index(drop=True)
+
+def _metric_pack(actual, predicted, scale):
+    err = predicted - actual
+    ae = np.abs(err)
+    return {"samples":int(len(err)), "mae":float(np.mean(ae)),
+            "rmse":float(np.sqrt(np.mean(err**2))),
+            "mae_pct_of_origin_close":float(np.mean(ae)/max(scale,1e-12)*100),
+            "smape_pct":float(np.mean(2*ae/np.maximum(np.abs(actual)+np.abs(predicted),1e-12))*100)}
+
+def _candle_valid(row):
+    o,h,l,c = (float(row[k]) for k in PRICE_FIELDS)
+    return all(math.isfinite(v) and v>0 for v in (o,h,l,c)) and h>=max(o,c) and l<=min(o,c) and h>=l
+
+def evaluate_symbol(frame, symbol, predictor, lookback=256, horizon=1, step=None, max_origins=None, output_dir=None):
+    x, diagnostics = validate_and_prepare(frame, symbol)
+    step = max(horizon, step or horizon)
+    if len(x) < lookback+horizon:
+        return {"ok":False,"symbol":symbol,"reason":"insufficient_data","required_rows":lookback+horizon,**diagnostics}
+    origins = list(range(lookback, len(x)-horizon+1, step))
+    if max_origins and len(origins)>max_origins:
+        ix=np.linspace(0,len(origins)-1,max_origins,dtype=int)
+        origins=[origins[i] for i in sorted(set(ix.tolist()))]
+    records=[]; invalid_predictions=0; windows=0
+    for origin in origins:
+        hist=x.iloc[origin-lookback:origin].copy()
+        hts=hist.timestamp.to_numpy(dtype=np.int64)
+        if len(hts)!=lookback or np.any(np.diff(hts)!=TF_SECONDS): continue
+        # The model is passed strictly pre-origin history; future rows are accessed only afterwards.
+        pred=predictor.predict(hist,horizon)
+        if len(pred)!=horizon or any(c not in pred.columns for c in PRICE_FIELDS):
+            raise ValueError(f"{predictor.name}: expected {horizon} OHLC forecast rows")
+        pred=pred.reset_index(drop=True)
+        future=x.iloc[origin:origin+horizon].copy().reset_index(drop=True)
+        expected_future_ts = np.asarray([int(hist.timestamp.iloc[-1]) + TF_SECONDS * (j + 1) for j in range(horizon)], dtype=np.int64)
+        if not np.array_equal(future.timestamp.to_numpy(dtype=np.int64), expected_future_ts):
+            continue
+        origin_close=float(hist.close.iloc[-1]); origin_ts=int(hist.timestamp.iloc[-1])
+        for j in range(horizon):
+            p=pred.iloc[j]
+            if not _candle_valid(p): invalid_predictions+=1
+            actual=future.iloc[j]
+            for field in PRICE_FIELDS:
+                records.append(ForecastRecord(symbol.upper(),origin_ts,int(actual.timestamp),j+1,field,
+                    float(p[field]),float(actual[field]),origin_close,predictor.name))
+        windows+=1
+    if not records:
+        return {"ok":False,"symbol":symbol,"reason":"no_valid_walk_forward_windows","windows":0,**diagnostics}
+    out=pd.DataFrame(asdict(r) for r in records)
+    if output_dir:
+        output_dir.mkdir(parents=True,exist_ok=True)
+        out.to_csv(output_dir/f"{symbol.upper()}_15m_predictions.csv",index=False)
+    metrics={}
+    for field in PRICE_FIELDS:
+        sub=out[out.field==field]
+        actual_values=sub.actual.to_numpy(float); predicted_values=sub.predicted.to_numpy(float)
+        finite=np.isfinite(actual_values)&np.isfinite(predicted_values)
+        metrics[field]=_metric_pack(actual_values[finite],predicted_values[finite],float(sub.origin_close.median())) if finite.any() else {"samples":0,"mae":None,"rmse":None,"mae_pct_of_origin_close":None,"smape_pct":None}
+    close=out[out.field=="close"]
+    pclose=close.predicted.to_numpy(float); aclose=close.actual.to_numpy(float); origins_close=close.origin_close.to_numpy(float)
+    finite_close=np.isfinite(pclose)&np.isfinite(aclose)&np.isfinite(origins_close)
+    pdirection=np.sign(pclose[finite_close]-origins_close[finite_close])
+    adirection=np.sign(aclose[finite_close]-origins_close[finite_close])
+    nonneutral=(pdirection!=0)&(adirection!=0)
+    return {"ok":True,"symbol":symbol.upper(),"model":predictor.name,"timeframe":"15m","lookback":lookback,
+        "horizon":horizon,"step":step,"windows":windows,"forecast_candles":int(len(close)),
+        "invalid_predicted_candles":invalid_predictions,"invalid_prediction_rate":invalid_predictions/max(windows*horizon,1),
+        "directional_accuracy_close":float(np.mean(pdirection[nonneutral]==adirection[nonneutral])) if nonneutral.any() else None,
+        "direction_samples":int(nonneutral.sum()),"ohlc_metrics":metrics,"data_diagnostics":diagnostics,
+        "prediction_file":f"{symbol.upper()}_15m_predictions.csv" if output_dir else None,
+        "limitations":["Result depends on the supplied historical dataset and model checkpoint.",
+          "Historical walk-forward evaluation is not proof of future profitability.",
+          "Run the persistence baseline on identical symbols, origins and horizon."]}
+
+def discover_inputs(path):
+    if path.is_file(): return [path]
+    allowed={".csv",".parquet",".pq",".jsonl",".ndjson",".json"}
+    return sorted(p for p in path.rglob("*") if p.is_file() and p.suffix.lower() in allowed
+                  and not p.name.endswith("_15m_predictions.csv") and p.name != "summary.json")
+
+def main():
+    ap=argparse.ArgumentParser(description="15m leakage-aware OHLC walk-forward backtest")
+    ap.add_argument("--input",required=True,help="CSV/Parquet/JSONL file or folder")
+    ap.add_argument("--output",default="data/ohlc_backtest_15m")
+    ap.add_argument("--predictor",choices=("kronos","persistence","both"),default="both")
+    ap.add_argument("--device",default="cpu")
+    ap.add_argument("--lookback",type=int,default=256)
+    ap.add_argument("--horizon",type=int,default=1)
+    ap.add_argument("--step",type=int,default=None)
+    ap.add_argument("--max-origins",type=int,default=None)
+    ap.add_argument("--symbols",default="",help="comma-separated symbol filter")
+    a=ap.parse_args(); files=discover_inputs(Path(a.input))
+    if not files: ap.error(f"No supported data files found under {a.input}")
+    frames=[]
+    for f in files:
+        try: frames.append(load_frame(f))
+        except Exception as e: print(f"[WARN] Skipping {f}: {e}",file=sys.stderr)
+    if not frames: print("No readable input files.",file=sys.stderr); return 2
+    data=pd.concat(frames,ignore_index=True)
+    symbols=[s.strip().upper() for s in a.symbols.split(",") if s.strip()]
+    if not symbols: symbols=sorted(data.symbol.dropna().astype(str).str.upper().unique().tolist())
+    predictors=[]
+    initialization_errors=[]
+    if a.predictor in ("persistence","both"): predictors.append(PersistencePredictor())
+    if a.predictor in ("kronos","both"):
+        try:
+            predictors.append(KronosPredictorAdapter(a.device))
+        except Exception as exc:
+            initialization_errors.append({"ok":False,"model":"kronos-small",
+                "error":f"Kronos initialization failed: {type(exc).__name__}: {exc}"})
+            print(initialization_errors[-1]["error"],file=sys.stderr)
+    outdir=Path(a.output); results=list(initialization_errors)
+    for predictor in predictors:
+        for symbol in symbols:
+            started=time.time()
+            try:
+                result=evaluate_symbol(data,symbol,predictor,a.lookback,a.horizon,a.step,a.max_origins,outdir)
+                result["elapsed_seconds"]=round(time.time()-started,3)
+            except Exception as e: result={"ok":False,"symbol":symbol,"model":predictor.name,"error":f"{type(e).__name__}: {e}"}
+            results.append(result); print(json.dumps(result,ensure_ascii=False))
+    report={"schema_version":1,"created_utc":pd.Timestamp.now(tz="UTC").isoformat(),"timeframe":"15m",
+        "predictors":[p.name for p in predictors],"input_files":[str(p) for p in files],"symbols_requested":symbols,"results":results}
+    outdir.mkdir(parents=True,exist_ok=True)
+    (outdir/"summary.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
+    return 0 if any(r.get("ok") for r in results) else 3
+
+if __name__=="__main__": raise SystemExit(main())
+
+
+
+================================================================================
+FILE: bayesian_regime.py
+SIZE: 5025
+SHA256: 3488AF222C666748C882834B2D79FA0326A171D52DE836E96DADDA8EDBB3F37B
+================================================================================
+# bayesian_regime.py
+import numpy as np
+import pandas as pd
+import urllib.request
+import json
+
+# ═══════════════════════════════════════════
+# ۱. تشخیص نقطه تغییر بیزی (Bayesian Change Point Detection)
+# ═══════════════════════════════════════════
+def detect_regime_bayesian(returns, hazard_rate=0.01):
+    """
+    تشخیص نقطه تغییر در بازده‌ها با استفاده از مدل بیزی ساده.
+    hazard_rate: احتمال تغییر رژیم در هر گام (پیش‌فرض ۱٪)
+    
+    Returns:
+        dict: {
+            "regime": "bullish" | "bearish" | "range",
+            "uncertainty": 0.0 - 1.0,
+            "change_probability": 0.0 - 1.0,
+            "run_length": int
+        }
+    """
+    if len(returns) < 20:
+        return {
+            "regime": "unknown",
+            "uncertainty": 1.0,
+            "change_probability": 0.5,
+            "run_length": 0
+        }
+    
+    n = len(returns)
+    
+    # محاسبه میانگین و انحراف معیار متحرک
+    window = min(20, n)
+    recent = returns[-window:]
+    mean_ret = np.mean(recent)
+    std_ret = np.std(recent) + 1e-9
+    
+    # مدل ساده بیزی: احتمال اینکه میانگین بازده در ۵ گام اخیر تغییر کرده باشد
+    if n >= 40:
+        prev_window = returns[-2*window:-window]
+        prev_mean = np.mean(prev_window)
+        prev_std = np.std(prev_window) + 1e-9
+        
+        # محاسبه z-score برای تغییر میانگین
+        z_score = abs(mean_ret - prev_mean) / (np.sqrt(std_ret**2 + prev_std**2) + 1e-9)
+        
+        # احتمال تغییر (با استفاده از تابع لاجستیک)
+        change_prob = 1 / (1 + np.exp(-(z_score - 1.5) * 2))
+    else:
+        change_prob = 0.3
+    
+    # تشخیص رژیم بر اساس میانگین بازده
+    # اگر میانگین بازده مثبت و قابل توجه باشد → صعودی
+    # اگر میانگین بازده منفی و قابل توجه باشد → نزولی
+    # در غیر این صورت → رِنج
+    threshold = 0.0005  # ۰.۰۵٪
+    if mean_ret > threshold and change_prob < 0.6:
+        regime = "bullish"
+    elif mean_ret < -threshold and change_prob < 0.6:
+        regime = "bearish"
+    else:
+        regime = "range"
+    
+    # عدم قطعیت = هرچه تغییر احتمال بیشتر باشد، عدم قطعیت بیشتر است
+    uncertainty = float(change_prob)
+    
+    # طول روند فعلی (تخمینی)
+    run_length = 0
+    for i in range(len(returns) - 1, 0, -1):
+        if (regime == "bullish" and returns[i] > 0) or \
+           (regime == "bearish" and returns[i] < 0) or \
+           (regime == "range" and abs(returns[i]) < threshold):
+            run_length += 1
+        else:
+            break
+    
+    return {
+        "regime": regime,
+        "uncertainty": round(uncertainty, 3),
+        "change_probability": round(change_prob, 3),
+        "run_length": int(run_length)
+    }
+
+# ═══════════════════════════════════════════
+# ۲. دریافت داده و تشخیص رژیم
+# ═══════════════════════════════════════════
+def get_regime_state(symbol="BTCUSDT", interval="15m", limit=100):
+    """دریافت داده و تشخیص رژیم فعلی"""
+    try:
+        url = f"https://fapi.binance.com/fapi/v1/klines?symbol={symbol}&interval={interval}&limit={limit}"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            data = json.loads(r.read().decode())
+        
+        closes = np.array([float(k[4]) for k in data])
+        returns = np.diff(np.log(closes))
+        
+        result = detect_regime_bayesian(returns)
+        result["ok"] = True
+        result["price"] = float(closes[-1])
+        result["at"] = int(pd.Timestamp.now().timestamp() * 1000)
+        return result
+    except Exception as e:
+        print(f"❌ Bayesian regime error: {e}", flush=True)
+        return {
+            "ok": False,
+            "regime": "unknown",
+            "uncertainty": 1.0,
+            "error": str(e)
+        }
+
+# ═══════════════════════════════════════════
+# ۳. تست مستقیم
+# ═══════════════════════════════════════════
+if __name__ == "__main__":
+    print(json.dumps(get_regime_state(), indent=2, ensure_ascii=False))
+
+
+================================================================================
+FILE: bookt\book.py
+SIZE: 5283
+SHA256: 5B05FB8351490D237026DB76DBB4698BD5B850BDE7F24B22ECEBB6E7B3CF6FFF
+================================================================================
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+bookt/book.py — موتور تجربه ربات (از نتایج تاریخی)
+خروجی: results/summary.txt + data/research/bookt-experience.json (اگر از ریشه ترمینال اجرا شود)
+
+اجرا:
+  cd bookt
+  py book.py
+"""
+from __future__ import annotations
+
+import csv
+import json
+from collections import Counter, defaultdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+RESULTS = ROOT / "results"
+DECISIONS = RESULTS / "decisions.csv"
+STRONG = RESULTS / "strong_signals.csv"
+SUMMARY = RESULTS / "summary.txt"
+# مسیر اختیاری برای ترمینال وب
+WEB_EXP = ROOT.parent / "data" / "research" / "bookt-experience.json"
+
+
+def load_csv(path: Path):
+    if not path.exists():
+        return []
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def build_experience(rows, strong):
+    n = max(1, len(rows))
+    dec_c = Counter(r.get("decision") or "UNKNOWN" for r in rows)
+    pat_stats = {}
+    for p in set((r.get("pattern") or "NONE") for r in rows):
+        subset = [r for r in rows if (r.get("pattern") or "NONE") == p]
+        c = Counter(r["decision"] for r in subset)
+        tot = len(subset) or 1
+        pat_stats[p] = {
+            "n": tot,
+            "avoid_pct": round(c.get("AVOID", 0) / tot, 3),
+            "long_bias": round(
+                (c.get("LONG", 0) + c.get("STRONG_LONG", 0) * 2
+                 - c.get("SHORT", 0) - c.get("STRONG_SHORT", 0) * 2) / tot, 3),
+            "strong_long": c.get("STRONG_LONG", 0),
+            "strong_short": c.get("STRONG_SHORT", 0),
+            "hint": None,
+        }
+    for k, h in {
+        "EveningStar": "bearish_bias",
+        "MorningStar": "bullish_bias",
+        "BearEngulf": "bearish_bias",
+        "BullEngulf": "bullish_bias",
+        "Hammer": "bullish_bias",
+        "ShootingStar": "bearish_bias",
+        "HighWave": "caution_high_noise",
+    }.items():
+        if k in pat_stats:
+            pat_stats[k]["hint"] = h
+
+    reg_stats = {}
+    for reg in set(r.get("regime") or "unknown" for r in rows):
+        subset = [r for r in rows if (r.get("regime") or "unknown") == reg]
+        c = Counter(r["decision"] for r in subset)
+        tot = len(subset) or 1
+        reg_stats[reg] = {
+            "n": tot,
+            "avoid_pct": round(c.get("AVOID", 0) / tot, 3),
+            "trade_pct": round(1 - c.get("AVOID", 0) / tot, 3),
+        }
+
+    rules = [
+        {"id": "evening_star", "when": "pattern=EveningStar", "action": "prefer_short", "weight": 0.35},
+        {"id": "morning_star", "when": "pattern=MorningStar", "action": "prefer_long", "weight": 0.35},
+        {"id": "bear_engulf", "when": "pattern=BearEngulf", "action": "prefer_short", "weight": 0.30},
+        {"id": "bull_engulf", "when": "pattern=BullEngulf", "action": "prefer_long", "weight": 0.30},
+        {"id": "highwave_noise", "when": "pattern=HighWave", "action": "raise_threshold", "weight": 0.15},
+        {"id": "range_caution", "when": "regime=range", "action": "raise_threshold", "weight": 0.10},
+        {"id": "trend_allow", "when": "regime=trend", "action": "follow_trend", "weight": 0.20},
+        {"id": "default_avoid", "when": "weak_score", "action": "hold", "weight": 0.25},
+    ]
+
+    return {
+        "version": 1,
+        "source": "bookt/results",
+        "samples": len(rows),
+        "strong_samples": len(strong),
+        "distribution": {k: round(v / n, 4) for k, v in dec_c.items()},
+        "patterns": pat_stats,
+        "regimes": reg_stats,
+        "rules": rules,
+        "lessons": [
+            "ربات bookt بیشتر AVOID می‌دهد — کیفیت > کمیت",
+            "EveningStar → بایاس فروش",
+            "MorningStar → بایاس خرید",
+            "HighWave نویز زیاد — آستانه بالاتر",
+            "regime=range محتاط؛ trend دنبال‌کننده",
+            "فقط STRONG برای سایز بزرگ",
+        ],
+    }
+
+
+def write_summary(rows):
+    c = Counter(r.get("decision") or "UNKNOWN" for r in rows)
+    n = max(1, len(rows))
+    lines = ["===== خلاصه (با پیش‌بینی نوسان) ====="]
+    for k in ("STRONG_LONG", "STRONG_SHORT", "LONG", "SHORT", "AVOID", "FLAT"):
+        lines.append(f"{k:14s}:  {100 * c.get(k, 0) / n:6.2f} %")
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    SUMMARY.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines))
+
+
+def main():
+    rows = load_csv(DECISIONS)
+    strong = load_csv(STRONG)
+    if not rows:
+        print("decisions.csv پیدا نشد در", DECISIONS)
+        return 1
+    write_summary(rows)
+    exp = build_experience(rows, strong)
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    (RESULTS / "bookt-experience.json").write_text(
+        json.dumps(exp, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    if WEB_EXP.parent.exists():
+        WEB_EXP.parent.mkdir(parents=True, exist_ok=True)
+        WEB_EXP.write_text(json.dumps(exp, ensure_ascii=False, indent=2), encoding="utf-8")
+        print("web experience ->", WEB_EXP)
+    print("OK · samples=", len(rows), "strong=", len(strong))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
+
+================================================================================
+FILE: brain\__init__.py
+SIZE: 38
+SHA256: 00F9AD1B73EBEB4FE8DFC15FCE837FF60DCD9C605B41B48007A9B46586DC2239
+================================================================================
+# BitKing Pro · Python brain package
+
+
+
+================================================================================
+FILE: brain\bookt_trainer.py
+SIZE: 4136
+SHA256: 358B7B1510A6F7E878E567670FCF135F7F7C37092D13ED3736DAB9637CB829D0
+================================================================================
+# -*- coding: utf-8 -*-
+"""Bookt Trainer — بازآموزی مدل تجربه در پایتون"""
+from __future__ import annotations
+import json
+import time
+import shutil
+from pathlib import Path
+from brain.data_store import deep_fetch
+from brain.core import walk_forward
+
+ROOT = Path(__file__).resolve().parent.parent
+BOOKT_EXP = ROOT / "data" / "research" / "bookt-experience.json"
+TRAIN_KEY = ROOT / "data" / "research" / "bookt_train_state.json"
+
+def load_state() -> dict:
+    if TRAIN_KEY.exists():
+        try:
+            return json.loads(TRAIN_KEY.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {"last_acc": 0, "last_tf": None, "last_train": 0, "retrain_count": 0}
+
+def save_state(state: dict):
+    TRAIN_KEY.parent.mkdir(parents=True, exist_ok=True)
+    TRAIN_KEY.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+def retrain_bookt(symbol: str, tf: str = '15m', limit: int = 1000) -> dict:
+    candles = deep_fetch(symbol, tf, limit)
+    if len(candles) < 200:
+        return {"ok": False, "error": f"not enough data: {len(candles)} < 200"}
+    
+    wf = walk_forward(candles, train=120, test=20, step=1)
+    new_acc = wf.get("acc", 0)
+    new_n = wf.get("trades", wf.get("n", 0))
+    new_net = float(wf.get("net_return") or 0.0)
+    new_dd = float(wf.get("max_drawdown") or 0.0)
+    
+    state = load_state()
+    prev_acc = state.get("last_acc", 0)
+    prev_net = float(state.get("last_net_return") or 0.0)
+    prev_score = prev_net - 0.5 * float(state.get("last_max_drawdown") or 0.0)
+    new_score = new_net - 0.5 * new_dd
+    
+    if new_n < 30:
+        return {"ok": True, "promoted": False, "new_acc": new_acc,
+                "new_net_return": new_net, "samples": new_n,
+                "reason": "insufficient OOS trades"}
+    if prev_acc > 0 and new_score <= prev_score + 0.001:
+        return {
+            "ok": True,
+            "promoted": False,
+            "new_acc": new_acc,
+            "prev_acc": prev_acc,
+            "new_net_return": new_net,
+            "prev_net_return": prev_net,
+            "samples": new_n,
+            "reason": f"risk-adjusted OOS score not improved: {new_score:.5f} <= {prev_score:.5f}",
+        }
+
+    if BOOKT_EXP.exists():
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        backup = BOOKT_EXP.with_name(BOOKT_EXP.name + "." + stamp + ".bak")
+        shutil.copy2(BOOKT_EXP, backup)
+    
+    state["last_acc"] = new_acc
+    state["last_net_return"] = new_net
+    state["last_max_drawdown"] = new_dd
+    state["last_score"] = new_score
+    state["last_tf"] = tf
+    state["last_train"] = int(time.time() * 1000)
+    state["retrain_count"] = state.get("retrain_count", 0) + 1
+    save_state(state)
+    
+    if BOOKT_EXP.exists():
+        try:
+            exp = json.loads(BOOKT_EXP.read_text(encoding="utf-8"))
+            if "train_report" not in exp:
+                exp["train_report"] = {}
+            exp["train_report"][tf] = {
+                "test_acc": new_acc,
+                "net_return": new_net,
+                "max_drawdown": new_dd,
+                "score": new_score,
+                "n": new_n,
+                "retrained_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+            exp.setdefault("version_history", []).append({
+                "tf": tf, "score": new_score, "net_return": new_net,
+                "max_drawdown": new_dd, "at": int(time.time() * 1000),
+            })
+            tmp = BOOKT_EXP.with_suffix(BOOKT_EXP.suffix + ".tmp")
+            tmp.write_text(json.dumps(exp, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(BOOKT_EXP)
+        except Exception as e:
+            return {"ok": False, "error": f"failed to update experience: {e}"}
+    
+    return {
+        "ok": True,
+        "promoted": True,
+        "new_acc": new_acc,
+        "new_net_return": new_net,
+        "new_max_drawdown": new_dd,
+        "new_score": new_score,
+        "prev_acc": prev_acc,
+        "samples": new_n,
+        "retrain_count": state["retrain_count"],
+    }
+
+
+
+================================================================================
+FILE: brain\bt_scanner.py
+SIZE: 2145
+SHA256: 061815EA8B58469937E1DD1869C8EACF5E083DEF62485C8241FF6EF7DE41CA6E
+================================================================================
+# -*- coding: utf-8 -*-
+"""BT SCAN — اجرای Walk-Forward روی همه TFها در پایتون"""
+from __future__ import annotations
+from brain.data_store import deep_fetch
+from brain.core import analyze_tf
+
+SCAN_TFS = ['30m', '15m', '1h', '5m', '4h', '3m', '1d', '1m']
+MIN_SAMPLES = {
+    '1m': 80, '3m': 60, '5m': 50,
+    '15m': 40, '30m': 40, '1h': 30, '4h': 30, '1d': 30
+}
+
+def run_bt_scan(symbol: str, limit: int = 500) -> dict:
+    results = {}
+    for tf in SCAN_TFS:
+        try:
+            r = analyze_tf(symbol, tf, limit)
+            wf = r.get("walkforward", {})
+            acc = wf.get("acc")
+            samples = wf.get("n", 0)
+            results[tf] = {
+                "acc": acc,
+                "samples": samples,
+                "trades": wf.get("trades", samples),
+                "net_return": wf.get("net_return", 0.0),
+                "max_drawdown": wf.get("max_drawdown", 0.0),
+                "profit_factor": wf.get("profit_factor", 0.0),
+                "signal": r.get("signal", {}).get("side"),
+                "conf": r.get("signal", {}).get("conf"),
+            }
+        except Exception as e:
+            results[tf] = {"error": str(e), "acc": None, "samples": 0}
+    
+    best = None
+    best_score = float("-inf")
+    for tf, r in results.items():
+        net = float(r.get("net_return") or 0.0)
+        dd = float(r.get("max_drawdown") or 0.0)
+        samples = r.get("trades", r.get("samples", 0))
+        min_s = MIN_SAMPLES.get(tf, 20)
+        # risk-adjusted OOS score; negative/under-sampled strategies are rejected
+        candidate_score = net - dd * 0.5
+        if samples >= min_s and net > 0 and candidate_score > best_score:
+                best_score = candidate_score
+                best = tf
+    
+    return {
+        "ok": True,
+        "results": results,
+        "best_tf": best,
+        "best_acc": results.get(best, {}).get("acc", 0.0) if best else 0.0,
+        "best_net_return": results.get(best, {}).get("net_return", 0.0) if best else 0.0,
+        "best_score": round(best_score, 6) if best else None,
+        "scanned": len(SCAN_TFS),
+    }
+
+
+
+================================================================================
+FILE: brain\core.py
+SIZE: 8453
+SHA256: EC371590E4F28163A2D499FAD6EE5D3AFA1A5F1AB2F88F47E1A10607C1C108F8
+================================================================================
+# -*- coding: utf-8 -*-
+"""مغز اصلی v2 — داده عمیق + ensemble + multi-TF + walk-forward قوی‌تر."""
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from brain.data_store import cache_stats, deep_fetch, load_cached, growth_status
+from brain.engines import ensemble
+
+FEE_RT = 0.0015
+TF_WEIGHTS = {
+    "1m": 0.05, "3m": 0.08, "5m": 0.12, "15m": 0.22,
+    "30m": 0.22, "1h": 0.18, "4h": 0.08, "1d": 0.05,
+}
+
+
+def detect_regime(candles: list[dict]) -> str:
+    if len(candles) < 40:
+        return "unknown"
+    closes = [c["c"] for c in candles[-40:]]
+    rets = [(closes[i] - closes[i - 1]) / max(closes[i - 1], 1e-12) for i in range(1, len(closes))]
+    mean = sum(rets) / len(rets)
+    var = sum((x - mean) ** 2 for x in rets) / len(rets)
+    vol = var ** 0.5
+    trend = (closes[-1] - closes[0]) / max(closes[0], 1e-12)
+    if vol > 0.012:
+        return "volatile"
+    if abs(trend) < 0.008:
+        return "range"
+    return "bull" if trend > 0 else "bear"
+
+
+def walk_forward(candles: list[dict], train: int = 120, test: int = 20,
+                 step: int = 1, min_score: float = 0.15,
+                 only_strong: bool = False, costs: float = FEE_RT,
+                 slippage: float = 0.0003, strategy: dict | None = None) -> dict[str, Any]:
+    """بک‌تست OOS رویدادمحور؛ سیگنال فقط از کندل‌های بسته‌شده ساخته می‌شود.
+
+    ورود در open کندل بعدی و خروج در close همان کندل است. کارمزد و
+    اسلیپیج از بازده کم می‌شوند و علاوه بر accuracy، سود خالص و drawdown گزارش می‌شود.
+    """
+    n = len(candles)
+    if n < train + max(5, test):
+        return {"ok": False, "message": "data_short", "acc": 0, "n": 0, "trades": 0}
+    returns: list[float] = []
+    start, end = train, min(n, train + test)
+    while start < n:
+        for i in range(start, end):
+            history = candles[max(0, i - train):i]
+            if len(history) < 55:
+                continue
+            regime = detect_regime(history)
+            sig = ensemble(history, regime, strategy)
+            score = float(sig.get("score") or 0.0)
+            side = 1 if score >= min_score else (-1 if score <= -min_score else 0)
+            if only_strong and not sig.get("strong"):
+                side = 0
+            bar = candles[i]
+            entry = float(bar.get("o", bar.get("open", 0)) or 0)
+            exit_px = float(bar.get("c", bar.get("close", 0)) or 0)
+            if side == 0 or entry <= 0 or exit_px <= 0:
+                continue
+            gross = side * (exit_px - entry) / entry
+            returns.append(gross - costs - slippage)
+        if end >= n:
+            break
+        start = end
+        end = min(n, start + test)
+    if not returns:
+        return {"ok": True, "acc": 0.0, "hits": 0, "n": 0, "trades": 0,
+                "net_return": 0.0, "max_drawdown": 0.0, "profit_factor": 0.0,
+                "message": "OOS no eligible trades"}
+    hits = sum(1 for r in returns if r > 0)
+    equity = peak = 1.0
+    max_dd = 0.0
+    for r in returns:
+        equity *= 1.0 + r
+        peak = max(peak, equity)
+        max_dd = max(max_dd, (peak - equity) / peak)
+    gains = sum(r for r in returns if r > 0)
+    losses = -sum(r for r in returns if r < 0)
+    pf = gains / losses if losses > 0 else (float("inf") if gains > 0 else 0.0)
+    acc = hits / len(returns)
+    return {
+        "ok": True, "acc": round(acc, 4), "hits": hits, "n": len(returns),
+        "trades": len(returns), "net_return": round(equity - 1.0, 6),
+        "max_drawdown": round(max_dd, 6),
+        "profit_factor": round(pf, 4) if pf != float("inf") else "inf",
+        "avg_trade": round(sum(returns) / len(returns), 6),
+        "costs": costs, "slippage": slippage,
+        "message": f"OOS net={(equity-1)*100:.2f}% · trades={len(returns)} · acc={acc*100:.1f}%",
+    }
+
+
+def analyze_tf(symbol: str, interval: str, limit: int = 5000) -> dict[str, Any]:
+    candles = deep_fetch(symbol, interval, limit)
+    if len(candles) < 80:
+        candles = load_cached(symbol, interval, limit) or candles
+    regime = detect_regime(candles)
+    sig = ensemble(candles, regime)
+    sig["regime"] = regime
+    sig["price"] = candles[-1]["c"] if candles else None
+    sig["reason"] = f"ensemble-{sig.get('n_engines', 0)} · {regime}"
+    wf = walk_forward(candles)
+    pf = wf.get("profit_factor", 0)
+    try:
+        pf_ok = float(pf) > 1.0
+    except (TypeError, ValueError):
+        pf_ok = pf == "inf"
+    sig["tradable"] = bool(wf.get("trades", 0) >= 30 and
+                            float(wf.get("net_return", 0) or 0) > 0 and pf_ok)
+    if not sig["tradable"] and wf.get("trades", 0) >= 30:
+        sig["side"] = "NO_TRADE"
+        sig["strong"] = False
+        sig["reason"] += " · OOS gate blocked"
+    return {
+        "tf": interval,
+        "bars": len(candles),
+        "signal": sig,
+        "walkforward": wf,
+    }
+
+
+def multi_tf_analyze(symbol: str = "BTCUSDT", primary: str = "15m",
+                     extra: list[str] | None = None, limit: int = 3000) -> dict[str, Any]:
+    """تحلیل چند تایم‌فریم و رأی وزنی."""
+    t0 = time.time()
+    tfs = [primary]
+    for x in (extra or ["5m", "30m", "1h"]):
+        if x not in tfs:
+            tfs.append(x)
+
+    results = {}
+    score_sum = 0.0
+    w_sum = 0.0
+    for tf in tfs:
+        try:
+            # TF کوچکتر → داده بیشتر برای همان «عمق زمانی» تقریبی
+            lim = limit if tf in ("15m", "30m", "1h", "4h", "1d") else min(8000, limit * 2)
+            r = analyze_tf(symbol, tf, lim)
+            results[tf] = r
+            sc = float(r["signal"].get("score") or 0)
+            w = TF_WEIGHTS.get(tf, 0.1)
+            score_sum += sc * w
+            w_sum += w
+        except Exception as e:
+            results[tf] = {"error": str(e)}
+
+    score = score_sum / w_sum if w_sum else 0.0
+    conf = int(min(94, max(10, abs(score) * 55 + 44)))
+    strong = abs(score) >= 0.36 and conf >= 62
+    if score > 0.12:
+        side = "STRONG_BUY" if strong else "BUY"
+    elif score < -0.12:
+        side = "STRONG_SELL" if strong else "SELL"
+    else:
+        side = "NO_TRADE"
+        conf = min(conf, 50)
+
+    primary_r = results.get(primary) or {}
+    primary_gate = (primary_r.get("signal") or {}).get("tradable")
+    if primary_gate is False:
+        side = "NO_TRADE"
+        strong = False
+        conf = min(conf, 50)
+    return {
+        "ok": True,
+        "symbol": symbol,
+        "tf": primary,
+        "bars": primary_r.get("bars", 0),
+        "signal": {
+            "side": side,
+            "conf": conf,
+            "strong": strong,
+            "score": round(score, 4),
+            "regime": (primary_r.get("signal") or {}).get("regime", "unknown"),
+            "reason": "multi-TF ensemble",
+            "tradable": primary_gate is True,
+            "engines": (primary_r.get("signal") or {}).get("engines"),
+        },
+        "walkforward": primary_r.get("walkforward"),
+        "multi": {k: {
+            "side": (v.get("signal") or {}).get("side"),
+            "conf": (v.get("signal") or {}).get("conf"),
+            "bars": v.get("bars"),
+            "acc": (v.get("walkforward") or {}).get("acc"),
+        } for k, v in results.items() if isinstance(v, dict) and "signal" in v},
+        "cache": cache_stats(),
+        "growth": growth_status(),
+        "ms": int((time.time() - t0) * 1000),
+        "source": "python-brain-v2",
+        "ts": int(time.time() * 1000),
+    }
+
+
+def analyze(symbol: str = "BTCUSDT", interval: str = "15m", limit: int = 5000) -> dict[str, Any]:
+    """API سازگار با قبل + multi-TF."""
+    return multi_tf_analyze(symbol, primary=interval, limit=max(500, limit))
+
+
+def bulk_seed(symbol: str = "BTCUSDT", tfs: list[str] | None = None, per_tf: int = 8000) -> dict:
+    """پر کردن کش برای چند TF — نزدیک‌شدن به حجم داده بزرگ."""
+    tfs = tfs or ["1m", "5m", "15m", "30m", "1h"]
+    out = {}
+    for tf in tfs:
+        try:
+            rows = deep_fetch(symbol, tf, per_tf)
+            out[tf] = len(rows)
+        except Exception as e:
+            out[tf] = f"err:{e}"
+    st = cache_stats()
+    return {"seeded": out, "cache": st, "note": "مجموع bars در کش؛ ۱۰M نیاز به دانلود چندروزه/چند‌نماد دارد"}
+
+
+
+================================================================================
+FILE: brain\data_store.py
+SIZE: 25217
+SHA256: F229E3023B2595C81A4B47A38D08C261C02293C64A626A70954B911669C5E3CC
+================================================================================
+# -*- coding: utf-8 -*-
+"""کش کندل + چندمنبع صرافی (نوبیتکس اولویت اول، سپس والکس/Bybit/OKX)."""
+from __future__ import annotations
+
+import json
+import time
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CACHE = ROOT / "data" / "brain_cache"
+CACHE.mkdir(parents=True, exist_ok=True)
+
+MAX_BARS_PER_TF = 20000
+PAGE = 1000
+GROWTH_FILE = CACHE / "_growth.json"
+
+# ترتیب اولویت منابع داده
+SOURCE_PRIORITY = ["tabdeal", "bybit", "okx", "nobitex", "wallex"]  # Tabdeal اول
+
+
+def _http_json(url: str, timeout: int = 15):
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept": "application/json",
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _cache_path(symbol: str, interval: str) -> Path:
+    return CACHE / f"{symbol}_{interval}.jsonl"
+
+
+def load_cached(symbol: str, interval: str, limit: int | None = None) -> list[dict]:
+    p = _cache_path(symbol, interval)
+    if not p.exists():
+        return []
+    out = []
+    with p.open("r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                out.append(json.loads(line))
+            except Exception:
+                continue
+    seconds_by_tf = {"1m": 60, "3m": 180, "5m": 300, "15m": 900,
+                     "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400}
+    cutoff = int(time.time()) - seconds_by_tf.get(interval, 900)
+    clean = []
+    for r in out:
+        try:
+            t, o, h, l, c = int(r["t"]), float(r["o"]), float(r["h"]), float(r["l"]), float(r["c"])
+            if t <= cutoff and min(o, h, l, c) > 0 and h >= max(o, c) and l <= min(o, c) and h >= l:
+                clean.append(r)
+        except (KeyError, TypeError, ValueError):
+            continue
+    clean.sort(key=lambda r: int(r["t"]))
+    if limit and len(clean) > limit:
+        clean = clean[-limit:]
+    return clean
+
+
+def append_cache(symbol: str, interval: str, rows: list[dict]) -> int:
+    if not rows:
+        return 0
+    p = _cache_path(symbol, interval)
+    existing_t = set()
+    if p.exists():
+        for line in p.open("r", encoding="utf-8"):
+            try:
+                existing_t.add(json.loads(line)["t"])
+            except Exception:
+                pass
+    n = 0
+    with p.open("a", encoding="utf-8") as f:
+        for row in rows:
+            if row["t"] in existing_t:
+                continue
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            existing_t.add(row["t"])
+            n += 1
+    if n:
+        _bump_growth(symbol, interval, n)
+    return n
+
+
+def _bump_growth(symbol: str, interval: str, added: int) -> None:
+    try:
+        g = {}
+        if GROWTH_FILE.exists():
+            g = json.loads(GROWTH_FILE.read_text(encoding="utf-8"))
+        g["total_added"] = int(g.get("total_added") or 0) + added
+        g["last"] = {"symbol": symbol, "tf": interval, "added": added, "ts": int(time.time() * 1000)}
+        g["bars_total"] = cache_stats()["bars_total"]
+        GROWTH_FILE.write_text(json.dumps(g, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def growth_status() -> dict:
+    st = cache_stats()
+    g = {}
+    if GROWTH_FILE.exists():
+        try:
+            g = json.loads(GROWTH_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {
+        "bars_total": st["bars_total"],
+        "files": st["files"],
+        "total_added": g.get("total_added", 0),
+        "last": g.get("last"),
+        "detail": st.get("detail", {}),
+        "message": f"رشد داده: {st['bars_total']} کندل در کش · منابع چندصرافی",
+    }
+
+
+# ═══════════════════════════════════════════
+# ─── نوبیتکس (اولویت اول) ───
+# ═══════════════════════════════════════════
+def _nobitex_symbol(symbol: str) -> str:
+    """تبدیل BTCUSDT به BTCIRT (نوبیتکس معمولاً از IRT استفاده می‌کند)"""
+    if symbol.endswith("USDT"):
+        return symbol[:-4] + "IRT"
+    if symbol.endswith("IRT"):
+        return symbol
+    return symbol
+
+
+def _nobitex_resolution(interval: str) -> str:
+    """نوبیتکس از رشته‌های زمانی مانند '60' برای 1 ساعت استفاده می‌کند"""
+    m = {
+        "1m": "1", "3m": "3", "5m": "5", "15m": "15", "30m": "30",
+        "1h": "60", "4h": "240", "1d": "D",
+    }
+    return m.get(interval, "15")
+
+
+def _fetch_nobitex(symbol: str, interval: str, limit: int = 1000, end_ms: int | None = None) -> list[dict]:
+    """دریافت کندل‌های تاریخی از نوبیتکس (API عمومی)"""
+    sym = _nobitex_symbol(symbol)
+    res = _nobitex_resolution(interval)
+    now = int(time.time())
+    # بازه زمانی: برای 1m، 300 کندل * 60 ثانیه = 18000 ثانیه
+    # برای 1h، 300 کندل * 3600 = 1080000 ثانیه
+    seconds = {
+        "1": 60, "3": 180, "5": 300, "15": 900, "30": 1800,
+        "60": 3600, "240": 14400, "D": 86400,
+    }.get(res, 900)
+    from_ts = now - (limit * seconds)
+    to_ts = int(end_ms / 1000) if end_ms else now
+
+    url = (
+        f"https://apiv2.nobitex.ir/market/udf/history"
+        f"?symbol={sym}&resolution={res}&from={from_ts}&to={to_ts}"
+    )
+    j = _http_json(url)
+    if not isinstance(j, dict) or j.get("s") != "ok":
+        raise RuntimeError(f"nobitex: {j}")
+
+    ts = j.get("t") or []
+    opens = j.get("o") or []
+    highs = j.get("h") or []
+    lows = j.get("l") or []
+    closes = j.get("c") or []
+    vols = j.get("v") or []
+
+    out = []
+    n = min(len(ts), len(opens), len(highs), len(lows), len(closes))
+    for i in range(n):
+        out.append({
+            "t": int(ts[i]),
+            "o": float(opens[i]),
+            "h": float(highs[i]),
+            "l": float(lows[i]),
+            "c": float(closes[i]),
+            "v": float(vols[i]) if i < len(vols) else 0.0,
+            "src": "nobitex",
+        })
+    out.sort(key=lambda x: x["t"])
+    return out[-limit:]
+
+
+# ═══════════════════════════════════════════
+# ─── والکس (گزینه دوم) ───
+# ═══════════════════════════════════════════
+def _wallex_resolution(interval: str) -> str:
+    m = {"1m": "1", "3m": "3", "5m": "5", "15m": "15", "30m": "30", "1h": "60", "4h": "240", "1d": "1D"}
+    return m.get(interval, "15")
+
+
+def _fetch_wallex(symbol: str, interval: str, limit: int = 1000, end_ms: int | None = None) -> list[dict]:
+    """دریافت کندل از والکس (API عمومی — ممکن است نیاز به کلید داشته باشد)"""
+    # والکس نماد را به صورت BTCUSDT یا BTCTMN می‌شناسد
+    res = _wallex_resolution(interval)
+    now = int(time.time())
+    seconds = {
+        "1": 60, "3": 180, "5": 300, "15": 900, "30": 1800,
+        "60": 3600, "240": 14400, "1D": 86400,
+    }.get(res, 900)
+    from_ts = now - (limit * seconds)
+    to_ts = int(end_ms / 1000) if end_ms else now
+
+    url = (
+        f"https://api.wallex.ir/v1/udf/history"
+        f"?symbol={symbol}&resolution={res}&from={from_ts}&to={to_ts}"
+    )
+    j = _http_json(url)
+    if not isinstance(j, dict) or j.get("s") != "ok":
+        raise RuntimeError(f"wallex: {j}")
+
+    ts = j.get("t") or []
+    opens = j.get("o") or []
+    highs = j.get("h") or []
+    lows = j.get("l") or []
+    closes = j.get("c") or []
+    vols = j.get("v") or []
+
+    out = []
+    n = min(len(ts), len(opens), len(highs), len(lows), len(closes))
+    for i in range(n):
+        out.append({
+            "t": int(ts[i]),
+            "o": float(opens[i]),
+            "h": float(highs[i]),
+            "l": float(lows[i]),
+            "c": float(closes[i]),
+            "v": float(vols[i]) if i < len(vols) else 0.0,
+            "src": "wallex",
+        })
+    out.sort(key=lambda x: x["t"])
+    return out[-limit:]
+
+
+# ═══════════════════════════════════════════
+# ─── Bybit (گزینه سوم) ───
+# ═══════════════════════════════════════════
+def _bybit_interval(interval: str) -> str:
+    m = {"1m": "1", "3m": "3", "5m": "5", "15m": "15", "30m": "30", "1h": "60", "4h": "240", "1d": "D"}
+    return m.get(interval, "15")
+
+
+def _fetch_bybit(symbol: str, interval: str, limit: int = 1000, end_ms: int | None = None) -> list[dict]:
+    iv = _bybit_interval(interval)
+    extra = f"&end={int(end_ms)}" if end_ms else ""
+    url = f"https://api.bybit.com/v5/market/kline?category=linear&symbol={symbol}&interval={iv}&limit={min(1000, limit)}{extra}"
+    j = _http_json(url)
+    data = ((j.get("result") or {}).get("list")) or []
+    out = []
+    for k in data:
+        out.append({
+            "t": int(k[0]) // 1000,
+            "o": float(k[1]),
+            "h": float(k[2]),
+            "l": float(k[3]),
+            "c": float(k[4]),
+            "v": float(k[5]),
+            "src": "bybit",
+        })
+    out.sort(key=lambda x: x["t"])
+    return out
+
+
+# ═══════════════════════════════════════════
+# ─── OKX (گزینه چهارم) ───
+# ═══════════════════════════════════════════
+def _okx_inst(symbol: str) -> str:
+    if "-" in symbol:
+        return symbol
+    if symbol.endswith("USDT"):
+        return symbol[:-4] + "-USDT"
+    return symbol
+
+
+def _okx_bar(interval: str) -> str:
+    m = {"1m": "1m", "3m": "3m", "5m": "5m", "15m": "15m", "30m": "30m", "1h": "1H", "4h": "4H", "1d": "1D"}
+    return m.get(interval, "15m")
+
+
+def _fetch_okx(symbol: str, interval: str, limit: int = 1000, end_ms: int | None = None) -> list[dict]:
+    inst = _okx_inst(symbol)
+    bar = _okx_bar(interval)
+    extra = f"&before={int(end_ms)}" if end_ms else ""
+    url = f"https://www.okx.com/api/v5/market/candles?instId={inst}&bar={bar}&limit={min(300, limit)}{extra}"
+    j = _http_json(url)
+    data = j.get("data") or []
+    out = []
+    for k in data:
+        out.append({
+            "t": int(k[0]) // 1000,
+            "o": float(k[1]),
+            "h": float(k[2]),
+            "l": float(k[3]),
+            "c": float(k[4]),
+            "v": float(k[5]),
+            "src": "okx",
+        })
+    out.sort(key=lambda x: x["t"])
+    return out
+
+
+# ═══════════════════════════════════════════
+# ─── fetch_page با اولویت نوبیتکس ───
+# ═══════════════════════════════════════════
+def fetch_page(symbol: str, interval: str, limit: int = 1000, end_ms: int | None = None) -> list[dict]:
+    errs = []
+    for src in SOURCE_PRIORITY:
+        if src == "tabdeal":
+            try:
+                bars = _fetch_tabdeal_klines(symbol, interval, limit, end_ms)
+                if bars and len(bars) >= 20:
+                    return bars
+            except Exception:
+                pass
+            continue
+        try:
+            if src == "nobitex":
+                return _fetch_nobitex(symbol, interval, limit, end_ms)
+            elif src == "wallex":
+                return _fetch_wallex(symbol, interval, limit, end_ms)
+            elif src == "bybit":
+                return _fetch_bybit(symbol, interval, limit, end_ms)
+            elif src == "okx":
+                return _fetch_okx(symbol, interval, limit, end_ms)
+        except Exception as e:
+            errs.append(f"{src}:{e}")
+    raise RuntimeError("; ".join(errs))
+
+
+def deep_fetch(symbol: str = "BTCUSDT", interval: str = "15m", target: int = 5000) -> list[dict]:
+    target = min(MAX_BARS_PER_TF, max(100, target))
+    cached = load_cached(symbol, interval)
+    if len(cached) >= target:
+        return cached[-target:]
+
+    rows: list[dict] = []
+    end_ms = None
+    pages = 0
+    max_pages = max(1, (target // PAGE) + 3)
+    while len(rows) < target and pages < max_pages:
+        try:
+            page = fetch_page(symbol, interval, PAGE, end_ms)
+        except Exception as e:
+            print(f"[data_store] fetch_page failed: {e}")
+            break
+        if not page:
+            break
+        rows = page + rows
+        end_ms = int(page[0]["t"] * 1000) - 1
+        pages += 1
+        time.sleep(0.12)
+        if len(page) < 40:
+            break
+
+    by_t = {r["t"]: r for r in cached}
+    for r in rows:
+        by_t[r["t"]] = r
+    seconds_by_tf = {"1m": 60, "3m": 180, "5m": 300, "15m": 900,
+                     "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400}
+    cutoff = int(time.time()) - seconds_by_tf.get(interval, 900)
+    merged = []
+    for k in sorted(by_t.keys()):
+        r = by_t[k]
+        try:
+            t, o, h, l, c = int(r["t"]), float(r["o"]), float(r["h"]), float(r["l"]), float(r["c"])
+            if t > cutoff or min(o, h, l, c) <= 0 or h < max(o, c) or l > min(o, c) or h < l:
+                continue
+            r["t"], r["o"], r["h"], r["l"], r["c"] = t, o, h, l, c
+            merged.append(r)
+        except (KeyError, TypeError, ValueError):
+            continue
+    append_cache(symbol, interval, merged)
+    return merged[-target:]
+
+
+def cache_stats() -> dict:
+    files = list(CACHE.glob("*.jsonl"))
+    total = 0
+    detail = {}
+    for p in files:
+        if p.name.startswith("_"):
+            continue
+        n = sum(1 for _ in p.open("r", encoding="utf-8"))
+        detail[p.stem] = n
+        total += n
+    return {"files": len(detail), "bars_total": total, "detail": detail, "path": str(CACHE)}
+
+
+
+def _to_tabdeal_sym(symbol: str) -> str:
+    s = (symbol or "BTCUSDT").upper().replace("-", "").replace("/", "")
+    if "_" in s:
+        return s
+    if s.endswith("USDT"):
+        return s[:-4] + "_USDT"
+    return s + "_USDT"
+
+
+def _fetch_tabdeal_price(symbol: str = "BTCUSDT") -> dict | None:
+    """قیمت از Tabdeal (api1.tabdeal.org) — اولویت اصلی سیستم."""
+    td = _to_tabdeal_sym(symbol)
+    bases = [
+        "http://127.0.0.1:8787",           # پروکسی محلی اگر روشن باشد
+        "https://api1.tabdeal.org",
+    ]
+    paths = [
+        f"/r/fapi/v1/ticker/price?symbol={td}",
+        f"/r/fapi/v1/ticker/price?symbol={symbol}",
+        f"/r/fapi/v1/ticker/24hr?symbol={td}",
+        f"/r/fapi/v1/depth?symbol={td}&limit=5",
+        f"/r/api/v3/ticker/price?symbol={td}",
+    ]
+    for base in bases:
+        for path in paths:
+            try:
+                j = _http_json(base + path, timeout=8)
+                if not j:
+                    continue
+                price = high = low = chg = 0.0
+                # ticker/price → {"price": "..."} یا لیست
+                if isinstance(j, dict):
+                    if j.get("price") is not None:
+                        price = float(j["price"])
+                    elif j.get("lastPrice") is not None:
+                        price = float(j["lastPrice"])
+                    if j.get("highPrice") is not None:
+                        high = float(j["highPrice"])
+                    if j.get("lowPrice") is not None:
+                        low = float(j["lowPrice"])
+                    if j.get("priceChangePercent") is not None:
+                        try:
+                            chg = float(j["priceChangePercent"])
+                        except Exception:
+                            pass
+                    # depth mid
+                    if price <= 0 and j.get("bids") and j.get("asks"):
+                        try:
+                            bid = float(j["bids"][0][0])
+                            ask = float(j["asks"][0][0])
+                            price = (bid + ask) / 2.0
+                        except Exception:
+                            pass
+                elif isinstance(j, list) and j:
+                    row = j[0] if isinstance(j[0], dict) else None
+                    if row and row.get("price") is not None:
+                        price = float(row["price"])
+                if price and price > 100:  # USDT sanity for BTC-like
+                    return {
+                        "ok": True,
+                        "symbol": symbol,
+                        "price": price,
+                        "src": "tabdeal",
+                        "high": high or price,
+                        "low": low or price,
+                        "chg": chg,
+                    }
+            except Exception:
+                continue
+    return None
+
+
+def _fetch_tabdeal_klines(symbol: str, interval: str = "15m", limit: int = 500, end_ms: int | None = None) -> list[dict]:
+    """کندل از Tabdeal futures."""
+    td = _to_tabdeal_sym(symbol)
+    bases = ["http://127.0.0.1:8787", "https://api1.tabdeal.org"]
+    suffix = f"&endTime={int(end_ms)}" if end_ms else ""
+    qs = [
+        f"/r/fapi/v1/klines?symbol={td}&interval={interval}&limit={limit}{suffix}",
+        f"/r/fapi/v1/klines?symbol={symbol}&interval={interval}&limit={limit}{suffix}",
+        f"/r/api/v3/klines?symbol={td}&interval={interval}&limit={min(limit,1000)}{suffix}",
+    ]
+    out = []
+    for base in bases:
+        for path in qs:
+            try:
+                raw = _http_json(base + path, timeout=15)
+                if not isinstance(raw, list) or len(raw) < 10:
+                    continue
+                for k in raw:
+                    if not isinstance(k, (list, tuple)) or len(k) < 6:
+                        continue
+                    t0 = int(k[0])
+                    if t0 > 1e12:
+                        t0 = t0 // 1000
+                    out.append({
+                        "t": t0,
+                        "o": float(k[1]),
+                        "h": float(k[2]),
+                        "l": float(k[3]),
+                        "c": float(k[4]),
+                        "v": float(k[5] or 0),
+                        "src": "tabdeal",
+                    })
+                if out:
+                    return out
+            except Exception:
+                continue
+    return out
+
+
+def _fetch_versland_price(symbol: str = "BTCUSDT") -> dict | None:
+    """قیمت فیوچرز از API عمومی پنل ورسلند (با شبکه کاربر)."""
+    try:
+        url = "https://api.versland.io/api/v2/coin?market=futures&ticker=true&favorite=true"
+        data = _http_json(url, timeout=12)
+        if not data:
+            return None
+        # ساختارهای رایج: list / {data: list} / {result: list}
+        rows = data
+        if isinstance(data, dict):
+            for k in ("data", "result", "coins", "items", "list"):
+                if isinstance(data.get(k), list):
+                    rows = data[k]
+                    break
+            else:
+                if isinstance(data.get("data"), dict):
+                    rows = [data["data"]]
+        if not isinstance(rows, list):
+            return None
+        sym = (symbol or "BTCUSDT").upper().replace("-", "").replace("_", "")
+        base = sym.replace("USDT", "").replace("USD", "") or "BTC"
+        best = None
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            name = str(row.get("symbol") or row.get("name") or row.get("coin") or row.get("pair") or row.get("ticker") or "").upper()
+            name_clean = name.replace("-", "").replace("_", "").replace("/", "")
+            if base in name_clean or name_clean in (sym, base + "USDT", "BTCUSDT", "BTC"):
+                best = row
+                if base == "BTC" and ("BTC" in name_clean and "USDT" in name_clean or name_clean in ("BTC", "BTCUSDT")):
+                    best = row
+                    break
+                if name_clean in (sym, base + "USDT"):
+                    break
+        if not best and base == "BTC":
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                name = str(row.get("symbol") or row.get("name") or row.get("coin") or "").upper()
+                if "BTC" in name and "ETH" not in name:
+                    best = row
+                    break
+        if not best:
+            return None
+        # فیلدهای قیمت
+        price = None
+        for k in ("price", "last", "lastPrice", "close", "markPrice", "mark", "last_price", "p", "c"):
+            if best.get(k) is not None:
+                try:
+                    price = float(best[k])
+                    if price > 0:
+                        break
+                except Exception:
+                    pass
+        if not price or price <= 0:
+            return None
+        high = low = chg = 0.0
+        for k in ("high", "high24h", "highPrice24h", "h"):
+            try:
+                if best.get(k) is not None:
+                    high = float(best[k]); break
+            except Exception:
+                pass
+        for k in ("low", "low24h", "lowPrice24h", "l"):
+            try:
+                if best.get(k) is not None:
+                    low = float(best[k]); break
+            except Exception:
+                pass
+        for k in ("change", "changePercent", "change24h", "percent", "chg", "P"):
+            try:
+                if best.get(k) is not None:
+                    chg = float(best[k]); break
+            except Exception:
+                pass
+        return {
+            "ok": True,
+            "symbol": symbol,
+            "price": price,
+            "src": "versland",
+            "high": high or price,
+            "low": low or price,
+            "chg": chg,
+        }
+    except Exception:
+        return None
+
+
+
+def live_price(symbol: str = "BTCUSDT") -> dict:
+    """قیمت زنده — اولویت: Tabdeal → Bybit → OKX → Versland."""
+    symbol = (symbol or "BTCUSDT").upper()
+    # 0) Tabdeal
+    try:
+        td = _fetch_tabdeal_price(symbol)
+        if td and td.get("ok") and float(td.get("price") or 0) > 0:
+            return td
+    except Exception:
+        pass
+    # 0b) Versland (اختیاری)
+    try:
+        v = _fetch_versland_price(symbol)
+        if v and v.get("ok") and float(v.get("price") or 0) > 0:
+            return v
+    except Exception:
+        pass
+    try:
+        v = _fetch_versland_price(symbol)
+        if v and v.get("ok") and float(v.get("price") or 0) > 0:
+            return v
+    except Exception:
+        pass
+    """قیمت زنده USDT از منابع عمومی (بدون بایننس)."""
+    symbol = (symbol or "BTCUSDT").upper()
+    errors = []
+
+    # 1) Bybit
+    try:
+        url = f"https://api.bybit.com/v5/market/tickers?category=linear&symbol={symbol}"
+        j = _http_json(url)
+        lst = (((j or {}).get("result") or {}).get("list") or [])
+        if lst:
+            p = float(lst[0].get("lastPrice") or 0)
+            if p > 0:
+                return {"ok": True, "symbol": symbol, "price": p, "src": "bybit",
+                        "high": float(lst[0].get("highPrice24h") or p),
+                        "low": float(lst[0].get("lowPrice24h") or p),
+                        "chg": float(lst[0].get("price24hPcnt") or 0) * 100}
+    except Exception as e:
+        errors.append(f"bybit:{e}")
+
+    # 2) OKX
+    try:
+        inst = symbol.replace("USDT", "-USDT")
+        if not inst.endswith("-USDT"):
+            inst = symbol
+        url = f"https://www.okx.com/api/v5/market/ticker?instId={inst}"
+        j = _http_json(url)
+        data = (j or {}).get("data") or []
+        if data:
+            p = float(data[0].get("last") or 0)
+            if p > 0:
+                return {"ok": True, "symbol": symbol, "price": p, "src": "okx",
+                        "high": float(data[0].get("high24h") or p),
+                        "low": float(data[0].get("low24h") or p),
+                        "chg": 0.0}
+    except Exception as e:
+        errors.append(f"okx:{e}")
+
+    # 3) آخرین close از کش/deep_fetch
+    try:
+        bars = load_cached(symbol, "1m", 5)
+        if len(bars) < 2:
+            bars = deep_fetch(symbol, "1m", 30)
+        if bars:
+            p = float(bars[-1].get("c") or bars[-1].get("close") or 0)
+            # رد کردن قیمت IRT (معمولاً خیلی بزرگ برای BTC)
+            if p > 0 and not (symbol.startswith("BTC") and p > 500000):
+                return {"ok": True, "symbol": symbol, "price": p, "src": "cache",
+                        "high": p, "low": p, "chg": 0.0}
+    except Exception as e:
+        errors.append(f"cache:{e}")
+
+    return {"ok": False, "symbol": symbol, "price": 0, "src": "none", "errors": errors}
+
+
+
+================================================================================
+FILE: brain\engines.py
+SIZE: 6198
+SHA256: C080F2F51F57B9F1D533F98024C71955B9B22F74D00D56F038138D7F4C4D032D
+================================================================================
+# -*- coding: utf-8 -*-
+"""موتورهای تحلیلی متعدد → رأی‌گیری ensemble."""
 from __future__ import annotations
 
 import math
@@ -145,7 +1893,7 @@ def eng_breakout(candles: list[dict]) -> dict:
 
 
 def eng_structure(candles: list[dict]) -> dict:
-    """Higher highs / lower lows ط³ط§ط¯ظ‡."""
+    """Higher highs / lower lows ساده."""
     if len(candles) < 16:
         return {"name": "struct", "vote": 0, "w": 0.6}
     highs = [x["h"] for x in candles[-12:]]
@@ -174,9 +1922,9 @@ def ensemble(candles: list[dict], regime: str = "unknown", strategy: dict | None
         vote["w"] *= max(0.1, multipliers.get(vote["name"], 1.0))
     num = sum(v["vote"] * v["w"] for v in votes)
     den = sum(v["w"] for v in votes) or 1.0
-    score = num / den  # ط­ط¯ظˆط¯ -1..1
+    score = num / den  # حدود -1..1
 
-    # ط±عکغŒظ…
+    # رژیم
     if regime == "range":
         score *= 0.5
     elif regime == "volatile":
@@ -202,9 +1950,15 @@ def ensemble(candles: list[dict], regime: str = "unknown", strategy: dict | None
         "n_engines": len(votes),
     }
 
-========== brain\lab_engine.py ==========
+
+
+================================================================================
+FILE: brain\lab_engine.py
+SIZE: 2967
+SHA256: B8616518A50B4294A7EA33594AC2AD06D023103D112541277909B4B9328FAAA3
+================================================================================
 # -*- coding: utf-8 -*-
-"""Lab Analysis â€” ظ¾غŒط´â€Œط¨غŒظ†غŒ ع†ظ†ط¯-ظ…ظˆطھظˆط±ظ‡ ط¯ط± ظ¾ط§غŒطھظˆظ†"""
+"""Lab Analysis — پیش‌بینی چند-موتوره در پایتون"""
 from __future__ import annotations
 from brain.core import multi_tf_analyze, analyze_tf
 from brain.data_store import deep_fetch
@@ -293,18 +2047,23 @@ def build_forecast(candles: list, horizon: int = 10, dir: float = 0) -> list:
     
     return forecast
 
-========== brain\meta_gate.py ==========
+
+================================================================================
+FILE: brain\meta_gate.py
+SIZE: 4126
+SHA256: 866531444632DBE9145BB780B5C6E4469A9E6600A53B92423B3DC4189C887A23
+================================================================================
 # -*- coding: utf-8 -*-
 """
-meta_gate.py â€” Gate ظ‡ظ…â€Œطھط±ط§ط² ط¨ط§ Meta-Ensemble + Strict Quality ط³ظ…طھ JS
+meta_gate.py — Gate هم‌تراز با Meta-Ensemble + Strict Quality سمت JS
 
-ط±ظˆغŒ ط®ط±ظˆط¬غŒ Brain ط§ط¹ظ…ط§ظ„ ظ…غŒâ€Œط´ظˆط¯ طھط§ ط³غŒع¯ظ†ط§ظ„ ط³ط±ظˆط± ظ‡ظ…ط§ظ† ظپظ„ط³ظپظ‡ fail-closed ط±ط§ ط¯ط§ط´طھظ‡ ط¨ط§ط´ط¯.
+روی خروجی Brain اعمال می‌شود تا سیگنال سرور همان فلسفه fail-closed را داشته باشد.
 """
 from __future__ import annotations
 from typing import Any
 
 
-# ط¢ط³طھط§ظ†ظ‡â€Œظ‡ط§غŒ ط¹ط§ط¯غŒ
+# آستانه‌های عادی
 OOS_FLOOR = 0.552
 OOS_FLOOR_STRICT = 0.575
 MIN_OOS_TRADES = 22
@@ -329,8 +2088,8 @@ def _f(x, default=0.0) -> float:
 
 def apply_meta_gate(payload: dict[str, Any], strict: bool = False) -> dict[str, Any]:
     """
-    payload: ط®ط±ظˆط¬غŒ analyze / multi_tf_analyze / lab-analyze
-    strict: ط§ع¯ط± TrueطŒ ط¢ط³طھط§ظ†ظ‡â€Œظ‡ط§غŒ Strict Quality ط§ط¹ظ…ط§ظ„ ظ…غŒâ€Œط´ظˆط¯
+    payload: خروجی analyze / multi_tf_analyze / lab-analyze
+    strict: اگر True، آستانه‌های Strict Quality اعمال می‌شود
     """
     if not isinstance(payload, dict):
         return payload
@@ -363,7 +2122,7 @@ def apply_meta_gate(payload: dict[str, Any], strict: bool = False) -> dict[str, 
     except (TypeError, ValueError):
         pf = 0.0
 
-    # 1) OOS gate (ظ‡ظ…â€Œطھط±ط§ط² Meta JS)
+    # 1) OOS gate (هم‌تراز Meta JS)
     oos_ok = True
     if trades >= 12 and acc >= 0:
         if acc < oos_floor:
@@ -389,7 +2148,7 @@ def apply_meta_gate(payload: dict[str, Any], strict: bool = False) -> dict[str, 
         oos_ok = False
         reasons.append(f"conf={conf}<{need_conf}")
 
-    # 3) primary tradable ط§ط² core
+    # 3) primary tradable از core
     if tradable is False:
         oos_ok = False
         reasons.append("core_tradable=false")
@@ -401,7 +2160,7 @@ def apply_meta_gate(payload: dict[str, Any], strict: bool = False) -> dict[str, 
         sig["conf"] = min(conf, 48)
         prev = sig.get("reason") or ""
         gate_tag = "StrictGate" if strict else "MetaGate"
-        sig["reason"] = (prev + f" آ· {gate_tag} blocked: " + "; ".join(reasons)).strip(" آ·")
+        sig["reason"] = (prev + f" · {gate_tag} blocked: " + "; ".join(reasons)).strip(" ·")
         sig["gate"] = {
             "blocked": True,
             "strict": strict,
@@ -426,18 +2185,8818 @@ def apply_meta_gate(payload: dict[str, Any], strict: bool = False) -> dict[str, 
     out["strict"] = bool(strict)
     return out
 
-========== js\bots\signal-watch.js ==========
+
+
+================================================================================
+FILE: brain\radar.py
+SIZE: 1694
+SHA256: DEFB82467899F044E3746CDF318D5D4E4B737697F6FFB32906BF8F78E769332C
+================================================================================
+# -*- coding: utf-8 -*-
+"""Radar symbol availability audit against live Tabdeal exchangeInfo."""
+from __future__ import annotations
+
+import json
+import re
+import time
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SYMBOLS_FILE = ROOT / "js" / "config" / "symbols.js"
+
+
+def _get_json(url: str, timeout: int = 15):
+    req = urllib.request.Request(url, headers={"User-Agent": "Tabdeal-Terminal/6", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def radar_symbols() -> list[str]:
+    text = SYMBOLS_FILE.read_text(encoding="utf-8")
+    return sorted(set(re.findall(r"'([A-Z0-9]+USDT)'", text)))
+
+
+def audit_radar() -> dict:
+    radar = radar_symbols()
+    errors = []
+    tabdeal = set()
+    try:
+        data = _get_json("https://api1.tabdeal.org/r/fapi/v1/exchangeInfo")
+        tabdeal = {str(x.get("symbol", "")).replace("_", "").upper() for x in data.get("symbols", [])}
+    except Exception as exc:
+        errors.append(f"tabdeal_exchangeInfo: {exc}")
+    supported = sorted(set(radar) & tabdeal)
+    unavailable = sorted(set(radar) - tabdeal) if tabdeal else sorted(radar)
+    return {
+        "ok": bool(tabdeal),
+        "at": int(time.time() * 1000),
+        "radar_count": len(radar),
+        "tabdeal_futures_count": len(tabdeal),
+        "supported_count": len(supported),
+        "unavailable_count": len(unavailable),
+        "supported": supported,
+        "unavailable": unavailable,
+        "api_errors": errors,
+        "policy": "unavailable symbols are reported and must not be presented as active Tabdeal futures symbols",
+    }
+
+
+
+================================================================================
+FILE: brain\strat_evo.py
+SIZE: 4342
+SHA256: 3E6F81793AFF5B9A272BB364855CB576C4E9C32CADE3ACF593A4B1DD28833D62
+================================================================================
+# -*- coding: utf-8 -*-
+"""Strategy Evolver — ژنتیک روی پارامترهای سیگنال در پایتون"""
+from __future__ import annotations
+import random
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from brain.data_store import deep_fetch
+from brain.core import walk_forward
+
+TFS = ['15m', '30m', '1h', '5m', '4h', '3m', '1d', '1m']
+POP_SIZE = 10
+
+def make_individual() -> dict:
+    return {
+        "minScore": round(random.uniform(0.22, 0.48), 3),
+        "onlyStrong": random.random() < 0.35,
+        "volW": round(random.uniform(0.85, 1.35), 3),
+        "momW": round(random.uniform(0.7, 1.3), 3),
+        "trendW": round(random.uniform(0.7, 1.3), 3),
+    }
+
+def evaluate(ind: dict, candles: list, tf: str) -> tuple[float, int, dict]:
+    # سریع‌تر از قبل: train/test کوچک‌تر + step=2 (هنوز OOS معنا‌دار)
+    wf = walk_forward(
+        candles, train=80, test=16, step=2,
+        min_score=float(ind.get("minScore", 0.15)),
+        only_strong=bool(ind.get("onlyStrong", False)),
+        strategy=ind,
+    )
+    # score is net OOS return penalized by drawdown; accuracy is only secondary
+    net = float(wf.get("net_return") or 0.0)
+    dd = float(wf.get("max_drawdown") or 0.0)
+    score = net - 0.5 * dd
+    n = int(wf.get("trades", wf.get("n", 0)) or 0)
+    return score, n, wf
+
+def mutate(parent: dict) -> dict:
+    c = make_individual()
+    c["minScore"] = round(max(0.18, min(0.52, parent["minScore"] + random.uniform(-0.06, 0.06))), 3)
+    c["volW"] = round(max(0.7, min(1.45, parent["volW"] + random.uniform(-0.12, 0.12))), 3)
+    c["momW"] = round(max(0.6, min(1.45, parent["momW"] + random.uniform(-0.12, 0.12))), 3)
+    c["trendW"] = round(max(0.6, min(1.45, parent["trendW"] + random.uniform(-0.12, 0.12))), 3)
+    return c
+
+def crossover(a: dict, b: dict) -> dict:
+    return {
+        "minScore": a["minScore"] if random.random() < 0.5 else b["minScore"],
+        "onlyStrong": a["onlyStrong"] if random.random() < 0.5 else b["onlyStrong"],
+        "volW": round((a["volW"] + b["volW"]) / 2, 3),
+        "momW": a["momW"] if random.random() < 0.5 else b["momW"],
+        "trendW": a["trendW"] if random.random() < 0.5 else b["trendW"],
+    }
+
+def run_evolution(symbol: str, generations: int = 5, pop_size: int = 10) -> dict:
+    results = {}
+    for tf in TFS:
+        try:
+            candles = deep_fetch(symbol, tf, 220)
+            if len(candles) < 100:
+                continue
+            
+            pop = [make_individual() for _ in range(pop_size)]
+            best = None
+            best_acc = 0
+            
+            for gen in range(generations):
+                scored = []
+                for ind in pop:
+                    score, n, wf = evaluate(ind, candles, tf)
+                    scored.append((score, n, ind, wf))
+                scored.sort(key=lambda x: x[0], reverse=True)
+                
+                if scored[0][0] > best_acc and scored[0][1] >= 20:
+                    best_acc = scored[0][0]
+                    best = {**scored[0][2], "score": scored[0][0], "n": scored[0][1],
+                            "tf": tf, "net_return": scored[0][3].get("net_return"),
+                            "max_drawdown": scored[0][3].get("max_drawdown"),
+                            "accuracy": scored[0][3].get("acc")}
+                
+                top = [s[2] for s in scored[:3]]
+                new_pop = top[:]
+                while len(new_pop) < pop_size:
+                    r = random.random()
+                    if r < 0.5 and len(top) >= 2:
+                        new_pop.append(crossover(top[0], top[1]))
+                    elif r < 0.8:
+                        new_pop.append(mutate(top[0]))
+                    else:
+                        new_pop.append(make_individual())
+                pop = new_pop
+            
+            if best:
+                results[tf] = best
+        except Exception as e:
+            results[tf] = {"error": str(e)}
+    
+    overall_best = None
+    overall_acc = 0
+    for tf, r in results.items():
+        acc = r.get("score", 0)
+        if acc > overall_acc:
+            overall_acc = acc
+            overall_best = {**r, "tf": tf}
+    
+    return {
+        "ok": True,
+        "best": results,
+        "overall_best": overall_best,
+        "generations": generations,
+    }
+
+
+
+================================================================================
+FILE: brain_server.py
+SIZE: 16173
+SHA256: A806D0BB861C1D2ED6162221F6BF06E7744A713DCA24BE008CD104B467C1D2C3
+================================================================================
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+brain_server.py v4 - مغز سنگین BitKing Pro :8791
+مسیرهای قبلی: /health /status /analyze /signal /walkforward /seed /cache /growth
+مسیرهای جدید: /bt-scan /strat-evo /bookt-train /lab-analyze /candles
+"""
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+from urllib.request import Request, urlopen
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+
+from brain.core import analyze, bulk_seed  # noqa: E402
+from brain.data_store import cache_stats, growth_status, load_cached, deep_fetch, live_price  # noqa: E402
+
+# ماژول‌های جدید
+from brain.bt_scanner import run_bt_scan  # noqa: E402
+from brain.strat_evo import run_evolution  # noqa: E402
+from brain.bookt_trainer import retrain_bookt  # noqa: E402
+from brain.lab_engine import run_lab_analysis  # noqa: E402
+from brain.radar import audit_radar  # noqa: E402
+
+PORT = 8791
+_cache: dict = {}
+_cache_lock = threading.Lock()
+_last: dict = {"ok": False, "ts": 0}
+
+
+def _json(handler: BaseHTTPRequestHandler, code: int, obj: dict) -> None:
+    body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    handler.send_response(code)
+    handler.send_header("Content-Type", "application/json; charset=utf-8")
+    handler.send_header("Access-Control-Allow-Origin", "*")
+    handler.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+    handler.send_header("Access-Control-Allow-Headers", "*")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+
+def _http_get_json(url: str, timeout: float = 8.0):
+    """GET JSON با User-Agent ساده (سرور-ساید — بدون CORS)."""
+    req = Request(url, headers={
+        "User-Agent": "BitKingBrain/4 OF-aggTrades",
+        "Accept": "application/json",
+    })
+    with urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+    return json.loads(raw)
+
+
+def fetch_agg_trades_server(symbol: str = "BTCUSDT", limit: int = 500) -> dict:
+    """
+    نوار معاملات واقعی برای Order Flow.
+    خروجی: لیست سازگار با Binance aggTrades (a,p,q,T,m) تا parseAgg در فرانت کار کند.
+    """
+    symbol = "".join(ch for ch in str(symbol or "BTCUSDT").upper() if ch.isalnum()) or "BTCUSDT"
+    limit = max(50, min(1000, int(limit or 500)))
+    errors = []
+
+    # 1) Binance Futures
+    urls = [
+        ("binance-fapi", f"https://fapi.binance.com/fapi/v1/aggTrades?symbol={symbol}&limit={limit}"),
+        ("binance-spot", f"https://api.binance.com/api/v3/aggTrades?symbol={symbol}&limit={limit}"),
+        ("binance-vision", f"https://data-api.binance.vision/api/v3/aggTrades?symbol={symbol}&limit={limit}"),
+    ]
+
+    for src, url in urls:
+        try:
+            data = _http_get_json(url)
+            if isinstance(data, list) and len(data) >= 5:
+                return {"ok": True, "source": src, "n": len(data), "trades": data}
+            errors.append(f"{src}: empty_or_bad")
+        except Exception as e:
+            errors.append(f"{src}: {e}")
+
+    # 2) Bybit public recent trades (fallback)
+    try:
+        bybit_sym = symbol
+        url = f"https://api.bybit.com/v5/market/recent-trade?category=linear&symbol={bybit_sym}&limit={min(limit, 1000)}"
+        data = _http_get_json(url)
+        rows = (data or {}).get("result", {}).get("list") or []
+        out = []
+        for t in rows:
+            price = float(t.get("price") or 0)
+            qty = float(t.get("size") or 0)
+            ts = int(t.get("time") or 0)
+            side_raw = str(t.get("side") or "").lower()
+            # Bybit: Buy = تهاجم خریدار → m=false در استاندارد Binance
+            is_buyer_maker = side_raw.startswith("s")  # Sell → buyer is maker
+            if price > 0 and qty > 0 and ts > 0:
+                out.append({
+                    "a": t.get("execId") or f"{ts}-{price}",
+                    "p": str(price),
+                    "q": str(qty),
+                    "T": ts,
+                    "m": bool(is_buyer_maker),
+                })
+        if len(out) >= 5:
+            out.sort(key=lambda x: x["T"])
+            return {"ok": True, "source": "bybit-linear", "n": len(out), "trades": out}
+        errors.append("bybit: empty")
+    except Exception as e:
+        errors.append(f"bybit: {e}")
+
+    return {"ok": False, "source": "none", "n": 0, "trades": [], "errors": errors}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt: str, *args) -> None:
+        sys.stdout.write("[brain] " + (fmt % args) + "\n")
+        sys.stdout.flush()
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "*")
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        global _last
+        u = urlparse(self.path)
+        path = u.path.rstrip("/") or "/"
+        q = parse_qs(u.query)
+        sym = (q.get("symbol") or ["BTCUSDT"])[0].upper()
+        tf = (q.get("tf") or q.get("interval") or ["15m"])[0]
+        try:
+            limit = int((q.get("limit") or ["5000"])[0])
+        except ValueError:
+            limit = 5000
+        limit = min(15000, max(200, limit))
+
+        if path in ("/health", "/"):
+            _json(self, 200, {
+                "ok": True,
+                "service": "BitKing-Brain-v4",
+                "port": PORT,
+                "engines": 7,
+                "endpoints": [
+                    "/health", "/status", "/cache", "/growth", "/seed",
+                    "/analyze", "/signal", "/walkforward",
+                    "/bt-scan", "/strat-evo", "/bookt-train", "/lab-analyze",
+                    "/candles", "/price", "/radar-status", "/aggTrades", "/depth",
+                ],
+            })
+            return
+
+        if path == "/cache":
+            _json(self, 200, {"ok": True, **cache_stats()})
+            return
+
+        if path == "/growth":
+            _json(self, 200, {"ok": True, **growth_status()})
+            return
+
+        if path == "/radar-status":
+            try:
+                _json(self, 200, audit_radar())
+            except Exception as e:
+                _json(self, 500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/status":
+            with _cache_lock:
+                _json(self, 200, {"ok": True, "last": _last, "cache": cache_stats()})
+            return
+
+        if path == "/seed":
+            try:
+                per = min(10000, limit)
+                data = bulk_seed(sym, per_tf=per)
+                _json(self, 200, {"ok": True, **data})
+            except Exception as e:
+                _json(self, 500, {"ok": False, "error": str(e)})
+            return
+
+        # === Candles جدید (کندل خام از کش/نوبیتکس) ===
+        if path == "/price":
+            try:
+                data = live_price(sym)
+                _json(self, 200 if data.get("ok") else 503, data)
+            except Exception as e:
+                _json(self, 500, {"ok": False, "error": str(e), "price": 0})
+            return
+
+        # === Order Flow: نوار معاملات واقعی (aggTrades) ===
+        if path == "/aggTrades":
+            try:
+                try:
+                    lim = int((q.get("limit") or ["500"])[0])
+                except ValueError:
+                    lim = 500
+                lim = max(50, min(1000, lim))
+                data = fetch_agg_trades_server(sym, lim)
+                # برای سازگاری با of-trades.parseAgg: اگر ok بود آرایهٔ خام هم قابل خواندن است
+                # فرانت هم object با trades را می‌فهمد (پس از پچ of-trades)
+                if data.get("ok") and data.get("trades"):
+                    _json(self, 200, data)
+                else:
+                    _json(self, 503, data)
+            except Exception as e:
+                _json(self, 500, {"ok": False, "error": str(e), "trades": []})
+            return
+
+
+        if path == "/depth":
+            try:
+                from brain.data_store import _to_tabdeal_sym, _http_json
+                td = _to_tabdeal_sym(sym)
+                limit_d = 20
+                try:
+                    limit_d = min(50, int((q.get("limit") or ["20"])[0]))
+                except Exception:
+                    pass
+                data = None
+                for base in ("http://127.0.0.1:8787", "https://api1.tabdeal.org"):
+                    for path_d in (
+                        f"/r/fapi/v1/depth?symbol={td}&limit={limit_d}",
+                        f"/r/fapi/v1/depth?symbol={sym}&limit={limit_d}",
+                    ):
+                        try:
+                            data = _http_json(base + path_d, timeout=6)
+                            if data and data.get("bids") and data.get("asks"):
+                                break
+                        except Exception:
+                            data = None
+                    if data and data.get("bids"):
+                        break
+                if data and data.get("bids"):
+                    _json(self, 200, {"ok": True, "symbol": sym, "src": "tabdeal", **{k: data[k] for k in data if k in ("bids","asks","lastUpdateId")}})
+                else:
+                    _json(self, 503, {"ok": False, "error": "depth unavailable"})
+            except Exception as e:
+                _json(self, 500, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/candles":
+            try:
+                force = (q.get("force") or ["0"])[0].lower() in ("1", "true", "yes")
+                candles = load_cached(sym, tf, limit)
+                # اگر آخرین کندل با قیمت زنده خیلی فاصله داشت → کش کهنه است (IRT/قدیمی)
+                try:
+                    lp = live_price(sym)
+                    if lp.get("ok") and candles:
+                        last_c = float(candles[-1].get("c") or 0)
+                        px = float(lp["price"])
+                        if px > 0 and last_c > 0 and abs(last_c - px) / px > 0.004:
+                            force = True
+                except Exception:
+                    pass
+                if len(candles) < max(30, int(limit * 0.3)):
+                    candles = deep_fetch(sym, tf, max(limit, 300))
+                elif force and len(candles) < limit:
+                    # force سبک: فقط اگر کم است؛ deep سنگین را بلاک نکن
+                    try:
+                        more = deep_fetch(sym, tf, max(limit, 300))
+                        if more and len(more) > len(candles):
+                            candles = more
+                    except Exception:
+                        pass
+                src = "cache"
+                if candles:
+                    src = str(candles[-1].get("src") or "bybit")
+                out = []
+                for c in candles[-limit:]:
+                    out.append({
+                        "time": int(c["t"]),
+                        "open": float(c["o"]),
+                        "high": float(c["h"]),
+                        "low": float(c["l"]),
+                        "close": float(c["c"]),
+                        "volume": float(c.get("v", 0)),
+                        "src": c.get("src") or src,
+                    })
+                _json(self, 200, {
+                    "ok": True,
+                    "symbol": sym,
+                    "tf": tf,
+                    "limit": limit,
+                    "count": len(out),
+                    "src": src,
+                    "forced": force,
+                    "candles": out,
+                })
+            except Exception as e:
+                _json(self, 500, {"ok": False, "error": str(e)})
+            return
+
+        # === BT SCAN جدید ===
+        if path == "/bt-scan":
+            try:
+                result = run_bt_scan(sym, limit=max(300, min(limit, 1000)))
+                _json(self, 200, result)
+            except Exception as e:
+                _json(self, 500, {"ok": False, "error": str(e)})
+            return
+
+        # === Strategy Evolver جدید ===
+        if path == "/strat-evo":
+            try:
+                gens = int((q.get("generations") or ["8"])[0])
+                gens = max(1, min(30, gens))
+                pop = int((q.get("pop") or ["12"])[0])
+                pop = max(6, min(20, pop))
+                result = run_evolution(sym, generations=gens, pop_size=pop)
+                _json(self, 200, result)
+            except Exception as e:
+                _json(self, 500, {"ok": False, "error": str(e)})
+            return
+
+        # === Bookt Trainer جدید ===
+        if path == "/bookt-train":
+            try:
+                result = retrain_bookt(sym, tf=tf, limit=min(2000, max(500, limit)))
+                _json(self, 200, result)
+            except Exception as e:
+                _json(self, 500, {"ok": False, "error": str(e)})
+            return
+
+        # === Lab Analysis جدید ===
+        if path == "/lab-analyze":
+            try:
+                result = run_lab_analysis(sym, tf, limit=max(200, min(limit, 1000)))
+                with _cache_lock:
+                    _last = result
+                _json(self, 200, result)
+            except Exception as e:
+                _json(self, 500, {"ok": False, "error": str(e)})
+            return
+
+        # === مسیرهای قبلی ===
+        if path in ("/analyze", "/signal", "/walkforward"):
+            key = f"{sym}|{tf}|{limit}"
+            now = time.time()
+            with _cache_lock:
+                hit = _cache.get(key)
+                if hit and now - hit["at"] < 40:
+                    _json(self, 200, hit["data"])
+                    return
+            try:
+                data = analyze(sym, tf, limit)
+                if path == "/signal":
+                    data = {
+                        "ok": True, "symbol": sym, "tf": tf,
+                        "signal": data.get("signal"), "bars": data.get("bars"),
+                        "multi": data.get("multi"), "ms": data.get("ms"),
+                        "source": data.get("source"), "ts": data.get("ts"),
+                    }
+                elif path == "/walkforward":
+                    data = {
+                        "ok": True, "symbol": sym, "tf": tf,
+                        "walkforward": data.get("walkforward"),
+                        "bars": data.get("bars"), "ms": data.get("ms"),
+                    }
+                with _cache_lock:
+                    _cache[key] = {"at": now, "data": data}
+                    _last = data
+                _json(self, 200, data)
+            except Exception as e:
+                _json(self, 500, {"ok": False, "error": str(e)})
+            return
+
+        _json(self, 404, {
+            "ok": False, "error": "not_found",
+            "paths": [
+                "/health", "/status", "/cache", "/growth", "/seed",
+                "/analyze", "/signal", "/walkforward",
+                "/bt-scan", "/strat-evo", "/bookt-train", "/lab-analyze",
+                "/candles", "/radar-status", "/aggTrades", "/depth",
+            ],
+        })
+
+
+def main() -> None:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+    except Exception:
+        pass
+    httpd = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    print(f"[brain] BitKing Brain v4 on http://127.0.0.1:{PORT}", flush=True)
+    print("[brain] 7 engines · multi-TF · disk cache · deep klines", flush=True)
+    print("[brain] endpoints: /price /candles /aggTrades /analyze /bt-scan /strat-evo /bookt-train /lab-analyze", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("[brain] stop", flush=True)
+
+
+if __name__ == "__main__":
+    main()
+
+
+
+================================================================================
+FILE: css\components.css
+SIZE: 36259
+SHA256: F508A0349DC19FB2C474042E51558AEF68414FEB26DE86E9C654D9BECDE5BD26
+================================================================================
+/**
+ * css/components.css
+ * BitKing Pro Terminal — دکمه‌ها، فرم‌ها، جدول‌ها، Order Form
+ */
+
+/* ═══════════════════════════════════════════ */
+/* ─── Buttons ─── */
+/* ═══════════════════════════════════════════ */
+.btn {
+  background: var(--bg3);
+  border: 1px solid var(--bd);
+  color: var(--tx);
+  padding: 6px 11px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  transition: all .15s ease;
+  font-family: inherit;
+}
+
+.btn:hover {
+  background: var(--bg4);
+  border-color: var(--tx2);
+}
+
+.btn-gn {
+  background: var(--gn) !important;
+  border: none !important;
+  color: #fff !important;
+  font-weight: 700;
+}
+
+.btn-rd {
+  background: var(--rd) !important;
+  border: none !important;
+  color: #fff !important;
+  font-weight: 700;
+}
+
+.btn-gn:hover,
+.btn-rd:hover {
+  filter: brightness(1.1);
+}
+
+/* ═══════════════════════════════════════════ */
+/* ─── Ticker ─── */
+/* ═══════════════════════════════════════════ */
+.ticker {
+  grid-column: 1 / -1;
+  background: var(--bg2);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.ticker .price {
+  font-size: 17px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.ticker .price.up { color: var(--gn); }
+.ticker .price.dn { color: var(--rd); }
+
+.ticker .chg {
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.ticker .chg.up { color: var(--gn); }
+.ticker .chg.dn { color: var(--rd); }
+
+.ticker .meta {
+  color: var(--tx2);
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.ticker .meta b {
+  color: var(--tx);
+  font-weight: 700;
+}
+
+.dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  vertical-align: middle;
+  margin-left: 3px;
+}
+
+.dot.on {
+  background: var(--gn);
+  box-shadow: 0 0 6px var(--gn);
+}
+
+.dot.off {
+  background: var(--tx3);
+}
+
+/* ═══════════════════════════════════════════ */
+/* ─── Orderbook ─── */
+/* ═══════════════════════════════════════════ */
+.ob-h {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  color: var(--tx2);
+  font-size: 11px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--bd);
+  font-weight: 600;
+}
+
+.ob-r {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  padding: 2px 8px;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  position: relative;
+  cursor: pointer;
+}
+
+.ob-r:hover { background: var(--bg3); }
+
+.ob-r .bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  opacity: .2;
+  pointer-events: none;
+  left: 0;
+}
+
+.ob-r.ask .bar { background: var(--rd); }
+.ob-r.bid .bar { background: var(--gn); }
+
+.ob-r.ask .pr {
+  color: var(--rd);
+  font-weight: 600;
+}
+
+.ob-r.bid .pr {
+  color: var(--gn);
+  font-weight: 600;
+}
+
+.ob-mid {
+  text-align: center;
+  padding: 6px;
+  font-size: 15px;
+  font-weight: 800;
+  border-top: 1px solid var(--bd);
+  border-bottom: 1px solid var(--bd);
+  background: var(--bg2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ═══════════════════════════════════════════ */
+/* ─── Chart ─── */
+/* ═══════════════════════════════════════════ */
+#chartBox {
+  flex: 1;
+  min-height: 200px;
+  position: relative;
+}
+
+.cload {
+  position: absolute;
+  inset: 0;
+  background: rgba(13, 17, 23, .7);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tx2);
+  font-size: 13px;
+  z-index: 5;
+}
+
+.ctool {
+  display: flex;
+  gap: 2px;
+  padding: 5px 6px;
+  background: var(--bg2);
+  border-bottom: 1px solid var(--bd);
+  align-items: center;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.ctool button {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--tx2);
+  padding: 4px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+}
+
+.ctool button:hover {
+  color: var(--tx);
+  background: var(--bg3);
+}
+
+.ctool button.on {
+  color: #fff;
+  background: var(--ac2);
+  border-color: var(--ac2);
+}
+
+.ind-bar {
+  display: flex;
+  gap: 4px;
+  padding: 4px 8px;
+  background: var(--bg2);
+  border-bottom: 1px solid var(--bd);
+  flex-wrap: wrap;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.ind-bar span {
+  font-size: 11px;
+  color: var(--tx2);
+  font-weight: 700;
+  margin-left: 4px;
+}
+
+.ind-bar button {
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 3px;
+  cursor: pointer;
+  border: 1px solid var(--bd);
+  background: var(--bg3);
+  color: var(--tx2);
+  font-family: inherit;
+}
+
+.ind-bar button.on {
+  background: var(--ac2);
+  color: #fff;
+  border-color: var(--ac2);
+}
+
+.ind-bar button:hover {
+  border-color: var(--ac);
+  color: var(--ac);
+}
+
+.rsi-box,
+.macd-box {
+  height: 80px;
+  border-top: 1px solid var(--bd);
+  flex-shrink: 0;
+  display: none;
+}
+
+.rsi-box.show,
+.macd-box.show {
+  display: block;
+}
+
+.macd-box {
+  height: 90px;
+}
+
+.pred-box {
+  display: none;
+  padding: 8px 12px;
+  background: var(--bg2);
+  border-top: 1px solid var(--bd);
+  flex-shrink: 0;
+  font-size: 12px;
+}
+
+.pred-box.show { display: block; }
+
+.pred-box .pred-row {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.pred-box .pred-badge {
+  padding: 4px 10px;
+  border-radius: 4px;
+  font-weight: 800;
+  font-size: 13px;
+}
+
+.pred-box .pred-badge.up {
+  background: var(--gnb);
+  color: var(--gn);
+}
+
+.pred-box .pred-badge.dn {
+  background: var(--rdb);
+  color: var(--rd);
+}
+
+.pred-box .pred-acc {
+  font-weight: 700;
+  color: var(--ac);
+}
+
+.pred-box .pred-note {
+  color: var(--tx2);
+  font-size: 11px;
+  margin-top: 4px;
+}
+
+/* ═══════════════════════════════════════════ */
+/* ─── Balance cards ─── */
+/* ═══════════════════════════════════════════ */
+.bal {
+  background: var(--bg3);
+  border: 1px solid var(--bd);
+  border-radius: 5px;
+  padding: 8px 10px;
+  margin-bottom: 5px;
+}
+
+.bal .lb {
+  color: var(--tx2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.bal .vl {
+  font-size: 16px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  margin-top: 2px;
+}
+
+/* ═══════════════════════════════════════════ */
+/* ─── Tabs & Tables ─── */
+/* ═══════════════════════════════════════════ */
+.bot {
+  grid-column: 1 / -1;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.tabs {
+  display: flex;
+  background: var(--bg2);
+  border-bottom: 1px solid var(--bd);
+  flex-shrink: 0;
+}
+
+.tabs button {
+  background: none;
+  border: none;
+  color: var(--tx2);
+  padding: 8px 14px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  border-bottom: 3px solid transparent;
+  font-family: inherit;
+}
+
+.tabs button:hover { color: var(--tx); }
+
+.tabs button.on {
+  color: var(--ac);
+  border-bottom-color: var(--ac);
+}
+
+.tc {
+  display: none;
+  overflow: auto;
+  flex: 1;
+  padding: 0 6px;
+  min-height: 0;
+}
+
+.tc.on { display: block; }
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+th {
+  text-align: right;
+  color: var(--tx2);
+  font-weight: 700;
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--bd);
+  font-size: 11px;
+  position: sticky;
+  top: 0;
+  background: var(--bg);
+  z-index: 1;
+}
+
+td {
+  padding: 5px 4px;
+  border-bottom: 1px solid var(--bd);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.lg, .pp {
+  color: var(--gn);
+  font-weight: 700;
+}
+
+.sh, .pn {
+  color: var(--rd);
+  font-weight: 700;
+}
+
+.em {
+  color: var(--tx2);
+  text-align: center;
+  padding: 14px;
+  font-size: 12px;
+}
+
+/* ═══════════════════════════════════════════ */
+/* ─── Toast ─── */
+/* ═══════════════════════════════════════════ */
+.toast {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--bg3);
+  border: 1px solid var(--bd);
+  padding: 9px 16px;
+  border-radius: 6px;
+  z-index: 100;
+  display: none;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .4);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--tx);
+}
+
+.toast.show { display: block; }
+.toast.ok { border-color: var(--gn); }
+.toast.er { border-color: var(--rd); }
+
+/* ═══════════════════════════════════════════ */
+/* ─── Market mode visibility ─── */
+/* ═══════════════════════════════════════════ */
+body.mode-spot [data-fut] { display: none !important; }
+body.mode-futures #spotFlags { display: none !important; }
+body.mode-spot #fundWrap,
+body.mode-spot #oiWrap { display: none !important; }
+body.mode-spot #tabPosBtn,
+body.mode-spot #tabTpslBtn { display: none !important; }
+body.mode-futures .type-t [data-fut] { display: inline-block !important; }
+body.mode-futures .row2[data-fut] { display: grid !important; }
+body.mode-futures .chk-row[data-fut] { display: flex !important; }
+body.mode-futures div[data-fut] { display: block !important; }
+
+/* ═══════════════════════════════════════════ */
+/* ─── Order Form ─── */
+/* ═══════════════════════════════════════════ */
+.oform {
+  padding: 0;
+  border-top: 2px solid var(--bd);
+  background: var(--bg2);
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.oform-top {
+  padding: 8px 10px 0;
+  flex-shrink: 0;
+}
+
+.oform-body {
+  padding: 0 10px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.oform-foot {
+  padding: 8px 10px;
+  flex-shrink: 0;
+  border-top: 1px solid var(--bd);
+  background: var(--bg2);
+}
+
+.side-t {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.side-t button {
+  padding: 10px;
+  border: 2px solid var(--bd);
+  background: var(--bg3);
+  color: var(--tx2);
+  border-radius: 5px;
+  cursor: pointer;
+  font-weight: 800;
+  font-size: 14px;
+  transition: all .15s;
+  font-family: inherit;
+}
+
+.side-t button.on.buy {
+  background: var(--gn) !important;
+  color: #fff !important;
+  border-color: var(--gn) !important;
+  box-shadow: 0 2px 8px rgba(63, 185, 80, .35);
+}
+
+.side-t button.on.sell {
+  background: var(--rd) !important;
+  color: #fff !important;
+  border-color: var(--rd) !important;
+  box-shadow: 0 2px 8px rgba(248, 81, 73, .35);
+}
+
+.type-t {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0;
+  margin-bottom: 8px;
+  border-bottom: 2px solid var(--bd);
+}
+
+.type-t button {
+  padding: 7px 10px;
+  background: none;
+  border: none;
+  color: var(--tx2);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  border-bottom: 3px solid transparent;
+  margin-bottom: -2px;
+  font-family: inherit;
+}
+
+.type-t button:hover { color: var(--tx); }
+
+.type-t button.on {
+  color: var(--ac);
+  border-bottom-color: var(--ac);
+}
+
+.tog-row {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 7px;
+  flex-wrap: wrap;
+}
+
+.tog-row button {
+  flex: 1;
+  min-width: 55px;
+  padding: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--bg3);
+  border: 2px solid var(--bd);
+  color: var(--tx2);
+  border-radius: 4px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.tog-row button.on {
+  border-color: var(--ac);
+  color: #fff;
+  background: var(--ac2);
+}
+
+.lev-row {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+
+.lev-row input {
+  width: 50px;
+  text-align: center;
+  padding: 5px;
+  background: var(--bg3);
+  border: 1px solid var(--bd);
+  color: var(--tx);
+  border-radius: 4px;
+  font-size: 13px;
+  font-weight: 700;
+  font-family: inherit;
+}
+
+.lev-btns {
+  display: flex;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+
+.lev-btns button {
+  padding: 4px 7px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--bg3);
+  border: 1px solid var(--bd);
+  color: var(--tx2);
+  border-radius: 3px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.lev-btns button.on {
+  border-color: var(--ac);
+  color: #fff;
+  background: var(--ac2);
+}
+
+.row2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.fg {
+  margin-bottom: 6px;
+}
+
+.fg label {
+  display: block;
+  color: var(--tx2);
+  margin-bottom: 3px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.fg input,
+.fg select {
+  width: 100%;
+  background: var(--bg3);
+  border: 1px solid var(--bd);
+  color: var(--tx);
+  padding: 7px 9px;
+  border-radius: 4px;
+  font-size: 13px;
+  font-weight: 500;
+  font-family: inherit;
+}
+
+.fg input:focus,
+.fg select:focus {
+  outline: none;
+  border-color: var(--ac);
+  box-shadow: 0 0 0 2px var(--acb);
+}
+
+.pct-row {
+  display: flex;
+  gap: 3px;
+  margin-bottom: 6px;
+}
+
+.pct-row button {
+  flex: 1;
+  padding: 5px;
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--bg3);
+  border: 1px solid var(--bd);
+  color: var(--tx);
+  border-radius: 4px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.pct-row button:hover {
+  border-color: var(--ac);
+  color: var(--ac);
+  background: var(--acb);
+}
+
+.chk-row {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+
+.chk-row label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--tx);
+  font-size: 12px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.chk-row input {
+  accent-color: var(--ac);
+  width: 15px;
+  height: 15px;
+}
+
+.notional {
+  color: var(--tx);
+  font-size: 12px;
+  margin-bottom: 7px;
+  font-weight: 600;
+  background: var(--bg3);
+  padding: 5px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--bd);
+}
+
+/* ═══════════════════════════════════════════ */
+/* ─── Modal / Drawer (برای مراحل بعد) ─── */
+/* ═══════════════════════════════════════════ */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, .65);
+  z-index: 200;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+}
+
+.modal-overlay.open { display: flex; }
+
+.modal {
+  background: var(--bg);
+  border: 1px solid var(--bd);
+  border-radius: 10px;
+  width: min(1100px, 96vw);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 12px 48px rgba(0, 0, 0, .45);
+  overflow: hidden;
+}
+
+.modal.full {
+  width: 96vw;
+  height: 92vh;
+  max-height: 92vh;
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--bd);
+  background: var(--bg2);
+  flex-shrink: 0;
+}
+
+.modal-head h2 {
+  font-size: 16px;
+  font-weight: 800;
+  margin: 0;
+}
+
+.modal-body {
+  padding: 12px 16px;
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.modal-close {
+  background: var(--bg3);
+  border: 1px solid var(--bd);
+  color: var(--tx);
+  padding: 6px 12px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-weight: 700;
+  font-family: inherit;
+}
+
+.modal-close:hover {
+  border-color: var(--rd);
+  color: var(--rd);
+}
+
+/* Position Drawer */
+.pos-drawer {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 90;
+  background: var(--bg2);
+  border-top: 2px solid var(--ac);
+  box-shadow: 0 -8px 32px rgba(0, 0, 0, .35);
+  max-height: 55vh;
+  display: none;
+  flex-direction: column;
+}
+
+.pos-drawer.open { display: flex; }
+
+.pos-drawer .pd-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--bd);
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pos-drawer .pd-head .title {
+  font-weight: 800;
+  font-size: 15px;
+}
+
+.pos-drawer .pd-body {
+  padding: 12px 14px;
+  overflow: auto;
+  flex: 1;
+}
+
+.pos-drawer .pd-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.pos-drawer .pd-card {
+  background: var(--bg3);
+  border: 1px solid var(--bd);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.pos-drawer .pd-card .lb {
+  font-size: 11px;
+  color: var(--tx2);
+  font-weight: 600;
+}
+
+.pos-drawer .pd-card .vl {
+  font-size: 15px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  margin-top: 2px;
+}
+
+.pos-drawer .pd-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.pos-drawer .pd-actions button {
+  flex: 1;
+  min-width: 100px;
+  padding: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  border-radius: 5px;
+  cursor: pointer;
+  border: 1px solid var(--bd);
+  font-family: inherit;
+}
+
+.pos-drawer .pd-actions .close-all {
+  background: var(--rd);
+  color: #fff;
+  border: none;
+}
+
+.pos-drawer .pd-actions .close-half {
+  background: var(--bg3);
+  color: var(--tx);
+}
+
+.pos-row { cursor: pointer; }
+.pos-row:hover { background: var(--bg3); }
+.pos-row.active { background: var(--acb); }
+/* ═══════════════════════════════════════════ */
+/* ─── Symbol Search Combobox ─── */
+/* ═══════════════════════════════════════════ */
+.sym-search-wrap {
+  position: relative;
+  min-width: 180px;
+  max-width: 240px;
+  flex-shrink: 0;
+}
+
+.sym-search-input {
+  width: 100%;
+  background: var(--bg3);
+  border: 1px solid var(--bd);
+  color: var(--tx);
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  font-family: inherit;
+  transition: border-color .15s, box-shadow .15s;
+}
+
+.sym-search-input:focus {
+  outline: none;
+  border-color: var(--ac);
+  box-shadow: 0 0 0 2px var(--acb);
+}
+
+.sym-dropdown {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 50;
+  background: var(--bg2);
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+  margin-top: 4px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .35);
+}
+
+.sym-dropdown .item {
+  padding: 8px 12px;
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 13px;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  transition: all .1s;
+}
+
+.sym-dropdown .item:hover,
+.sym-dropdown .item.active {
+  background: var(--acb);
+  color: var(--ac);
+}
+
+.sym-dropdown .item .base {
+  color: var(--tx);
+}
+
+.sym-dropdown .item:hover .base {
+  color: var(--ac);
+}
+
+.sym-dropdown .item .quote {
+  color: var(--tx2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.sym-dropdown .empty {
+  padding: 12px;
+  text-align: center;
+  color: var(--tx2);
+  font-size: 12px;
+}
+
+/* ═══════════════════════════════════════════ */
+/* ─── Volatility Radar ─── */
+/* ═══════════════════════════════════════════ */
+/* ═══════════════════════════════════════════ */
+/* ─── Volatility Radar ─── */
+/* ═══════════════════════════════════════════ */
+.vol-radar {
+  position: fixed;
+  bottom: 72px;
+  left: 14px;
+  z-index: 200;
+  background: var(--bg2);
+  border: 1px solid var(--bd);
+  border-radius: 12px;
+  padding: 10px 12px;
+  min-width: 280px;
+  max-width: 340px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, .45);
+  font-size: 12px;
+  display: none;
+  animation: vrFadeIn .2s ease-out;
+}
+
+@keyframes vrFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.vol-radar .vr-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-weight: 800;
+}
+
+.vol-radar .vr-lamp {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--tx3);
+  flex-shrink: 0;
+  transition: all .3s;
+}
+
+.vol-radar .vr-lamp.on {
+  background: var(--gn);
+  box-shadow: 0 0 10px var(--gn);
+  animation: vrBlinkUp 0.8s ease-in-out infinite;
+}
+.vol-radar .vr-lamp.on-dn {
+  background: var(--rd);
+  box-shadow: 0 0 10px var(--rd);
+  animation: vrBlinkDn 0.8s ease-in-out infinite;
+}
+
+@keyframes vrBlinkUp {
+  0%, 100% { opacity: 1; box-shadow: 0 0 10px var(--gn); }
+  50%      { opacity: .4; box-shadow: 0 0 2px var(--gn); }
+}
+@keyframes vrBlinkDn {
+  0%, 100% { opacity: 1; box-shadow: 0 0 10px var(--rd); }
+  50%      { opacity: .4; box-shadow: 0 0 2px var(--rd); }
+}
+
+/* لامپ دکمه گرد رادار — چشمک سبز/قرمز */
+#volRadarLamp.blink-up {
+  animation: vrBtnBlinkUp 0.7s ease-in-out infinite alternate;
+}
+#volRadarLamp.blink-dn {
+  animation: vrBtnBlinkDn 0.7s ease-in-out infinite alternate;
+}
+@keyframes vrBtnBlinkUp {
+  from { box-shadow: 0 0 4px var(--gn); }
+  to   { box-shadow: 0 0 16px var(--gn), 0 0 4px #fff; }
+}
+@keyframes vrBtnBlinkDn {
+  from { box-shadow: 0 0 4px var(--rd); }
+  to   { box-shadow: 0 0 16px var(--rd), 0 0 4px #fff; }
+}
+
+.vol-radar .vr-badge.hot-dn {
+  background: rgba(248, 81, 73, 0.2);
+  color: var(--rd);
+  border-color: var(--rd);
+}
+
+.vol-radar .vr-title { flex: 1; }
+
+.vol-radar .vr-badge {
+  font-size: 10px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-weight: 800;
+  background: var(--bg3);
+  color: var(--tx2);
+  transition: all .15s;
+}
+
+.vol-radar .vr-badge.hot {
+  background: var(--gnb);
+  color: var(--gn);
+}
+
+.vol-radar .vr-toggle {
+  cursor: pointer;
+  font-size: 14px;
+  padding: 0 4px;
+  color: var(--tx2);
+  font-family: inherit;
+}
+
+.vol-radar .vr-toggle:hover {
+  color: var(--rd);
+}
+
+.vol-radar select,
+.vol-radar .vr-select {
+  width: 100%;
+  background: var(--bg3);
+  border: 1px solid var(--bd);
+  color: var(--tx);
+  padding: 7px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color .15s;
+}
+
+.vol-radar .vr-meta {
+  margin-top: 8px;
+  color: var(--tx2);
+  font-size: 11px;
+  line-height: 1.5;
+  min-height: 40px;
+}
+
+.vol-radar .vr-meta b { color: var(--tx); }
+
+.vol-radar .up { color: var(--gn); font-weight: 800; }
+.vol-radar .dn { color: var(--rd); font-weight: 800; }
+
+.vol-radar .vr-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.vol-radar .vr-actions button {
+  flex: 1;
+  padding: 7px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 5px;
+  border: 1px solid var(--bd);
+  background: var(--bg3);
+  color: var(--tx);
+  cursor: pointer;
+  font-family: inherit;
+  transition: all .12s;
+}
+
+.vol-radar .vr-actions button:hover {
+  border-color: var(--ac);
+  color: var(--ac);
+  transform: translateY(-1px);
+}
+/* ─── API Inputs ─── */
+.hr input[type="password"] {
+  transition: border-color .15s, box-shadow .15s;
+}
+
+.hr input[type="password"]:focus {
+  outline: none;
+  border-color: var(--ac);
+  box-shadow: 0 0 0 2px var(--acb);
+}
+/* ═══════════════════════════════════════════ */
+/* ─── Position Drawer (کشوی مدیریت پوزیشن) ─── */
+/* ═══════════════════════════════════════════ */
+.drawer {
+  position: fixed;
+  top: 0;
+  right: -400px; /* مخفی در سمت راست */
+  width: 400px;
+  height: 100vh;
+  background: var(--bg2);
+  border-left: 1px solid var(--bd);
+  box-shadow: -8px 0 32px rgba(0,0,0,.5);
+  z-index: 300;
+  transition: right 0.3s ease;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ⭐ کلاس open که Drawer را نمایش می‌دهد */
+.drawer.open {
+  right: 0;
+}
+
+.drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  background: var(--bg3);
+  border-bottom: 1px solid var(--bd);
+}
+
+.drawer-head h3 {
+  font-size: 14px;
+  font-weight: 800;
+  margin: 0;
+}
+
+.drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px;
+}
+
+.drawer-foot {
+  display: flex;
+  gap: 8px;
+  padding: 12px 16px;
+  background: var(--bg3);
+  border-top: 1px solid var(--bd);
+}
+
+/* ── Backtest status sticker ── */
+.bt-sticker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: 10px;
+  padding: 3px 10px 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--bd);
+  background: var(--bg3);
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 800;
+  user-select: none;
+  transition: border-color .2s, box-shadow .2s, background .2s;
+}
+.bt-sticker:hover { border-color: #3a6a9c; }
+.bt-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: #666;
+  box-shadow: 0 0 0 0 transparent;
+  flex-shrink: 0;
+}
+.bt-sticker.ready .bt-dot,
+.bt-sticker.on .bt-dot {
+  background: #22c55e;
+  box-shadow: 0 0 8px #22c55eaa;
+  animation: btPulse 1.6s ease-in-out infinite;
+}
+.bt-sticker.running .bt-dot {
+  background: #eab308;
+  box-shadow: 0 0 8px #eab308aa;
+  animation: btPulse 0.7s ease-in-out infinite;
+}
+.bt-sticker.fail .bt-dot {
+  background: #ef4444;
+  box-shadow: 0 0 8px #ef4444aa;
+}
+.bt-sticker.idle .bt-dot { background: #6b7280; }
+.bt-label { color: var(--tx); letter-spacing: 0.5px; }
+.bt-meta { color: var(--tx2); font-weight: 700; font-size: 10px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bt-sticker.ready, .bt-sticker.on {
+  border-color: #166534;
+  background: rgba(34, 197, 94, 0.12);
+}
+.bt-sticker.running {
+  border-color: #a16207;
+  background: rgba(234, 179, 8, 0.12);
+}
+.bt-sticker.fail {
+  border-color: #991b1b;
+  background: rgba(239, 68, 68, 0.12);
+}
+@keyframes btPulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.25); opacity: 0.75; }
+}
+
+
+/* ── BT SCAN button (چشمک قرمز) ── */
+.bt-scan-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: 8px;
+  padding: 3px 11px 3px 8px;
+  border-radius: 999px;
+  border: 1px solid #7f1d1d;
+  background: rgba(239, 68, 68, 0.12);
+  color: #fecaca;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 800;
+  font-family: inherit;
+  user-select: none;
+  transition: background .2s, border-color .2s, box-shadow .2s;
+}
+.bt-scan-btn:hover {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.22);
+}
+.bt-scan-btn .bt-scan-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: #ef4444;
+  box-shadow: 0 0 8px #ef4444;
+  flex-shrink: 0;
+}
+.bt-scan-btn.scanning .bt-scan-dot {
+  animation: btScanBlink 0.7s ease-in-out infinite;
+}
+.bt-scan-btn.scanning {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.25);
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.35);
+}
+.bt-scan-btn.off {
+  opacity: 0.75;
+  border-color: #7f1d1d;
+}
+.bt-scan-btn.off .bt-scan-dot {
+  animation: none;
+  background: #991b1b;
+  box-shadow: none;
+}
+.bt-scan-meta {
+  font-size: 10px;
+  font-weight: 700;
+  color: #fca5a5;
+  max-width: 48px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@keyframes btScanBlink {
+  0%, 100% { opacity: 1; transform: scale(1); box-shadow: 0 0 8px #ef4444; }
+  50% { opacity: 0.35; transform: scale(1.35); box-shadow: 0 0 14px #ef4444; }
+}
+
+/* Research Worker */
+.rw-card{border:1px solid var(--bd);border-radius:10px;padding:10px 12px;margin:8px 0;background:var(--bg3)}
+.rw-title{font-weight:800;font-size:13px;margin-bottom:4px}
+.rw-meta{font-size:11px;opacity:.8;margin:2px 0}
+.rw-hyp{font-size:12px;margin:6px 0;line-height:1.5}
+.rw-claims{margin:6px 0 0 16px;font-size:12px;line-height:1.45}
+.rw-badge{display:inline-block;padding:1px 6px;border-radius:6px;background:#1a3a5c;color:#7ec8ff;font-size:10px;font-weight:700}
+.rw-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media(max-width:900px){.rw-grid{grid-template-columns:1fr}}
+
+/* Worker learning button — آبی چشمک‌زن */
+.rw-learn-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: 8px;
+  padding: 3px 11px 3px 8px;
+  border-radius: 999px;
+  border: 1px solid #1e3a8a;
+  background: rgba(59, 130, 246, 0.15);
+  color: #bfdbfe;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 800;
+  font-family: inherit;
+  user-select: none;
+}
+.rw-learn-btn:hover {
+  border-color: #3b82f6;
+  background: rgba(59, 130, 246, 0.28);
+}
+.rw-learn-btn .rw-learn-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: #3b82f6;
+  box-shadow: 0 0 8px #3b82f6;
+  flex-shrink: 0;
+}
+.rw-learn-btn.learning .rw-learn-dot {
+  animation: rwLearnBlink 0.85s ease-in-out infinite;
+}
+.rw-learn-btn.learning {
+  border-color: #3b82f6;
+  background: rgba(59, 130, 246, 0.32);
+  box-shadow: 0 0 14px rgba(59, 130, 246, 0.4);
+}
+.rw-learn-btn.off .rw-learn-dot {
+  animation: none;
+  background: #1e40af;
+  box-shadow: none;
+  opacity: 0.7;
+}
+.rw-learn-pct {
+  font-size: 10px;
+  font-weight: 800;
+  color: #93c5fd;
+  min-width: 28px;
+}
+@keyframes rwLearnBlink {
+  0%, 100% { opacity: 1; transform: scale(1); box-shadow: 0 0 8px #3b82f6; }
+  50% { opacity: 0.35; transform: scale(1.3); box-shadow: 0 0 16px #60a5fa; }
+}
+
+/* کارآگاه — چراغ پلیس گردان */
+.det-light {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: 8px;
+  padding: 3px 10px 3px 8px;
+  border-radius: 999px;
+  border: 1px solid #166534;
+  background: rgba(34, 197, 94, 0.15);
+  color: #bbf7d0;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 800;
+  font-family: inherit;
+}
+.det-light .det-spin {
+  width: 10px; height: 10px; border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 8px #22c55e;
+  animation: detSpin 1.2s linear infinite;
+  flex-shrink: 0;
+}
+.det-light.green {
+  border-color: #166534;
+  background: rgba(34, 197, 94, 0.18);
+  color: #bbf7d0;
+}
+.det-light.green .det-spin { background: #22c55e; box-shadow: 0 0 10px #22c55e; }
+.det-light.yellow {
+  border-color: #a16207;
+  background: rgba(234, 179, 8, 0.2);
+  color: #fef08a;
+}
+.det-light.yellow .det-spin {
+  background: #eab308;
+  box-shadow: 0 0 12px #eab308;
+  animation: detSpin 0.7s linear infinite;
+}
+.det-light.red {
+  border-color: #991b1b;
+  background: rgba(239, 68, 68, 0.22);
+  color: #fecaca;
+}
+.det-light.red .det-spin {
+  background: #ef4444;
+  box-shadow: 0 0 14px #ef4444;
+  animation: detSpin 0.45s linear infinite;
+}
+.det-meta { font-size: 10px; opacity: 0.9; }
+@keyframes detSpin {
+  0% { transform: scale(1); opacity: 1; filter: brightness(1); }
+  50% { transform: scale(1.35); opacity: 0.55; filter: brightness(1.4); }
+  100% { transform: scale(1); opacity: 1; filter: brightness(1); }
+}
+
+
+/* ── Auto Trader ── */
+.at-panel {
+  position: fixed; top: 56px; left: 50%; transform: translateX(-50%);
+  width: min(420px, 96vw); max-height: 80vh; overflow: auto;
+  background: #0e1520; border: 1px solid #2a3a50; border-radius: 12px;
+  box-shadow: 0 12px 40px rgba(0,0,0,.55); z-index: 9999;
+  display: none; flex-direction: column; color: #e8eef7;
+  font-family: inherit;
+}
+.at-head {
+  display: flex; align-items: center; gap: 10px;
+  padding: 12px 14px; border-bottom: 1px solid #243044;
+  background: #121a28; position: sticky; top: 0;
+}
+.at-mode {
+  font-size: 12px; font-weight: 800; padding: 3px 10px; border-radius: 999px;
+}
+.at-mode.demo { background: #5c4a1a; color: #ffd666; }
+.at-mode.live { background: #0d5c2e; color: #7dffa6; }
+.at-body { padding: 12px 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.at-row { display: flex; justify-content: space-between; font-size: 13px; opacity: .95; }
+.at-lab { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #9ab; }
+.at-lab input {
+  background: #0a1018; border: 1px solid #2a3a50; color: #e8eef7;
+  border-radius: 8px; padding: 8px 10px; font-size: 14px;
+}
+.at-check { font-size: 12px; display: flex; gap: 8px; align-items: center; }
+.at-hint { font-size: 11px; color: #7a8a9a; line-height: 1.5; margin: 0; }
+.at-actions { display: flex; gap: 8px; }
+.at-run {
+  flex: 1; background: #1b5e20; color: #fff; font-weight: 800;
+  padding: 10px; border-radius: 8px; border: none; cursor: pointer;
+}
+.at-run.on { background: #b71c1c; }
+.at-log {
+  margin-top: 6px; max-height: 160px; overflow: auto;
+  background: #080c12; border-radius: 8px; padding: 8px;
+  font-size: 11px; color: #9ab; font-family: ui-monospace, monospace;
+}
+.at-log div { padding: 2px 0; border-bottom: 1px solid #15202e; }
+#btnAutoTrade.on { background: #1b5e20 !important; color: #fff !important; box-shadow: 0 0 8px #1b5e2088; }
+#btnAutoMini.on { background: #0369a1 !important; color: #fff !important; box-shadow: 0 0 8px #0ea5e988; }
+/* Smart TF badge */
+.smart-tf-badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 10px; border-radius: 999px; cursor: pointer;
+  font-size: 11px; font-weight: 800; border: 1px solid #2a4a6a;
+  background: #122030; color: #9cf; margin-inline-start: 4px;
+  user-select: none; white-space: nowrap;
+}
+.smart-tf-badge .stf-lab { opacity: .75; font-weight: 600; font-size: 10px; }
+.smart-tf-badge .stf-val { color: #e8f4ff; }
+.smart-tf-badge.good { border-color: #1b7a45; background: #0d2a1a; color: #8f8; }
+.smart-tf-badge.good .stf-val { color: #7dffa6; }
+.smart-tf-badge.mid { border-color: #7a6a1b; background: #2a2410; color: #fd6; }
+.smart-tf-badge.mid .stf-val { color: #ffe08a; }
+.smart-tf-badge.bad { border-color: #7a2a2a; background: #2a1212; color: #f99; }
+.smart-tf-badge.active { box-shadow: 0 0 10px #1b7a4588; }
+.smart-tf-badge:hover { filter: brightness(1.12); }
+
+.ticker .smart-tf-badge {
+  margin: 0 8px 0 4px;
+  padding: 2px 8px;
+  font-size: 10px;
+  vertical-align: middle;
+}
+.ticker .smart-tf-badge .stf-lab { font-size: 9px; }
+
+.api-status-badge {
+  display: inline-flex; align-items: center;
+  padding: 3px 10px; border-radius: 999px;
+  font-size: 11px; font-weight: 800;
+  border: 1px solid #555; background: #2a2a2a; color: #ccc;
+  margin: 0 4px; white-space: nowrap;
+}
+.api-status-badge.on {
+  border-color: #1b7a45; background: #0d2a1a; color: #7dffa6;
+}
+.api-status-badge.off {
+  border-color: #7a2a2a; background: #2a1212; color: #ff8a80;
+}
+
+#volRadarLamp.alive{background:#26a69a!important;box-shadow:0 0 8px rgba(38,166,154,.75)!important}
+
+#volRadarLamp.blink-dn {
+  background: #26a69a !important;
+  box-shadow: 0 0 12px #26a69a !important;
+  animation: volBlinkUp 0.8s ease-in-out infinite alternate;
+}
+
+/* BitKing Pro — API menu fully disabled */
+#btnOpenApi, #apiConnectModal, #apiStatusBar, #apiStatus,
+button[onclick*="openApiConnect"], button[onclick*="connectAPI"] {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* Chart indicators: always visible, independent of chart canvas sizing. */
+#indBar.ind-bar {
+  display: flex !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+  position: relative;
+  z-index: 20;
+  min-height: 34px;
+  height: auto;
+  flex: 0 0 auto;
+  overflow-x: auto;
+  overflow-y: visible;
+  white-space: nowrap;
+  scrollbar-width: thin;
+}
+#indBar.ind-bar > span,
+#indBar.ind-bar > button {
+  display: inline-flex !important;
+  visibility: visible !important;
+  flex: 0 0 auto;
+  align-items: center;
+}
+#indBar.ind-bar > button[data-ind] {
+  min-width: 42px;
+  min-height: 26px;
+  position: relative;
+  z-index: 21;
+  pointer-events: auto !important;
+  touch-action: manipulation;
+}
+
+
+
+================================================================================
+FILE: css\layout.css
+SIZE: 3415
+SHA256: 5C26EE6735EE3B6A2633DF1EEAB6D9AAB2FEB80856D80A1EE9E05DC2BDA853CC
+================================================================================
+/**
+ * css/layout.css
+ * BitKing Pro Terminal — چیدمان کلی
+ */
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  font-family: "Segoe UI", Tahoma, system-ui, -apple-system, sans-serif;
+  background: var(--bg);
+  color: var(--tx);
+  font-size: 13px;
+  line-height: 1.45;
+  transition: background .2s, color .2s;
+}
+
+/* ─── Header (دو ردیف — ارتفاع خودکار) ─── */
+header, header.app-header {
+  background: var(--bg2);
+  border-bottom: 1px solid var(--bd);
+  height: auto !important;
+  min-height: 42px;
+  max-height: none !important;
+  overflow: visible !important;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 6px 10px;
+  gap: 4px;
+}
+
+.logo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.logo .brand { color: var(--ac); }
+
+.badge {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-weight: 600;
+}
+
+.badge.fut { background: var(--gnb); color: var(--gn); }
+.badge.spt { background: var(--acb); color: var(--ac); }
+
+.mode-b {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: var(--yl);
+  color: #000;
+  font-weight: 600;
+}
+
+.hr {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+/* ─── Market switch ─── */
+.mkt-switch {
+  display: flex;
+  border: 1px solid var(--bd);
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.mkt-switch button {
+  padding: 6px 14px;
+  border: none;
+  background: var(--bg3);
+  color: var(--tx2);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  font-family: inherit;
+}
+
+.mkt-switch button.on {
+  background: var(--ac2);
+  color: #fff;
+}
+
+/* ─── Layout grid ─── */
+.layout {
+  display: grid;
+  grid-template-columns: minmax(200px, 240px) minmax(0, 1fr) minmax(280px, 340px);
+  grid-template-rows: 40px minmax(0, 1fr) minmax(168px, 22vh); /* پایین: معاملات/پوزیشن دیده شود */
+  height: calc(100vh - var(--hdr-h, 90px));
+  gap: 1px;
+  background: var(--bd);
+  min-height: 0;
+}
+
+@media (max-width: 1200px) {
+  .layout {
+    grid-template-columns: minmax(180px, 210px) minmax(0, 1fr) minmax(260px, 300px);
+    grid-template-rows: 40px minmax(0, 1fr) minmax(150px, 24vh);
+  }
+}
+
+@media (max-width: 1100px) {
+  .layout {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto;
+    height: auto;
+  }
+  body { overflow: auto; height: auto; }
+}
+
+/* ─── Panels ─── */
+.panel {
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.ptitle {
+  font-size: 12px;
+  color: var(--tx2);
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--bd);
+  background: var(--bg2);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.pscroll {
+  overflow: auto;
+  flex: 1;
+  padding: 6px 8px;
+  min-height: 0;
+}
+
+/* ─── Scrollbar ─── */
+.pscroll::-webkit-scrollbar,
+.oform-body::-webkit-scrollbar,
+.tc::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.pscroll::-webkit-scrollbar-thumb,
+.oform-body::-webkit-scrollbar-thumb,
+.tc::-webkit-scrollbar-thumb {
+  background: var(--bd);
+  border-radius: 4px;
+}
+
+.pscroll::-webkit-scrollbar-thumb:hover,
+.oform-body::-webkit-scrollbar-thumb:hover {
+  background: var(--tx3);
+}
+
+
+================================================================================
+FILE: css\main.css
+SIZE: 2507
+SHA256: C2EC3EAA1338EA9450D9DF8696245556F16D880C8B5F479D033146A0342E050E
+================================================================================
+/**
+ * css/main.css
+ * BitKing Pro Terminal — نقطه ورود همه CSS
+ */
+
+@import url('variables.css');
+@import url('layout.css');
+@import url('components.css');
+@import url('modals.css');
+/* API connected blink */
+@keyframes apiBlink {
+  0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(76, 175, 80, 0.55); }
+  50% { opacity: 0.75; box-shadow: 0 0 10px 2px rgba(76, 175, 80, 0.45); }
+}
+.api-status-badge.on {
+  background: #1b5e20 !important;
+  color: #b9f6ca !important;
+  border: 1px solid #69f0ae !important;
+  animation: apiBlink 1.2s ease-in-out infinite;
+  font-weight: 800 !important;
+}
+.api-status-badge.off {
+  background: #3a1a1a !important;
+  color: #ff8a80 !important;
+  border: 1px solid #c62828 !important;
+  animation: none;
+}
+.mode-b.mode-demo {
+  background: #5c4a1a !important;
+  color: #ffd666 !important;
+  border: 1px solid #c9a227 !important;
+}
+.mode-b.mode-live {
+  background: #0d5c2e !important;
+  color: #7dffa6 !important;
+  border: 1px solid #69f0ae !important;
+}
+
+
+/* ═══ Header دو طبقه ═══ */
+:root { --hdr-h: 88px; }
+header.app-header {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 6px !important;
+  padding: 8px 10px !important;
+  background: var(--bg2, #0d1218);
+  border-bottom: 1px solid var(--bd, #1e2a38);
+  flex-shrink: 0;
+  height: auto !important;
+  overflow: visible !important;
+}
+header.app-header .hdr-row {
+  display: flex !important;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  width: 100%;
+  visibility: visible !important;
+  opacity: 1 !important;
+}
+header.app-header .hdr-status { min-height: 34px; }
+header.app-header .hdr-tools {
+  min-height: 36px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255,255,255,0.08);
+  display: flex !important;
+}
+header.app-header .hdr-tools .btn {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.quality-badge {
+  font-size: 11px; font-weight: 900; padding: 4px 10px; border-radius: 999px;
+  cursor: pointer; border: 1px solid #c9a227; background: #4a3a10; color: #ffe082;
+}
+.quality-badge.on { background: #1b5e20; color: #b9f6ca; border-color: #69f0ae; }
+.quality-badge.off { background: #333; color: #999; border-color: #555; }
+
+/* پایین — پوزیشن/سفارش همیشه دیده شود */
+.layout > .panel.bottom,
+.panel.bottom,
+#bottomPanel,
+.tabs-bottom {
+  min-height: 150px !important;
+}
+.ui-zoom-group .btn { min-width: 32px; }
+
+
+
+================================================================================
+FILE: css\modals.css
+SIZE: 17498
+SHA256: 504176BFA4F25102D6DCB297320B845B331C05E8CC353C51A951A35E551303DC
+================================================================================
+/**
+ * css/modals.css
+ * BitKing Pro Terminal — مودال‌ها و drawer
+ */
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, .65);
+  z-index: 200;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+}
+
+.modal-overlay.open { display: flex; }
+
+.modal {
+  background: var(--bg);
+  border: 1px solid var(--bd);
+  border-radius: 10px;
+  width: min(1100px, 96vw);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 12px 48px rgba(0, 0, 0, .45);
+  overflow: hidden;
+}
+
+.modal.full {
+  width: 96vw;
+  height: 92vh;
+  max-height: 92vh;
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--bd);
+  background: var(--bg2);
+  flex-shrink: 0;
+}
+
+.modal-head h2 {
+  font-size: 16px;
+  font-weight: 800;
+  margin: 0;
+}
+
+.modal-body {
+  padding: 12px 16px;
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.modal-close {
+  background: var(--bg3);
+  border: 1px solid var(--bd);
+  color: var(--tx);
+  padding: 6px 12px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-weight: 700;
+  font-family: inherit;
+}
+
+.modal-close:hover {
+  border-color: var(--rd);
+  color: var(--rd);
+}
+
+/* ═══════════════════════════════════════════ */
+/* ─── Position Drawer ─── */
+/* ═══════════════════════════════════════════ */
+.pos-drawer {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 90;
+  background: var(--bg2);
+  border-top: 2px solid var(--ac);
+  box-shadow: 0 -8px 32px rgba(0, 0, 0, .35);
+  max-height: 55vh;
+  display: none;
+  flex-direction: column;
+}
+
+.pos-drawer.open { display: flex; }
+
+.pos-drawer .pd-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--bd);
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pos-drawer .pd-head .title {
+  font-weight: 800;
+  font-size: 15px;
+}
+
+.pos-drawer .pd-body {
+  padding: 12px 14px;
+  overflow: auto;
+  flex: 1;
+}
+
+.pos-drawer .pd-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.pos-drawer .pd-card {
+  background: var(--bg3);
+  border: 1px solid var(--bd);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.pos-drawer .pd-card .lb {
+  font-size: 11px;
+  color: var(--tx2);
+  font-weight: 600;
+}
+
+.pos-drawer .pd-card .vl {
+  font-size: 15px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  margin-top: 2px;
+}
+
+.pos-drawer .pd-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.pos-drawer .pd-actions button {
+  flex: 1;
+  min-width: 100px;
+  padding: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  border-radius: 5px;
+  cursor: pointer;
+  border: 1px solid var(--bd);
+  font-family: inherit;
+}
+
+.pos-drawer .pd-actions .close-all {
+  background: var(--rd);
+  color: #fff;
+  border: none;
+}
+
+.pos-drawer .pd-actions .close-half {
+  background: var(--bg3);
+  color: var(--tx);
+}
+
+.pos-row {
+  cursor: pointer;
+}
+
+.pos-row:hover {
+  background: var(--bg3);
+}
+
+.pos-row.active {
+  background: var(--acb);
+}
+
+/* ═══════════════════════════════════════════ */
+/* ─── Balance Modal (ویرایش موجودی دمو) ─── */
+/* ═══════════════════════════════════════════ */
+
+#balanceModal .modal {
+  animation: balanceModalIn .2s ease-out;
+}
+
+@keyframes balanceModalIn {
+  from {
+    opacity: 0;
+    transform: translateY(-20px) scale(.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+#balInput {
+  transition: border-color .15s, box-shadow .15s;
+}
+
+#balInput:focus {
+  outline: none;
+  border-color: var(--ac) !important;
+  box-shadow: 0 0 0 3px var(--acb);
+}
+
+/* حذف فلش‌های پیش‌فرض input number */
+#balInput::-webkit-outer-spin-button,
+#balInput::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+#balInput {
+  -moz-appearance: textfield;
+}
+
+/* دکمه‌های preset و adjust */
+#balanceModal .btn {
+  font-family: inherit;
+  transition: all .12s;
+}
+
+#balanceModal .btn:hover {
+  transform: translateY(-1px);
+  border-color: var(--ac);
+  color: var(--ac);
+}
+
+/* ═══════════════════════════════════════════ */
+/* ─── Scrollbar داخل modal ─── */
+/* ═══════════════════════════════════════════ */
+.modal-body::-webkit-scrollbar {
+  width: 6px;
+}
+
+.modal-body::-webkit-scrollbar-thumb {
+  background: var(--bd);
+  border-radius: 4px;
+}
+
+.modal-body::-webkit-scrollbar-thumb:hover {
+  background: var(--tx3);
+}
+/* ═══════════════════════════════════════════ */
+/* ─── Analysis Modal ─── */
+/* ═══════════════════════════════════════════ */
+.an-grid {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: 12px;
+}
+
+@media (max-width: 800px) {
+  .an-grid { grid-template-columns: 1fr; }
+}
+
+.an-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.an-table th {
+  text-align: right;
+  padding: 8px 6px;
+  border-bottom: 2px solid var(--bd);
+  color: var(--tx2);
+  font-weight: 700;
+  background: var(--bg2);
+  position: static;
+}
+
+.an-table td {
+  padding: 7px 6px;
+  border-bottom: 1px solid var(--bd);
+  font-weight: 600;
+}
+
+.an-table tr:hover td {
+  background: var(--bg3);
+}
+
+.sig-buy  { color: var(--gn); font-weight: 800; }
+.sig-sell { color: var(--rd); font-weight: 800; }
+.sig-neu  { color: var(--tx2); }
+
+.an-summary {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.an-card {
+  background: var(--bg2);
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  padding: 10px 14px;
+  min-width: 140px;
+}
+
+.an-card .lb {
+  font-size: 11px;
+  color: var(--tx2);
+  font-weight: 600;
+}
+
+.an-card .vl {
+  font-size: 17px;
+  font-weight: 800;
+  margin-top: 2px;
+}
+
+.candle-detail {
+  background: var(--bg2);
+  border: 1px solid var(--bd);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.candle-detail h4 {
+  font-size: 13px;
+  font-weight: 800;
+  margin-bottom: 8px;
+}
+
+.cd-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  gap: 6px;
+}
+
+.cd-item {
+  background: var(--bg3);
+  border-radius: 5px;
+  padding: 6px 8px;
+}
+
+.cd-item .lb {
+  font-size: 10px;
+  color: var(--tx2);
+  font-weight: 600;
+}
+
+.cd-item .vl {
+  font-size: 13px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+/* ═══════════════════════════════════════════ */
+/* ─── Focus Chart Modal ─── */
+/* ═══════════════════════════════════════════ */
+#focusChartBox {
+  width: 100%;
+  height: calc(92vh - 140px);
+  min-height: 400px;
+  background: var(--bg);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.focus-tools {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.focus-tools button {
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  border-radius: 6px;
+  border: 1px solid var(--bd);
+  background: var(--bg3);
+  color: var(--tx);
+  cursor: pointer;
+  font-family: inherit;
+  transition: all .12s;
+}
+
+.focus-tools button:hover {
+  border-color: var(--ac);
+  color: var(--ac);
+  transform: translateY(-1px);
+}
+
+.focus-tools button.on {
+  background: var(--ac2);
+  color: #fff;
+  border-color: var(--ac2);
+}
+
+.focus-ind-bar {
+  display: flex !important;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-height: 36px;
+  padding: 4px 6px;
+  margin-bottom: 6px;
+  background: var(--bg2);
+  border: 1px solid var(--bd);
+  border-radius: 6px;
+  position: relative;
+  z-index: 5;
+  overflow-x: auto;
+}
+.focus-ind-bar span { color: var(--tx2); font-size: 11px; font-weight: 800; white-space: nowrap; }
+.focus-ind-bar button {
+  min-width: 48px;
+  padding: 4px 8px;
+  border: 1px solid var(--bd);
+  border-radius: 5px;
+  background: var(--bg3);
+  color: var(--tx2);
+  cursor: pointer;
+  font: 700 11px inherit;
+  pointer-events: auto !important;
+  touch-action: manipulation;
+}
+.focus-ind-bar button:hover { border-color: var(--ac); color: var(--ac); }
+.focus-ind-bar button.on { background: var(--ac2); border-color: var(--ac2); color: #fff; }
+.focus-ind-bar small { margin-right: auto; color: #d4a72c; font-size: 10px; white-space: nowrap; }
+
+/* #focusModal با کلاس full پر شده */
+#focusModal .modal.full {
+  width: 96vw;
+  height: 92vh;
+}
+/* ═══════════════════════════════════════════ */
+/* ─── Prediction Lab ─── */
+/* ═══════════════════════════════════════════ */
+.lab-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, .72);
+  z-index: 220;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+}
+
+.lab-overlay.open { display: flex; }
+
+.lab {
+  background: var(--bg);
+  border: 1px solid var(--bd);
+  border-radius: 12px;
+  width: min(1280px, 98vw);
+  height: min(94vh, 920px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, .5);
+}
+
+.lab-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--bd);
+  background: var(--bg2);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.lab-head h2 {
+  font-size: 15px;
+  font-weight: 800;
+  margin: 0;
+}
+
+.lab-body {
+  display: grid;
+  grid-template-columns: 280px 1fr 300px;
+  flex: 1;
+  min-height: 0;
+}
+
+@media (max-width: 1000px) {
+  .lab-body {
+    grid-template-columns: 1fr;
+    overflow: auto;
+  }
+}
+
+.lab-col {
+  overflow: auto;
+  border-left: 1px solid var(--bd);
+  padding: 10px;
+  min-height: 0;
+}
+
+.lab-col:first-child { border-left: none; }
+
+.lab-sec { margin-bottom: 12px; }
+
+.lab-sec h3 {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--tx2);
+  margin-bottom: 6px;
+  text-transform: uppercase;
+  letter-spacing: .3px;
+}
+
+/* Engine cards */
+.eng-card {
+  background: var(--bg2);
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+}
+
+.eng-card .name {
+  font-weight: 800;
+  font-size: 12px;
+}
+
+.eng-card .out {
+  font-size: 12px;
+  margin-top: 4px;
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  align-items: center;
+}
+
+.eng-card .badge {
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-weight: 800;
+  font-size: 11px;
+}
+
+.badge-buy   { background: var(--gnb); color: var(--gn); }
+.badge-sell  { background: var(--rdb); color: var(--rd); }
+.badge-hold  { background: var(--bg3); color: var(--tx2); }
+.badge-wait  { background: rgba(210,153,34,.15); color: var(--yl); }
+
+/* Signal box */
+.sig-box {
+  border-radius: 10px;
+  padding: 14px;
+  text-align: center;
+  border: 2px solid var(--bd);
+  margin-bottom: 10px;
+}
+
+.sig-box.BUY {
+  border-color: var(--gn);
+  background: var(--gnb);
+}
+
+.sig-box.SELL {
+  border-color: var(--rd);
+  background: var(--rdb);
+}
+
+.sig-box.HOLD,
+.sig-box.WAIT,
+.sig-box.NO_TRADE {
+  border-color: var(--bd);
+  background: var(--bg2);
+}
+
+.sig-box .sig-label {
+  font-size: 28px;
+  font-weight: 900;
+  letter-spacing: 1px;
+}
+
+.sig-box .sig-meta {
+  font-size: 11px;
+  color: var(--tx2);
+  margin-top: 6px;
+  line-height: 1.5;
+}
+
+/* Chart */
+#labChart {
+  height: 300px;
+  border: 1px solid var(--bd);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+/* Metrics */
+.lab-metrics {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.lab-metrics .m {
+  background: var(--bg2);
+  border: 1px solid var(--bd);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+
+.lab-metrics .m .l {
+  font-size: 10px;
+  color: var(--tx2);
+}
+
+.lab-metrics .m .v {
+  font-size: 14px;
+  font-weight: 800;
+}
+
+/* Table */
+.lab-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.lab-table th,
+.lab-table td {
+  padding: 5px 4px;
+  border-bottom: 1px solid var(--bd);
+  text-align: right;
+}
+
+.lab-table th {
+  color: var(--tx2);
+  font-weight: 700;
+  background: var(--bg2);
+}
+
+/* Run button */
+.lab-run {
+  background: var(--ac2);
+  color: #fff;
+  border: none;
+  padding: 8px 14px;
+  border-radius: 6px;
+  font-weight: 800;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.lab-run:hover { filter: brightness(1.1); }
+
+/* Note */
+.lab-note {
+  font-size: 10px;
+  color: var(--tx2);
+  line-height: 1.5;
+  margin-top: 8px;
+}
+
+/* Config rows */
+.cfg-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 11px;
+}
+
+.cfg-row input[type=number] {
+  width: 60px;
+  padding: 3px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--bd);
+  background: var(--bg);
+  color: var(--tx);
+  font-family: inherit;
+}
+/* ═══════════════════════════════════════════ */
+/* ─── Signal Change Alert ─── */
+/* ═══════════════════════════════════════════ */
+.sig-alert {
+  position: fixed;
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 200;
+  min-width: 320px;
+  max-width: 92vw;
+  background: var(--bg2);
+  border: 2px solid var(--yl);
+  border-radius: 10px;
+  padding: 14px 20px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, .5);
+  display: none;
+  text-align: center;
+  font-weight: 700;
+  color: var(--tx);
+}
+
+.sig-alert.show {
+  display: block;
+  animation: pulseAlert 1s ease infinite alternate;
+}
+
+.sig-alert .cd {
+  font-size: 30px;
+  font-weight: 900;
+  color: var(--yl);
+  font-variant-numeric: tabular-nums;
+  margin: 6px 0;
+}
+
+.sig-alert .fromto {
+  font-size: 13px;
+  margin-top: 6px;
+  color: var(--tx);
+}
+
+.sig-alert.flip-up {
+  border-color: var(--gn);
+}
+
+.sig-alert.flip-up .cd {
+  color: var(--gn);
+}
+
+.sig-alert.flip-dn {
+  border-color: var(--rd);
+}
+
+.sig-alert.flip-dn .cd {
+  color: var(--rd);
+}
+
+@keyframes pulseAlert {
+  from {
+    opacity: .92;
+    box-shadow: 0 8px 32px rgba(210, 153, 34, .25);
+  }
+  to {
+    opacity: 1;
+    box-shadow: 0 0 24px rgba(210, 153, 34, .5);
+  }
+}
+
+.sig-alert.flip-up.show {
+  animation: pulseAlertUp 1s ease infinite alternate;
+}
+
+@keyframes pulseAlertUp {
+  from {
+    box-shadow: 0 8px 32px rgba(63, 185, 80, .25);
+  }
+  to {
+    box-shadow: 0 0 24px rgba(63, 185, 80, .5);
+  }
+}
+
+.sig-alert.flip-dn.show {
+  animation: pulseAlertDn 1s ease infinite alternate;
+}
+
+@keyframes pulseAlertDn {
+  from {
+    box-shadow: 0 8px 32px rgba(248, 81, 73, .25);
+  }
+  to {
+    box-shadow: 0 0 24px rgba(248, 81, 73, .5);
+  }
+}
+/* ═══════════════════════════════════════════ */
+/* ─── Advanced TA v2 ─── */
+/* ═══════════════════════════════════════════ */
+#advTA {
+  max-height: none;
+}
+
+#advTA .cd-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  gap: 6px;
+}
+
+#advTA .cd-item {
+  background: var(--bg3);
+  border-radius: 5px;
+  padding: 6px 8px;
+}
+/* ═══════════════════════════════════════════ */
+/* ─── Trend Alert (اعلام خطر روند بزرگ) ─── */
+/* ═══════════════════════════════════════════ */
+.trend-alert {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%) translateY(120%);
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 22px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 800;
+  color: #fff;
+  background: rgba(30, 34, 44, 0.95);
+  border: 2px solid transparent;
+  box-shadow: 0 8px 28px rgba(0,0,0,.45);
+  pointer-events: none;
+  opacity: 0;
+  transition: transform .35s ease, opacity .35s ease;
+  max-width: min(520px, calc(100vw - 32px));
+  text-align: center;
+  direction: rtl;
+}
+.trend-alert.show {
+  transform: translateX(-50%) translateY(0);
+  opacity: 1;
+}
+.trend-alert.up {
+  background: linear-gradient(135deg, #0d3d24, #1a6b3c);
+  border-color: #3fb950;
+  animation: trendBlinkUp 0.7s ease-in-out infinite alternate;
+}
+.trend-alert.dn {
+  background: linear-gradient(135deg, #4a1515, #8b2222);
+  border-color: #f85149;
+  animation: trendBlinkDn 0.7s ease-in-out infinite alternate;
+}
+.trend-alert .ta-icon {
+  font-size: 20px;
+}
+@keyframes trendBlinkUp {
+  from { box-shadow: 0 0 8px rgba(63,185,80,.35); }
+  to   { box-shadow: 0 0 28px rgba(63,185,80,.85); }
+}
+@keyframes trendBlinkDn {
+  from { box-shadow: 0 0 8px rgba(248,81,73,.35); }
+  to   { box-shadow: 0 0 28px rgba(248,81,73,.85); }
+}
+
+
+
+================================================================================
+FILE: css\variables.css
+SIZE: 897
+SHA256: C2975558071D9328D956012678984BA7D9D3E76F581DE98AC67315A9A75A8E58
+================================================================================
+/**
+ * css/variables.css
+ * BitKing Pro Terminal — متغیرهای CSS (تم روشن/تاریک)
+ */
+
+:root, [data-theme="dark"] {
+  --bg: #0d1117;
+  --bg2: #161b22;
+  --bg3: #21262d;
+  --bg4: #30363d;
+  --bd: #30363d;
+  --tx: #e6edf3;
+  --tx2: #8b949e;
+  --tx3: #6e7681;
+  --gn: #3fb950;
+  --gnb: rgba(63, 185, 80, .2);
+  --rd: #f85149;
+  --rdb: rgba(248, 81, 73, .2);
+  --yl: #d29922;
+  --ac: #58a6ff;
+  --ac2: #1f6feb;
+  --acb: rgba(88, 166, 255, .18);
+  --chart-bg: #0d1117;
+  --grid: #21262d;
+}
+
+[data-theme="light"] {
+  --bg: #f6f8fa;
+  --bg2: #ffffff;
+  --bg3: #eaeef2;
+  --bg4: #d0d7de;
+  --bd: #d0d7de;
+  --tx: #1f2328;
+  --tx2: #656d76;
+  --tx3: #8c959f;
+  --gn: #1a7f37;
+  --gnb: rgba(26, 127, 55, .15);
+  --rd: #cf222e;
+  --rdb: rgba(207, 34, 46, .12);
+  --yl: #9a6700;
+  --ac: #0969da;
+  --ac2: #0550ae;
+  --acb: rgba(9, 105, 218, .12);
+  --chart-bg: #ffffff;
+  --grid: #eaeef2;
+}
+
+
+================================================================================
+FILE: data\backtest_results\backtest_15m.json
+SIZE: 663
+SHA256: FF2DC253963968D274CED9EAF0BE5586DC6F4A257BCF8F0E9EC546657050604A
+================================================================================
+{
+  "tf": "15m",
+  "success": true,
+  "timestamp": "2026-10-04T11:36:13.611538",
+  "n_candles": 200000,
+  "test_size": 500,
+  "elapsed_sec": 2465.27574,
+  "mae_close": 0.1135188611062401,
+  "rmse_close": 0.1689330431230371,
+  "mae_high": 0.09966692079661779,
+  "mae_low": 0.10257272377363359,
+  "direction_accuracy": 0.519774011299435,
+  "direction_accuracy_strong": 0.5035460992907801,
+  "coverage": 0.35470941883767537,
+  "neutral_rate": 0.12424849699398798,
+  "hit_rate_1pct": 0.9979959919839679,
+  "hit_rate_05pct": 0.9819639278557114,
+  "hit_rate_02pct": 0.8356713426853707,
+  "avg_confidence": 39.39590161349249,
+  "n_predictions": 499
+}
+
+
+================================================================================
+FILE: data\backtest_results\backtest_1d.json
+SIZE: 659
+SHA256: 825D1EC1E0C92C979550349C39FF3C84DE7239A74189BFE8104EE83AD9EFE965
+================================================================================
+{
+  "tf": "1d",
+  "success": true,
+  "timestamp": "2026-10-04T17:14:42.776120",
+  "n_candles": 3333,
+  "test_size": 500,
+  "elapsed_sec": 332.451223,
+  "mae_close": 1.5985466175569538,
+  "rmse_close": 2.238589082446804,
+  "mae_high": 1.4223000729592625,
+  "mae_low": 1.8388593909785704,
+  "direction_accuracy": 0.5989847715736041,
+  "direction_accuracy_strong": 0.5989010989010989,
+  "coverage": 0.39478957915831664,
+  "neutral_rate": 0.1523046092184369,
+  "hit_rate_1pct": 0.40480961923847697,
+  "hit_rate_05pct": 0.23446893787575152,
+  "hit_rate_02pct": 0.09218436873747494,
+  "avg_confidence": 53.5037772616062,
+  "n_predictions": 499
+}
+
+
+================================================================================
+FILE: data\backtest_results\backtest_1h.json
+SIZE: 661
+SHA256: 9234A302DB8AFDCEAFCC2F43FBA2011E00C038F9B3B768902EB3A9B1CB7EA351
+================================================================================
+{
+  "tf": "1h",
+  "success": true,
+  "timestamp": "2026-10-04T19:59:00.961554",
+  "n_candles": 79849,
+  "test_size": 500,
+  "elapsed_sec": 935.398448,
+  "mae_close": 0.2432183657803016,
+  "rmse_close": 0.3753344513260624,
+  "mae_high": 0.23871050378600828,
+  "mae_low": 0.24888431097342015,
+  "direction_accuracy": 0.5555555555555556,
+  "direction_accuracy_strong": 0.5587188612099644,
+  "coverage": 0.5951903807615231,
+  "neutral_rate": 0.16432865731462926,
+  "hit_rate_1pct": 0.9779559118236473,
+  "hit_rate_05pct": 0.8877755511022044,
+  "hit_rate_02pct": 0.6032064128256514,
+  "avg_confidence": 46.68058241190591,
+  "n_predictions": 499
+}
+
+
+================================================================================
+FILE: data\backtest_results\backtest_1m.json
+SIZE: 636
+SHA256: 483AEEC4CE5C5120759D6DD651B10F08B12A35D6CE4BFE9922DD19D8889DF7FF
+================================================================================
+{
+  "tf": "1m",
+  "success": true,
+  "timestamp": "2026-10-04T15:44:03.599324",
+  "n_candles": 100000,
+  "test_size": 500,
+  "elapsed_sec": 1068.007556,
+  "mae_close": 0.03255623265349057,
+  "rmse_close": 0.04592119760005157,
+  "mae_high": 0.02092008861863192,
+  "mae_low": 0.02048345377212478,
+  "direction_accuracy": 0.5291479820627802,
+  "direction_accuracy_strong": 0.5283018867924528,
+  "coverage": 0.4468937875751503,
+  "neutral_rate": 0.32665330661322645,
+  "hit_rate_1pct": 1.0,
+  "hit_rate_05pct": 1.0,
+  "hit_rate_02pct": 0.9959919839679359,
+  "avg_confidence": 43.104631297817846,
+  "n_predictions": 499
+}
+
+
+================================================================================
+FILE: data\backtest_results\backtest_30m.json
+SIZE: 664
+SHA256: F699DFF1A4181DAB5EAEA6D90799C5E667F2A3272EBB3E904456A02CC1C847AE
+================================================================================
+{
+  "tf": "30m",
+  "success": true,
+  "timestamp": "2026-10-04T17:03:37.442585",
+  "n_candles": 100000,
+  "test_size": 500,
+  "elapsed_sec": 1129.91277,
+  "mae_close": 0.18390639197898048,
+  "rmse_close": 0.2846265501187704,
+  "mae_high": 0.17434639565613327,
+  "mae_low": 0.1753232672511583,
+  "direction_accuracy": 0.5352112676056338,
+  "direction_accuracy_strong": 0.5555555555555556,
+  "coverage": 0.42685370741482964,
+  "neutral_rate": 0.13627254509018036,
+  "hit_rate_1pct": 0.9919839679358717,
+  "hit_rate_05pct": 0.9478957915831663,
+  "hit_rate_02pct": 0.687374749498998,
+  "avg_confidence": 38.635605877519396,
+  "n_predictions": 499
+}
+
+
+================================================================================
+FILE: data\backtest_results\backtest_4h.json
+SIZE: 659
+SHA256: 07E9C087CE300D13941E9BD250DBF855DDDF77FE3345B86C11E7A1A133D1AB23
+================================================================================
+{
+  "tf": "4h",
+  "success": true,
+  "timestamp": "2026-10-04T15:54:18.308320",
+  "n_candles": 19979,
+  "test_size": 500,
+  "elapsed_sec": 478.174154,
+  "mae_close": 0.46730316474661465,
+  "rmse_close": 0.7202885552869825,
+  "mae_high": 0.4733075007021634,
+  "mae_low": 0.47956533672757923,
+  "direction_accuracy": 0.5804597701149425,
+  "direction_accuracy_strong": 0.5870967741935483,
+  "coverage": 0.3486973947895792,
+  "neutral_rate": 0.156312625250501,
+  "hit_rate_1pct": 0.8997995991983968,
+  "hit_rate_05pct": 0.657314629258517,
+  "hit_rate_02pct": 0.35070140280561124,
+  "avg_confidence": 42.92664177306215,
+  "n_predictions": 499
+}
+
+
+================================================================================
+FILE: data\backtest_results\backtest_5m.json
+SIZE: 665
+SHA256: 6B8939577087D83A994245B8947EAA1A0A9CC6955F2E337ECE7E8CEBDD5D8227
+================================================================================
+{
+  "tf": "5m",
+  "success": true,
+  "timestamp": "2026-10-04T12:13:41.939933",
+  "n_candles": 200000,
+  "test_size": 500,
+  "elapsed_sec": 2072.373895,
+  "mae_close": 0.07466068143243991,
+  "rmse_close": 0.11744029929266415,
+  "mae_high": 0.06108433951455599,
+  "mae_low": 0.06081709959744355,
+  "direction_accuracy": 0.5231481481481481,
+  "direction_accuracy_strong": 0.5051546391752577,
+  "coverage": 0.43286573146292584,
+  "neutral_rate": 0.4529058116232465,
+  "hit_rate_1pct": 0.9979959919839679,
+  "hit_rate_05pct": 0.9939879759519038,
+  "hit_rate_02pct": 0.9438877755511023,
+  "avg_confidence": 40.71937039288493,
+  "n_predictions": 499
+}
+
+
+================================================================================
+FILE: data\backtest_results\summary.json
+SIZE: 5492
+SHA256: 1DA4736F63C525B0368E45A72E871838AB9935DC2206FF04D7BA0A070448FF25
+================================================================================
+{
+  "timestamp": "2026-10-03T10:30:55.628363",
+  "elapsed_sec": 1444.81325,
+  "timeframes": {
+    "1m": {
+      "tf": "1m",
+      "success": true,
+      "timestamp": "2026-10-03T10:10:01.814752",
+      "n_candles": 100000,
+      "test_size": 100,
+      "elapsed_sec": 187.786043,
+      "mae_close": 0.027295471542236056,
+      "rmse_close": 0.03672396839959603,
+      "mae_high": 0.017776812128495387,
+      "mae_low": 0.015363135849344236,
+      "direction_accuracy": 0.5333333333333333,
+      "direction_accuracy_strong": 0.6666666666666666,
+      "coverage": 0.45454545454545453,
+      "neutral_rate": 0.35353535353535354,
+      "hit_rate_1pct": 1.0,
+      "hit_rate_05pct": 1.0,
+      "hit_rate_02pct": 1.0,
+      "avg_confidence": 42.973672973030254,
+      "n_predictions": 99
+    },
+    "5m": {
+      "tf": "5m",
+      "success": true,
+      "timestamp": "2026-10-03T10:16:40.024599",
+      "n_candles": 200000,
+      "test_size": 100,
+      "elapsed_sec": 396.898452,
+      "mae_close": 0.07957589483716206,
+      "rmse_close": 0.1189327694421139,
+      "mae_high": 0.06217377898139865,
+      "mae_low": 0.05993625928144885,
+      "direction_accuracy": 0.425,
+      "direction_accuracy_strong": 0.46875,
+      "coverage": 0.40404040404040403,
+      "neutral_rate": 0.3333333333333333,
+      "hit_rate_1pct": 1.0,
+      "hit_rate_05pct": 0.98989898989899,
+      "hit_rate_02pct": 0.9090909090909091,
+      "avg_confidence": 40.136880944238044,
+      "n_predictions": 99
+    },
+    "15m": {
+      "tf": "15m",
+      "success": true,
+      "timestamp": "2026-10-03T10:23:16.287611",
+      "n_candles": 200000,
+      "test_size": 100,
+      "elapsed_sec": 394.928829,
+      "mae_close": 0.13676369574364478,
+      "rmse_close": 0.21887488438746147,
+      "mae_high": 0.1259387212933663,
+      "mae_low": 0.13390944757687237,
+      "direction_accuracy": 0.47058823529411764,
+      "direction_accuracy_strong": 0.375,
+      "coverage": 0.3434343434343434,
+      "neutral_rate": 0.16161616161616163,
+      "hit_rate_1pct": 0.98989898989899,
+      "hit_rate_05pct": 0.9595959595959596,
+      "hit_rate_02pct": 0.7878787878787878,
+      "avg_confidence": 39.51868610302216,
+      "n_predictions": 99
+    },
+    "30m": {
+      "tf": "30m",
+      "success": true,
+      "timestamp": "2026-10-03T10:26:18.796087",
+      "n_candles": 100000,
+      "test_size": 100,
+      "elapsed_sec": 181.58184,
+      "mae_close": 0.17943021762688874,
+      "rmse_close": 0.28841632090313735,
+      "mae_high": 0.17500476138015253,
+      "mae_low": 0.16780230604636176,
+      "direction_accuracy": 0.46511627906976744,
+      "direction_accuracy_strong": 0.4411764705882353,
+      "coverage": 0.43434343434343436,
+      "neutral_rate": 0.12121212121212122,
+      "hit_rate_1pct": 0.98989898989899,
+      "hit_rate_05pct": 0.9494949494949495,
+      "hit_rate_02pct": 0.7171717171717171,
+      "avg_confidence": 37.530881262602904,
+      "n_predictions": 99
+    },
+    "1h": {
+      "tf": "1h",
+      "success": true,
+      "timestamp": "2026-10-03T10:28:51.921024",
+      "n_candles": 79849,
+      "test_size": 100,
+      "elapsed_sec": 152.218326,
+      "mae_close": 0.27811113883785576,
+      "rmse_close": 0.381731120416107,
+      "mae_high": 0.23416881737753167,
+      "mae_low": 0.262854132904942,
+      "direction_accuracy": 0.43902439024390244,
+      "direction_accuracy_strong": 0.40540540540540543,
+      "coverage": 0.41414141414141414,
+      "neutral_rate": 0.13131313131313133,
+      "hit_rate_1pct": 0.9797979797979798,
+      "hit_rate_05pct": 0.8484848484848485,
+      "hit_rate_02pct": 0.5151515151515151,
+      "avg_confidence": 39.33500154245696,
+      "n_predictions": 99
+    },
+    "4h": {
+      "tf": "4h",
+      "success": true,
+      "timestamp": "2026-10-03T10:29:58.573630",
+      "n_candles": 19979,
+      "test_size": 100,
+      "elapsed_sec": 66.036572,
+      "mae_close": 0.49669007404945864,
+      "rmse_close": 0.7537015267495392,
+      "mae_high": 0.5161805609755188,
+      "mae_low": 0.5220369184961666,
+      "direction_accuracy": 0.5384615384615384,
+      "direction_accuracy_strong": 0.6363636363636364,
+      "coverage": 0.3939393939393939,
+      "neutral_rate": 0.1111111111111111,
+      "hit_rate_1pct": 0.8787878787878788,
+      "hit_rate_05pct": 0.6161616161616161,
+      "hit_rate_02pct": 0.29292929292929293,
+      "avg_confidence": 43.33906462075073,
+      "n_predictions": 99
+    },
+    "1d": {
+      "tf": "1d",
+      "success": true,
+      "timestamp": "2026-10-03T10:30:55.551696",
+      "n_candles": 3333,
+      "test_size": 100,
+      "elapsed_sec": 56.38759,
+      "mae_close": 1.362667872784099,
+      "rmse_close": 1.908236535004799,
+      "mae_high": 1.3525353198648498,
+      "mae_low": 1.4658723203060362,
+      "direction_accuracy": 0.4722222222222222,
+      "direction_accuracy_strong": 0.4722222222222222,
+      "coverage": 0.36363636363636365,
+      "neutral_rate": 0.030303030303030304,
+      "hit_rate_1pct": 0.48484848484848486,
+      "hit_rate_05pct": 0.30303030303030304,
+      "hit_rate_02pct": 0.10101010101010101,
+      "avg_confidence": 49.3554091560611,
+      "n_predictions": 99
+    }
+  },
+  "averages": {
+    "direction_accuracy": 0.4776779998035546,
+    "direction_accuracy_strong": 0.49508348589230944,
+    "coverage": 0.4011544011544011,
+    "neutral_rate": 0.1774891774891775
+  }
+}
+
+
+================================================================================
+FILE: data\brain_cache\_growth.json
+SIZE: 122
+SHA256: 21513B6A695E80450A1D0BE3B878C9E3E2AD94AF0BC4CFE9B19434D4E075ABDA
+================================================================================
+{"total_added": 23997, "last": {"symbol": "BTCUSDT", "tf": "1h", "added": 2999, "ts": 1795376887376}, "bars_total": 23997}
+
+
+================================================================================
+FILE: data\research\bookt-experience.json
+SIZE: 6992
+SHA256: 3F3E05EA9513085B4FF13FA51B09D2297E6B1E46B62CB8399B8354A45CFC2008
+================================================================================
+{
+  "version": 4,
+  "source": "multi-source (binance)",
+  "samples": 2651395,
+  "bars_total": 2653003,
+  "strong_samples": 0,
+  "distribution": {},
+  "patterns": {},
+  "regimes": {},
+  "rules": [
+    {
+      "id": "highwave_avoid",
+      "when": "pattern=HighWave",
+      "action": "avoid",
+      "weight": 0.9
+    },
+    {
+      "id": "high_vol_avoid",
+      "when": "regime=high_vol",
+      "action": "avoid",
+      "weight": 0.95
+    },
+    {
+      "id": "trend_follow",
+      "when": "regime=trend",
+      "action": "follow_momentum",
+      "weight": 0.65
+    }
+  ],
+  "lessons": [
+    "آموزش از 1 منبع: binance",
+    "مجموع 2,653,003 کندل"
+  ],
+  "train_report": {
+    "1m": {
+      "rf_train_acc": 0.6265406867862986,
+      "rf_test_acc": 0.5342382429784455,
+      "n": 1224799,
+      "importances": [
+        0.060568786563397106,
+        0.0556544229655652,
+        0.051563070818441484,
+        0.05154691584504949,
+        0.06585205819812907,
+        0.051845681127003,
+        0.060704782692762194,
+        0.05215759368684453,
+        0.054051822100429865,
+        0.05374849472132647,
+        0.04949946184756391,
+        0.0016906330076154469,
+        0.051831565099121596,
+        0.056715543583871,
+        0.08845443565463976,
+        0.043341389316985585,
+        0.05080833274011124,
+        0.04578531769212093,
+        0.05417969233902216
+      ],
+      "logit_test_acc": 0.5177580013063358
+    },
+    "3m": {
+      "rf_train_acc": 0.7322437239272389,
+      "rf_test_acc": 0.5150071462601239,
+      "n": 419799,
+      "importances": [
+        0.050941678774337244,
+        0.06308665848311405,
+        0.05906035109086795,
+        0.05680639027332769,
+        0.05651875386627267,
+        0.05874340931783529,
+        0.051393231812346146,
+        0.05676500782554584,
+        0.05851474430482367,
+        0.06135699495560806,
+        0.0562303529379923,
+        0.0016903838390895632,
+        0.059287589723950374,
+        0.05585620439084015,
+        0.05963138237406711,
+        0.04656739928781457,
+        0.04692629743421789,
+        0.051888397588451644,
+        0.04873477171949778
+      ],
+      "logit_test_acc": 0.5077298713673177
+    },
+    "5m": {
+      "rf_train_acc": 0.7267917067404321,
+      "rf_test_acc": 0.5159480705097665,
+      "n": 419799,
+      "importances": [
+        0.0502255252687428,
+        0.061286029220474394,
+        0.0628088439745921,
+        0.056904401967356855,
+        0.05263242495545831,
+        0.05572342320613871,
+        0.050972519711346476,
+        0.05519158305574411,
+        0.05796883552149061,
+        0.06741642946799899,
+        0.054958442964269334,
+        0.002307415903312738,
+        0.06741729185246693,
+        0.05225007174646247,
+        0.054923487126705646,
+        0.047932175832729816,
+        0.04803320861029067,
+        0.05171426159661597,
+        0.04933362801780303
+      ],
+      "logit_test_acc": 0.4975107193901858
+    },
+    "15m": {
+      "rf_train_acc": 0.7335448118603777,
+      "rf_test_acc": 0.5261296477267439,
+      "n": 322334,
+      "importances": [
+        0.054827883675715845,
+        0.07692182339360534,
+        0.058972353580078796,
+        0.051991469437178896,
+        0.04802231187188851,
+        0.05494455772290722,
+        0.053667310956183045,
+        0.04963157153656788,
+        0.052384487280341445,
+        0.05945427585839117,
+        0.05180266616290309,
+        0.0023141436367576456,
+        0.06489369727473057,
+        0.04817251254731139,
+        0.04800522193507275,
+        0.05333200972742471,
+        0.052785387516749833,
+        0.04889473790912695,
+        0.06898157797706499
+      ],
+      "logit_test_acc": 0.519940434640979
+    },
+    "30m": {
+      "rf_train_acc": 0.774189042371566,
+      "rf_test_acc": 0.5227999379171193,
+      "n": 161075,
+      "importances": [
+        0.05994398276201952,
+        0.07224709222987143,
+        0.05469205695041726,
+        0.05109877563444087,
+        0.04918302344574798,
+        0.05589760480425594,
+        0.0632952501740233,
+        0.04933075529427937,
+        0.05324037602847098,
+        0.054871039844567024,
+        0.05190179328730411,
+        0.0020681659282796015,
+        0.05902843128072042,
+        0.049673194142355624,
+        0.0493403849799236,
+        0.05418896893819777,
+        0.052733586820524224,
+        0.05305445005276527,
+        0.0642110674018357
+      ],
+      "logit_test_acc": 0.5222101505509855
+    },
+    "1h": {
+      "rf_train_acc": 0.8000372919806703,
+      "rf_test_acc": 0.5251087632069609,
+      "n": 80447,
+      "importances": [
+        0.059033444646234584,
+        0.07425420093452519,
+        0.05787917765506822,
+        0.05141644436826168,
+        0.049136421444212396,
+        0.05498295008988868,
+        0.05690211156473047,
+        0.050553141015267984,
+        0.05254952493718964,
+        0.052443436453295716,
+        0.051698075589207144,
+        0.0021821161754504983,
+        0.05727168025569972,
+        0.05025535683135932,
+        0.048904738397295165,
+        0.054966898034182136,
+        0.05233646585987288,
+        0.05287046928875856,
+        0.07036334645949999
+      ],
+      "logit_test_acc": 0.5120571783716594
+    },
+    "4h": {
+      "rf_train_acc": 0.8414367060884801,
+      "rf_test_acc": 0.5320320320320321,
+      "n": 19977,
+      "importances": [
+        0.06218382171879394,
+        0.06008353327404314,
+        0.054659563628855636,
+        0.05132893451281854,
+        0.050677392767307164,
+        0.05313355686614484,
+        0.05873458283697123,
+        0.05285919779058326,
+        0.05394076252368195,
+        0.050152943965649614,
+        0.052856521760573025,
+        0.0023119319742177656,
+        0.0579429608540738,
+        0.05140346826201339,
+        0.05196761087022114,
+        0.05520261904568011,
+        0.054524061224769216,
+        0.05111994164642209,
+        0.0749165944771801
+      ],
+      "logit_test_acc": 0.5267767767767768
+    },
+    "1d": {
+      "rf_train_acc": 0.9119273301737757,
+      "rf_test_acc": 0.5007898894154819,
+      "n": 3165,
+      "importances": [
+        0.051015298312643016,
+        0.05326850718359942,
+        0.05330194538989301,
+        0.0541730102439476,
+        0.05556719104540118,
+        0.05839895929389593,
+        0.05818934031766203,
+        0.05795221844664977,
+        0.05480298387848007,
+        0.05175352028749021,
+        0.052273533960096284,
+        0.003362182551043613,
+        0.054104050322536686,
+        0.05381510027070209,
+        0.05735207601235741,
+        0.06913457902902949,
+        0.049773664341712764,
+        0.04705252561252864,
+        0.06470931350033098
+      ],
+      "logit_test_acc": 0.4802527646129542
+    }
+  },
+  "trained_at": "2026-11-03T20:10:09Z"
+}
+
+
+================================================================================
+FILE: data\research\knowledge_base.json
+SIZE: 7592
+SHA256: 691FE0BEB68F4644A16A8D19431AA6C90E925A6A52AEF00722D7119935E8A665
+================================================================================
+{
+  "version": 2,
+  "updatedAt": "2026-10-29T23:00:00Z",
+  "fullParseMode": "structured_lessons",
+  "note": "PDF خام در بسته نیست؛ دانش به‌صورت structured claims از منابع پروژه + bookt CSV استخراج شده. tools/ingest_books.py برای PDF محلی.",
+  "books": [
+    {
+      "id": "hudson-urquhart-2021",
+      "title": "Hudson & Urquhart — Evidence-Based Technical Analysis principles",
+      "status": "structured",
+      "parsed": true,
+      "claims": [
+        {
+          "text": "OOS ضعیف → فقط STRONG + آستانه بالاتر",
+          "action": "only_strong",
+          "weight": 0.9
+        },
+        {
+          "text": "آستانه را با Walk-Forward تنظیم کن نه با حس",
+          "action": "raise_threshold",
+          "weight": 0.7
+        },
+        {
+          "text": "نرخ برد بدون هزینه معامله معیار نیست",
+          "action": "fee_aware",
+          "weight": 0.85
+        },
+        {
+          "text": "از انتخاب پسینی بهترین بازه پرهیز کن",
+          "action": "no_p_hacking",
+          "weight": 0.8
+        }
+      ]
+    },
+    {
+      "id": "orderflow-crypto",
+      "title": "Order Flow / Volume principles for crypto",
+      "status": "structured",
+      "parsed": true,
+      "claims": [
+        {
+          "text": "ضعف جهت → وزن حجم/delta را بالا ببر",
+          "action": "prefer_volume",
+          "weight": 0.75
+        },
+        {
+          "text": "delta خلاف قیمت = واگرایی محتمل",
+          "action": "flow_divergence",
+          "weight": 0.7
+        },
+        {
+          "text": "نوسان HighWave → آستانه بالاتر / AVOID",
+          "action": "raise_threshold",
+          "weight": 0.6
+        },
+        {
+          "text": "imbalance سفارش‌کتاب کوتاه‌مدت است نه سیگنال روزانه",
+          "action": "ob_short_horizon",
+          "weight": 0.55
+        }
+      ]
+    },
+    {
+      "id": "bookt-results",
+      "title": "bookt historical decisions (CSV experience)",
+      "status": "loaded_from_csv",
+      "parsed": true,
+      "claims": [
+        {
+          "text": "Prefer 30m/1h for live edge",
+          "action": "prefer_tf_30m",
+          "weight": 0.8
+        },
+        {
+          "text": "Meta must use fee-adjusted barriers",
+          "action": "fee_aware",
+          "weight": 0.85
+        },
+        {
+          "text": "HighWave → caution / AVOID bias",
+          "action": "raise_threshold",
+          "weight": 0.65
+        },
+        {
+          "text": "AVOID majority in range regime",
+          "action": "only_strong",
+          "weight": 0.7
+        }
+      ]
+    }
+  ],
+  "sources": [
+    {
+      "id": "bookt",
+      "title": "bookt experience bot",
+      "type": "csv"
+    },
+    {
+      "id": "hudson-urquhart-2021",
+      "title": "Technical trading and cryptocurrencies",
+      "authors": [
+        "Robert Hudson",
+        "Andrew Urquhart"
+      ],
+      "year": 2021,
+      "venue": "Annals of Operations Research",
+      "doi": "10.1007/s10479-019-03357-1",
+      "status": "partially_processed",
+      "coverage_note": "Abstract + intro extracted; full 15k-rule study not fully parsed yet",
+      "key_claims": [
+        {
+          "claim": "Large sets of technical trading rules show predictability/profitability across BTC and other cryptos in sample.",
+          "type": "author_claim",
+          "implication": "Must control data-snooping; many rules inflate false discovery.",
+          "testable": true
+        },
+        {
+          "claim": "Breakeven transaction costs matter; profitability shrinks with realistic costs.",
+          "type": "author_claim",
+          "implication": "WF/backtests must include fees (already in demo terminal).",
+          "testable": true
+        }
+      ],
+      "title_fa": "معاملات تکنیکال و رمزارزها",
+      "status_fa": "جزئی پردازش‌شده"
+    },
+    {
+      "id": "orderflow-crypto-jfm",
+      "title": "Order flow and cryptocurrency returns",
+      "authors": [
+        "Anastasopoulos et al."
+      ],
+      "year": 2025,
+      "venue": "Journal of Financial Markets (Elsevier)",
+      "status": "partially_processed",
+      "coverage_note": "Abstract + intro",
+      "key_claims": [
+        {
+          "claim": "World order flow has explanatory and predictive power for crypto returns; can dominate fundamentals OOS, especially with non-linear ML.",
+          "type": "author_claim",
+          "implication": "CVD/order-flow engines in Lab are scientifically motivated; prioritize volume imbalance features.",
+          "testable": true
+        }
+      ],
+      "title_fa": "جریان سفارش و بازده رمزارز",
+      "status_fa": "جزئی پردازش‌شده"
+    }
+  ],
+  "rules": [
+    {
+      "id": "hudson-urquhart-2021_only_strong_0",
+      "from": "hudson-urquhart-2021",
+      "text": "OOS ضعیف → فقط STRONG + آستانه بالاتر",
+      "action": "only_strong",
+      "weight": 0.9
+    },
+    {
+      "id": "hudson-urquhart-2021_raise_threshold_1",
+      "from": "hudson-urquhart-2021",
+      "text": "آستانه را با Walk-Forward تنظیم کن نه با حس",
+      "action": "raise_threshold",
+      "weight": 0.7
+    },
+    {
+      "id": "hudson-urquhart-2021_fee_aware_2",
+      "from": "hudson-urquhart-2021",
+      "text": "نرخ برد بدون هزینه معامله معیار نیست",
+      "action": "fee_aware",
+      "weight": 0.85
+    },
+    {
+      "id": "hudson-urquhart-2021_no_p_hacking_3",
+      "from": "hudson-urquhart-2021",
+      "text": "از انتخاب پسینی بهترین بازه پرهیز کن",
+      "action": "no_p_hacking",
+      "weight": 0.8
+    },
+    {
+      "id": "orderflow-crypto_prefer_volume_0",
+      "from": "orderflow-crypto",
+      "text": "ضعف جهت → وزن حجم/delta را بالا ببر",
+      "action": "prefer_volume",
+      "weight": 0.75
+    },
+    {
+      "id": "orderflow-crypto_flow_divergence_1",
+      "from": "orderflow-crypto",
+      "text": "delta خلاف قیمت = واگرایی محتمل",
+      "action": "flow_divergence",
+      "weight": 0.7
+    },
+    {
+      "id": "orderflow-crypto_raise_threshold_2",
+      "from": "orderflow-crypto",
+      "text": "نوسان HighWave → آستانه بالاتر / AVOID",
+      "action": "raise_threshold",
+      "weight": 0.6
+    },
+    {
+      "id": "orderflow-crypto_ob_short_horizon_3",
+      "from": "orderflow-crypto",
+      "text": "imbalance سفارش‌کتاب کوتاه‌مدت است نه سیگنال روزانه",
+      "action": "ob_short_horizon",
+      "weight": 0.55
+    },
+    {
+      "id": "bookt-results_prefer_tf_30m_0",
+      "from": "bookt-results",
+      "text": "Prefer 30m/1h for live edge",
+      "action": "prefer_tf_30m",
+      "weight": 0.8
+    },
+    {
+      "id": "bookt-results_fee_aware_1",
+      "from": "bookt-results",
+      "text": "Meta must use fee-adjusted barriers",
+      "action": "fee_aware",
+      "weight": 0.85
+    },
+    {
+      "id": "bookt-results_raise_threshold_2",
+      "from": "bookt-results",
+      "text": "HighWave → caution / AVOID bias",
+      "action": "raise_threshold",
+      "weight": 0.65
+    },
+    {
+      "id": "bookt-results_only_strong_3",
+      "from": "bookt-results",
+      "text": "AVOID majority in range regime",
+      "action": "only_strong",
+      "weight": 0.7
+    }
+  ],
+  "booksParsed": 3,
+  "claimsCount": 12
+}
+
+
+================================================================================
+FILE: data\research\train_million\summary.json
+SIZE: 712
+SHA256: 9E86695E1B20018DD67DCD2E52300DA64DC2B8C9B075F512B1876E1350003482
+================================================================================
+{
+  "bars_total": 48000,
+  "by_tf": {
+    "1m": 15000,
+    "5m": 10000,
+    "15m": 10000,
+    "1h": 8000,
+    "4h": 5000
+  },
+  "train_report": {
+    "1m": {
+      "train_acc": 0.5218371607515657,
+      "test_acc": 0.5257181028724115,
+      "n": 14969
+    },
+    "5m": {
+      "train_acc": 0.5058307210031348,
+      "test_acc": 0.5125376128385155,
+      "n": 9969
+    },
+    "15m": {
+      "train_acc": 0.5082131661442006,
+      "test_acc": 0.49498495486459376,
+      "n": 9969
+    },
+    "1h": {
+      "train_acc": 0.5019607843137255,
+      "test_acc": 0.5037641154328732,
+      "n": 7969
+    },
+    "4h": {
+      "train_acc": 0.4920754716981132,
+      "test_acc": 0.482897384305835,
+      "n": 4969
+    }
+  }
+}
+
+
+================================================================================
+FILE: data\research\train_multi\summary.json
+SIZE: 6447
+SHA256: A54C52B73B14CCF01C7246AD442EF70A08CF9F91C68AFA3EF80B429C5E3743EE
+================================================================================
+{
+  "bars_total": 2653003,
+  "by_tf": {
+    "1m": 1225000,
+    "3m": 420000,
+    "5m": 420000,
+    "15m": 322535,
+    "30m": 161276,
+    "1h": 80648,
+    "4h": 20178,
+    "1d": 3366
+  },
+  "train_report": {
+    "1m": {
+      "rf_train_acc": 0.6265406867862986,
+      "rf_test_acc": 0.5342382429784455,
+      "n": 1224799,
+      "importances": [
+        0.060568786563397106,
+        0.0556544229655652,
+        0.051563070818441484,
+        0.05154691584504949,
+        0.06585205819812907,
+        0.051845681127003,
+        0.060704782692762194,
+        0.05215759368684453,
+        0.054051822100429865,
+        0.05374849472132647,
+        0.04949946184756391,
+        0.0016906330076154469,
+        0.051831565099121596,
+        0.056715543583871,
+        0.08845443565463976,
+        0.043341389316985585,
+        0.05080833274011124,
+        0.04578531769212093,
+        0.05417969233902216
+      ],
+      "logit_test_acc": 0.5177580013063358
+    },
+    "3m": {
+      "rf_train_acc": 0.7322437239272389,
+      "rf_test_acc": 0.5150071462601239,
+      "n": 419799,
+      "importances": [
+        0.050941678774337244,
+        0.06308665848311405,
+        0.05906035109086795,
+        0.05680639027332769,
+        0.05651875386627267,
+        0.05874340931783529,
+        0.051393231812346146,
+        0.05676500782554584,
+        0.05851474430482367,
+        0.06135699495560806,
+        0.0562303529379923,
+        0.0016903838390895632,
+        0.059287589723950374,
+        0.05585620439084015,
+        0.05963138237406711,
+        0.04656739928781457,
+        0.04692629743421789,
+        0.051888397588451644,
+        0.04873477171949778
+      ],
+      "logit_test_acc": 0.5077298713673177
+    },
+    "5m": {
+      "rf_train_acc": 0.7267917067404321,
+      "rf_test_acc": 0.5159480705097665,
+      "n": 419799,
+      "importances": [
+        0.0502255252687428,
+        0.061286029220474394,
+        0.0628088439745921,
+        0.056904401967356855,
+        0.05263242495545831,
+        0.05572342320613871,
+        0.050972519711346476,
+        0.05519158305574411,
+        0.05796883552149061,
+        0.06741642946799899,
+        0.054958442964269334,
+        0.002307415903312738,
+        0.06741729185246693,
+        0.05225007174646247,
+        0.054923487126705646,
+        0.047932175832729816,
+        0.04803320861029067,
+        0.05171426159661597,
+        0.04933362801780303
+      ],
+      "logit_test_acc": 0.4975107193901858
+    },
+    "15m": {
+      "rf_train_acc": 0.7335448118603777,
+      "rf_test_acc": 0.5261296477267439,
+      "n": 322334,
+      "importances": [
+        0.054827883675715845,
+        0.07692182339360534,
+        0.058972353580078796,
+        0.051991469437178896,
+        0.04802231187188851,
+        0.05494455772290722,
+        0.053667310956183045,
+        0.04963157153656788,
+        0.052384487280341445,
+        0.05945427585839117,
+        0.05180266616290309,
+        0.0023141436367576456,
+        0.06489369727473057,
+        0.04817251254731139,
+        0.04800522193507275,
+        0.05333200972742471,
+        0.052785387516749833,
+        0.04889473790912695,
+        0.06898157797706499
+      ],
+      "logit_test_acc": 0.519940434640979
+    },
+    "30m": {
+      "rf_train_acc": 0.774189042371566,
+      "rf_test_acc": 0.5227999379171193,
+      "n": 161075,
+      "importances": [
+        0.05994398276201952,
+        0.07224709222987143,
+        0.05469205695041726,
+        0.05109877563444087,
+        0.04918302344574798,
+        0.05589760480425594,
+        0.0632952501740233,
+        0.04933075529427937,
+        0.05324037602847098,
+        0.054871039844567024,
+        0.05190179328730411,
+        0.0020681659282796015,
+        0.05902843128072042,
+        0.049673194142355624,
+        0.0493403849799236,
+        0.05418896893819777,
+        0.052733586820524224,
+        0.05305445005276527,
+        0.0642110674018357
+      ],
+      "logit_test_acc": 0.5222101505509855
+    },
+    "1h": {
+      "rf_train_acc": 0.8000372919806703,
+      "rf_test_acc": 0.5251087632069609,
+      "n": 80447,
+      "importances": [
+        0.059033444646234584,
+        0.07425420093452519,
+        0.05787917765506822,
+        0.05141644436826168,
+        0.049136421444212396,
+        0.05498295008988868,
+        0.05690211156473047,
+        0.050553141015267984,
+        0.05254952493718964,
+        0.052443436453295716,
+        0.051698075589207144,
+        0.0021821161754504983,
+        0.05727168025569972,
+        0.05025535683135932,
+        0.048904738397295165,
+        0.054966898034182136,
+        0.05233646585987288,
+        0.05287046928875856,
+        0.07036334645949999
+      ],
+      "logit_test_acc": 0.5120571783716594
+    },
+    "4h": {
+      "rf_train_acc": 0.8414367060884801,
+      "rf_test_acc": 0.5320320320320321,
+      "n": 19977,
+      "importances": [
+        0.06218382171879394,
+        0.06008353327404314,
+        0.054659563628855636,
+        0.05132893451281854,
+        0.050677392767307164,
+        0.05313355686614484,
+        0.05873458283697123,
+        0.05285919779058326,
+        0.05394076252368195,
+        0.050152943965649614,
+        0.052856521760573025,
+        0.0023119319742177656,
+        0.0579429608540738,
+        0.05140346826201339,
+        0.05196761087022114,
+        0.05520261904568011,
+        0.054524061224769216,
+        0.05111994164642209,
+        0.0749165944771801
+      ],
+      "logit_test_acc": 0.5267767767767768
+    },
+    "1d": {
+      "rf_train_acc": 0.9119273301737757,
+      "rf_test_acc": 0.5007898894154819,
+      "n": 3165,
+      "importances": [
+        0.051015298312643016,
+        0.05326850718359942,
+        0.05330194538989301,
+        0.0541730102439476,
+        0.05556719104540118,
+        0.05839895929389593,
+        0.05818934031766203,
+        0.05795221844664977,
+        0.05480298387848007,
+        0.05175352028749021,
+        0.052273533960096284,
+        0.003362182551043613,
+        0.054104050322536686,
+        0.05381510027070209,
+        0.05735207601235741,
+        0.06913457902902949,
+        0.049773664341712764,
+        0.04705252561252864,
+        0.06470931350033098
+      ],
+      "logit_test_acc": 0.4802527646129542
+    }
+  }
+}
+
+
+================================================================================
+FILE: env_loader.py
+SIZE: 790
+SHA256: 9D918AB87627E0FF1801940D71DD6F557A275A5EAE8A1BE871EC430D234D4D45
+================================================================================
+"""Small dependency-free .env loader for local bridge processes."""
+from __future__ import annotations
+import os
+from pathlib import Path
+
+
+def load_dotenv(path: str | Path | None = None) -> dict[str, str]:
+    file_path = Path(path or (Path(__file__).resolve().parent / ".env"))
+    loaded: dict[str, str] = {}
+    if not file_path.exists():
+        return loaded
+    for raw in file_path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key:
+            loaded[key] = value
+            os.environ.setdefault(key, value)
+    return loaded
+
+
+load_dotenv()
+
+
+
+================================================================================
+FILE: FIX_PROXY.bat
+SIZE: 542
+SHA256: C0DFF86860DD356D6C97FA3D0468C51BE14EB3ECE65B6152976F614563006C35
+================================================================================
+@echo off
+chcp 65001 >nul
+cd /d "%~dp0"
+echo Fixing proxy.py for Windows console...
+py -3 -c "from pathlib import Path;p=Path('proxy.py');t=p.read_text(encoding='utf-8');t=t.replace(chr(0x1F680),'');t=t.replace('\u2192','->');p.write_text(t,encoding='utf-8');print('proxy.py cleaned')"
+if errorlevel 1 python -c "from pathlib import Path;p=Path('proxy.py');t=p.read_text(encoding='utf-8');t=t.replace(chr(0x1F680),'');t=t.replace('\u2192','->');p.write_text(t,encoding='utf-8');print('proxy.py cleaned')"
+echo Done. Now run: py main.py
+pause
+
+
+
+================================================================================
+FILE: index.html
+SIZE: 62295
+SHA256: 1828AD3B173D7709364C5F082EAC342883C5C870628EF2EA076D717AE80FDB8E
+================================================================================
+<!DOCTYPE html>
+<html lang="fa" dir="rtl" data-theme="dark">
+<head>
+  <link rel="icon" href="favicon.ico" type="image/x-icon">
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate"/>
+  <meta http-equiv="Pragma" content="no-cache"/>
+  <title>♛ BitKing Pro · اسپات + فیوچرز</title>
+
+  <link rel="stylesheet" href="css/main.css?v=1202">
+  
+
+  <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+  <script>
+    if (typeof LightweightCharts === 'undefined') {
+      document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/4.2.0/lightweight-charts.standalone.production.js"><\/script>');
+    }
+    if (typeof LightweightCharts === 'undefined') {
+      document.write('<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"><\/script>');
+    }
+  </script>
+
+  <style id="hdr-fix">
+    header.app-header{height:auto!important;min-height:78px!important;overflow:visible!important;display:flex!important;flex-direction:column!important}
+    header.app-header .hdr-row{display:flex!important;flex-wrap:wrap!important;width:100%!important}
+    header.app-header .hdr-tools{display:flex!important;border-top:1px solid rgba(255,255,255,.1);padding-top:6px;gap:6px}
+    .layout{height:calc(100vh - 88px)!important}
+  
+@keyframes fcTimerBlink { 0%,100%{opacity:1} 50%{opacity:.35} }
+#fcCandleTimerGlass.up { color:#22c55e; border-color:rgba(34,197,94,.45); }
+#fcCandleTimerGlass.down { color:#ef4444; border-color:rgba(239,68,68,.45); }
+#fcCandleTimerGlass.blink #fcDirDot { animation: fcTimerBlink .8s ease-in-out infinite; }
+#fcCandleTimerGlass.warning #fcCandleTimer { color:#fbbf24; animation: fcTimerBlink .6s ease-in-out infinite; }
+</style>
+
+  <!-- ═══ Veto Menu Styles (اصلاح شده) ═══ -->
+  <style>
+  .veto-menu{
+    position:fixed !important; 
+    z-index: 999999 !important;
+    min-width:320px; max-width:380px;
+    background: #141928 !important; /* پس‌زمینه کاملاً مات */
+    border: 2px solid #6a5a9c !important;
+    border-radius:14px; 
+    box-shadow:0 20px 50px rgba(0,0,0,0.9) !important;
+    color:#e8eef7; font-family:inherit; overflow:hidden;
+    animation:vetoIn .18s ease-out;
+  }
+  @keyframes vetoIn{from{opacity:0;transform:translateY(-6px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
+  .veto-menu-head{
+    display:flex;align-items:center;justify-content:space-between;
+    padding:10px 14px;font-weight:800;font-size:13px;
+    background:rgba(90,70,160,.5);border-bottom:1px solid rgba(140,120,220,.5);
+  }
+  .veto-menu-body{padding:8px 10px;max-height:60vh;overflow-y:auto}
+  .veto-row{
+    display:flex;align-items:center;justify-content:space-between;gap:10px;
+    padding:9px 10px;border-radius:10px;margin-bottom:6px;
+    background:#1e2536;border:1px solid #3a4555;
+    transition:background .15s;
+  }
+  .veto-row:hover{background:#2a3348}
+  .veto-row .info{flex:1;min-width:0}
+  .veto-row .title{font-size:12.5px;font-weight:800;color:#e8eef7}
+  .veto-row .sub{font-size:10.5px;color:#8a93b0;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .veto-switch{
+    flex-shrink:0;width:46px;height:26px;border-radius:13px;border:none;cursor:pointer;
+    background:#3a2a2a;position:relative;transition:background .2s;
+  }
+  .veto-switch::after{
+    content:'';position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;
+    background:#c4b5fd;transition:transform .2s, background .2s;
+  }
+  .veto-switch.on{background:#1f5c3a}
+  .veto-switch.on::after{transform:translateX(20px);background:#66ffa6}
+  .veto-menu-foot{
+    display:flex;gap:6px;padding:8px 10px;border-top:1px solid rgba(140,120,220,.25);
+    background:rgba(90,70,160,.12);
+  }
+  .veto-btn-mini{
+    flex:1;padding:6px;font-size:11px;font-weight:800;border-radius:8px;cursor:pointer;
+    border:1px solid rgba(140,120,220,.4);background:rgba(255,255,255,.04);color:#c4b5fd;
+  }
+  .veto-btn-mini.on{background:#1f5c3a;color:#66ffa6;border-color:#2a7a4a}
+
+  /* 🆕 دکمه پروفایل هوشمند */
+  .veto-smart-btn{
+    width:100%; padding:8px; margin-bottom:8px;
+    background: linear-gradient(135deg, #1f5c3a, #2a7a4a);
+    color:#66ffa6; border:1px solid #2a7a4a; border-radius:8px;
+    font-size:11px; font-weight:800; cursor:pointer;
+    display:flex; align-items:center; justify-content:center; gap:6px;
+    transition: all .2s;
+  }
+  .veto-smart-btn:hover{ background: linear-gradient(135deg, #2a7a4a, #3a9a6a); transform:translateY(-1px); }
+  .veto-smart-btn.off{ background:#2a2a2a; color:#8a93b0; border-color:#3a3a3a; }
+
+  /* 🆕 استایل منوهای شیشه‌ای کوچک */
+  .mini-menu {
+    position: fixed;
+    z-index: 999999;
+    min-width: 220px;
+    background: #141928; /* مات */
+    border: 2px solid #4a4a5a;
+    border-radius: 12px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.8);
+    color: #e8eef7;
+    font-family: inherit;
+    display: none;
+    animation: miniMenuIn 0.18s ease-out;
+  }
+  @keyframes miniMenuIn { from { opacity: 0; transform: translateY(-5px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+
+  .mini-menu-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 12px; font-weight: 800; font-size: 12px;
+    background: rgba(255,255,255,0.05); border-bottom: 1px solid rgba(255,255,255,0.1);
+    border-radius: 10px 10px 0 0;
+  }
+  .mini-menu-head button { background: none; border: none; color: #a0a8c0; font-size: 14px; cursor: pointer; }
+  
+  .mini-menu-body { padding: 10px; font-size: 11px; color: #a0a8c0; line-height: 1.6; }
+  
+  .mini-badge {
+    display: inline-block; padding: 2px 6px; border-radius: 4px; font-weight: 800; font-size: 10px; margin-left: 4px;
+  }
+  .mini-badge.on { background: rgba(38, 166, 154, 0.2); color: #26a69a; }
+  .mini-badge.off { background: rgba(239, 83, 80, 0.2); color: #ef5350; }
+
+  /* ═══ 🆕 استایل تایمر و پیش‌بینی شیشه‌ای ═══ */
+    /* ═══ 🆕 استایل تایمر و پیش‌بینی شیشه‌ای ═══ */
+  .glass-widget {
+    background: rgba(20, 25, 35, 0.6);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 12px;
+    padding: 6px 14px;
+    display: inline-flex;
+    align-items: center;
+    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.3);
+    font-family: inherit;
+    direction: rtl;
+    /* 🆕 اصلاح موقعیت دقیق در سمت چپ */
+    position: absolute;
+    top: 14px;
+    left: 14px; /* ← تغییر از right به left */
+    z-index: 100; /* ← اطمینان از اینکه روی چارت قرار می‌گیرد */
+    transition: all 0.3s ease;
+  }
+  .glass-content { display: flex; align-items: center; gap: 12px; }
+  .timer-section { display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  .timer-label { font-size: 10px; color: #8b949e; margin-bottom: 2px; }
+  .timer-value { font-size: 18px; font-weight: bold; font-variant-numeric: tabular-nums; color: #fff; letter-spacing: 1px; transition: color 0.3s ease; }
+  .glass-divider { width: 1px; height: 30px; background: linear-gradient(to bottom, transparent, rgba(255,255,255,0.2), transparent); }
+  .prediction-section { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; min-width: 80px; }
+  .pred-label { font-size: 10px; color: #8b949e; margin-bottom: 2px; }
+  .pred-value { font-size: 16px; font-weight: bold; transition: all 0.3s ease; }
+
+  @keyframes pulse-green {
+    0% { box-shadow: 0 0 0 0 rgba(38, 166, 154, 0.4); border-color: rgba(38, 166, 154, 0.5); }
+    70% { box-shadow: 0 0 0 10px rgba(38, 166, 154, 0); border-color: rgba(38, 166, 154, 0.8); }
+    100% { box-shadow: 0 0 0 0 rgba(38, 166, 154, 0); border-color: rgba(255, 255, 255, 0.1); }
+  }
+  @keyframes pulse-red {
+    0% { box-shadow: 0 0 0 0 rgba(239, 83, 80, 0.4); border-color: rgba(239, 83, 80, 0.5); }
+    70% { box-shadow: 0 0 0 10px rgba(239, 83, 80, 0); border-color: rgba(239, 83, 80, 0.8); }
+    100% { box-shadow: 0 0 0 0 rgba(239, 83, 80, 0); border-color: rgba(255, 255, 255, 0.1); }
+  }
+  .glass-widget.bullish { animation: pulse-green 2s infinite; border-color: rgba(38, 166, 154, 0.4); }
+  .glass-widget.bullish .pred-value { color: var(--gn); text-shadow: 0 0 8px rgba(38,166,154,0.5); }
+  .glass-widget.bearish { animation: pulse-red 2s infinite; border-color: rgba(239, 83, 80, 0.4); }
+  .glass-widget.bearish .pred-value { color: var(--rd); text-shadow: 0 0 8px rgba(239,83,80,0.5); }
+  .timer-value.warning { color: var(--rd); }
+  </style>
+</head>
+<body>
+
+<header class="app-header">
+  <!-- ردیف ۱: برند + وضعیت -->
+  <div class="hdr-row hdr-status">
+    <div class="logo">
+      <span class="brand">♛ BitKing</span> Pro
+      <span class="badge fut" id="modeBadgeLabel">فیوچرز</span>
+    </div>
+    <span class="mode-b mode-demo" id="modeBadge">دمو</span>
+    <span id="stratEvoBadge" class="evo-badge" title="بهترین استراتژی · کلیک=جزئیات">🧬 EVO</span>
+    <span class="bt-sticker" id="btSticker" title="بک‌تست Walk-forward" onclick="openWalkForwardPanel()">
+      <span class="bt-dot" id="btDot"></span>
+      <span class="bt-label" id="btLabel">BT</span>
+      <span class="bt-meta" id="btMeta">—</span>
+    </span>
+    <button type="button" class="bt-scan-btn off" id="btScanBtn" onclick="toggleBTScan()" title="اسکنر بک‌تست همه TFها">
+      <span class="bt-scan-dot"></span>
+      <span class="bt-scan-label">BT SCAN</span>
+      <span class="bt-scan-meta" id="btScanMeta"></span>
+    </button>
+    <button type="button" class="btn smart-boot-btn" id="btnSmartBoot"
+      onclick="window.runSmartBootstrap && window.runSmartBootstrap()"
+      title="یک‌کلیک: BT SCAN + SmartBT + بهترین TF (auto) + Worker — بدون VETO"
+      style="font-weight:900;background:linear-gradient(135deg,#1a4a3a,#2a6a4a);color:#9ff5c8;border:1px solid #3a9a6a;padding:4px 10px;border-radius:8px;cursor:pointer">
+      ⚡ SMART
+    </button>
+    <span id="smartTfBadge" class="smart-tf-badge" title="بهترین TF · کلیک=سوییچ · راست‌کلیک=روشن/خاموش">
+      <span class="stf-lab">بهترین TF</span>
+      <span class="stf-val">—</span>
+    </span>
+    <button type="button" class="rw-learn-btn off" id="rwLearnBtn" onclick="toggleWorkerLearning()" title="Worker یادگیری">
+      <span class="rw-learn-dot"></span>
+      <span class="rw-learn-label">WORKER</span>
+      <span class="rw-learn-pct" id="rwLearnPct">0%</span>
+    </button>
+    <button type="button" class="det-light green" id="detLight" onclick="openDetectivePanel()" title="کارآگاه سیستم">
+      <span class="det-spin"></span>
+      <span class="det-label" id="detLightLabel">سالم</span>
+    </button>
+    <div class="mkt-toggle">
+      <button id="btnFut" class="on" onclick="setMarket('futures')">فیوچرز</button>
+      <button id="btnSpot" onclick="setMarket('spot')">اسپات</button>
+    </div>
+  </div>
+
+  <!-- ردیف ۲: ابزارها -->
+  
+  <div class="hdr-row hdr-tools">
+    <button class="btn" id="btnDemoMode" onclick="switchToDemo()" title="بازگشت به دمو"
+      style="display:none;font-weight:900;background:#5c4a1a;color:#ffd666;border:1px solid #a08030">دمو</button>
+    <button class="btn" id="btnRefreshBal" onclick="refreshTdBalance()" title="به‌روزرسانی موجودی" style="display:none">🔄 موجودی</button>
+    <button class="btn" onclick="openFocusChart()" title="چارت">📈</button>
+    <button class="btn" onclick="openAnalysis()" title="تحلیل" style="background:var(--yl);color:#000;font-weight:800">🔍</button>
+    <button class="btn" onclick="openLab()" title="Lab" style="font-weight:800;background:var(--ac2);color:#fff">🔬</button>
+
+    <button type="button" class="btn" id="btnVetoMenu" onclick="window.toggleVetoMenu && window.toggleVetoMenu(event)"
+      title="فیلترهای وتو" style="font-weight:800;background:#3a2a5c;color:#c4b5fd;border:1px solid #6a5a9c">
+      🛡️ VETO <span id="vetoCount" style="font-size:10px;opacity:.8">(0/4)</span>
+    </button>
+
+    <button type="button" class="btn" id="btnOrderFlow" onclick="window.openOrderFlowPanel&&window.openOrderFlowPanel()" title="Order Flow · هشدار صوتی/چشمک"
+      style="font-weight:800;background:#1a3a5c;color:#7ec8ff;border:1px solid #3a7ab0">OFLOW</button>
+
+    <!-- TOOLS: AI AUTO AUTO MINI Q + بقیه -->
+    <div class="tools-dd" id="toolsDropdown" style="position:relative;display:inline-flex;align-items:center">
+      <button type="button" class="btn" id="btnToolsMenu" onclick="window.toggleToolsDropdown&&window.toggleToolsDropdown(event)"
+        title="ابزارها" style="font-weight:800;background:#1e2a3a;color:#c5d4e8;border:1px solid #3a4a5c">
+        TOOLS ▾
+      </button>
+      <div id="toolsDropdownPanel" class="tools-dd-panel" style="display:none;position:absolute;top:calc(100% + 6px);right:0;min-width:220px;max-height:70vh;overflow:auto;background:#0f1720;border:1px solid #2a3a4a;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.55);padding:8px;z-index:99999;flex-direction:column;gap:4px">
+        <div style="font-size:11px;color:#8899aa;padding:4px 8px 6px;font-weight:700">ترید و هوش</div>
+        <button type="button" class="btn tools-item" id="btnAutoTrade" onclick="window.openAutoTradePanel&&window.openAutoTradePanel();window.closeToolsDropdown&&window.closeToolsDropdown()" title="ترید اتومات" style="width:100%;text-align:right;font-weight:800;background:#3a1a4a;color:#f0a;border:1px solid #a3f;margin:0;padding:10px 12px;border-radius:8px">AUTO</button>
+        <button type="button" class="btn tools-item" id="btnAutoMini" onclick="window.openAutoMiniPanel&&window.openAutoMiniPanel();window.closeToolsDropdown&&window.closeToolsDropdown()" title="ترید کوتاه‌مدت" style="width:100%;text-align:right;font-weight:800;background:#075985;color:#7dd3fc;border:1px solid #0ea5e9;margin:0;padding:10px 12px;border-radius:8px">AUTO MINI</button>
+        <button type="button" class="btn tools-item" id="btnAIOps" onclick="typeof openAIOpsPanel==='function'&&openAIOpsPanel();window.closeToolsDropdown&&window.closeToolsDropdown()" title="AI Ops" style="width:100%;text-align:right;font-weight:800;background:#1a3a5c;color:#9cf;margin:0;padding:10px 12px;border-radius:8px">AI</button>
+        <button type="button" class="btn tools-item" id="qualityBadgeBtn" onclick="(function(){var q=document.getElementById('qualityBadge'); if(q)q.click(); else if(window.toggleQualityMode)toggleQualityMode(); window.closeToolsDropdown&&window.closeToolsDropdown();})()" title="حالت کیفیت Q" style="width:100%;text-align:right;font-weight:800;background:#2a2a1a;color:#ffd666;border:1px solid #6a5a2a;margin:0;padding:10px 12px;border-radius:8px">Q · کیفیت <span id="qualityBadge" class="quality-badge off" style="margin-right:6px">off</span></button>
+
+        <div style="font-size:11px;color:#8899aa;padding:10px 8px 6px;font-weight:700;border-top:1px solid #1a2a3a;margin-top:4px">تحلیل و بک‌تست</div>
+        <button type="button" class="btn tools-item" onclick="openWalkForwardPanel();window.closeToolsDropdown&&window.closeToolsDropdown()" style="width:100%;text-align:right;font-weight:800;background:#1a3a5c;color:#7ec8ff;border:1px solid #3a6a9c;margin:0;padding:10px 12px;border-radius:8px">WF · Walk-forward</button>
+        <button type="button" class="btn tools-item" onclick="openResearchPanel();window.closeToolsDropdown&&window.closeToolsDropdown()" style="width:100%;text-align:right;font-weight:800;background:#2a1a4a;color:#c4b5fd;border:1px solid #5b4a8a;margin:0;padding:10px 12px;border-radius:8px">RW · Research</button>
+        <button type="button" class="btn tools-item" id="btnAdvanced" onclick="typeof openAdvancedPanel==='function'&&openAdvancedPanel();window.closeToolsDropdown&&window.closeToolsDropdown()" style="width:100%;text-align:right;font-weight:800;margin:0;padding:10px 12px;border-radius:8px">ADV</button>
+        <button type="button" class="btn tools-item" id="btnStats" onclick="openStatsDashboard();window.closeToolsDropdown&&window.closeToolsDropdown()" style="width:100%;text-align:right;font-weight:800;background:#1a4a2a;color:#66ffa6;border:1px solid #2a7a4a;margin:0;padding:10px 12px;border-radius:8px">STATS</button>
+
+        <div style="font-size:11px;color:#8899aa;padding:10px 8px 6px;font-weight:700;border-top:1px solid #1a2a3a;margin-top:4px">وضعیت</div>
+        <button type="button" class="btn tools-item" id="btnUiOnMenu" onclick="window.toggleUiOnMenu&&window.toggleUiOnMenu(event);window.closeToolsDropdown&&window.closeToolsDropdown()" style="width:100%;text-align:right;font-weight:800;background:#1a4a2a;color:#66ffa6;border:1px solid #2a7a4a;margin:0;padding:10px 12px;border-radius:8px">🟢 UI <span id="uiOnCount" style="font-size:10px;opacity:.8">ON</span></button>
+        <button type="button" class="btn tools-item" id="btnTestNoMenu" onclick="window.toggleTestNoMenu&&window.toggleTestNoMenu(event);window.closeToolsDropdown&&window.closeToolsDropdown()" style="width:100%;text-align:right;font-weight:800;background:#4a1a1a;color:#ff6666;border:1px solid #7a2a2a;margin:0;padding:10px 12px;border-radius:8px">🔴 TEST <span id="testNoCount" style="font-size:10px;opacity:.8">NO</span></button>
+      </div>
+    </div>
+
+    <button class="btn" onclick="openBalanceModal()" title="موجودی دمو">💰</button>
+    <span class="ui-zoom-group" title="بزرگ‌نمایی UI">
+      <button type="button" class="btn" id="btnUiZoomOut" onclick="uiZoomStep(-1)" title="کوچک‌تر">➖</button>
+      <button type="button" class="btn" id="btnUiZoom" onclick="uiZoomReset()" title="ریست زوم">🔍 <span id="uiZoomLabel">100%</span></button>
+      <button type="button" class="btn" id="btnUiZoomIn" onclick="uiZoomStep(1)" title="بزرگ‌تر">➕</button>
+    </span>
+    <button class="btn" onclick="resetDemo()" title="ریست">ریست</button>
+    <input type="password" id="apiKey" style="display:none" autocomplete="off" />
+    <input type="password" id="apiSecret" style="display:none" autocomplete="off" />
+  </div>
+</header>
+
+<!-- 🆕 باکس شیشه‌ای تایمر و پیش‌بینی -->
+<div id="candleWidget" class="glass-widget">
+  <div class="glass-content">
+    <div class="timer-section">
+      <span class="timer-label">کندل فعلی</span>
+      <span id="candleTimer" class="timer-value">15:00</span>
+    </div>
+    <div class="glass-divider"></div>
+    <div class="prediction-section" id="nextCandlePrediction">
+      <span class="pred-label">کندل بعدی:</span>
+      <span id="predPercentage" class="pred-value">--%</span>
+    </div>
+  </div>
+</div>
+
+<div class="layout">
+
+  <!-- ═══ Ticker ═══ -->
+  <div class="ticker">
+    <div class="sym-search-wrap" id="symSearchWrap">
+      <input type="text" id="symbolSearch" class="sym-search-input" placeholder="🔍 جستجو… BTC ETH SOL" autocomplete="off" spellcheck="false" />
+      <input type="hidden" id="symbolSelect" value="BTCUSDT"/>
+      <div class="sym-dropdown" id="symDropdown" style="display:none"></div>
+    </div>
+
+    <span class="price up" id="lastPrice">—</span>
+    <span class="chg up" id="priceChg">—</span>
+
+    <div class="meta">
+      <span>Mark <b id="markPrice">—</b></span>
+      <span>۲۴س <b id="high24">—</b> / <b id="low24">—</b></span>
+      <span>Vol <b id="vol24">—</b></span>
+      <span id="fundWrap">Fund <b id="funding">—</b></span>
+      <span id="oiWrap">OI <b id="oi">—</b></span>
+
+      <span style="border-right:1px solid var(--bd);padding-right:12px;margin-right:4px">
+        <span style="color:var(--tx2);font-weight:600">موجودی:</span>
+        <b id="walletBalance" style="color:var(--ac)">10,000.00</b>
+      </span>
+      <span>
+        <span style="color:var(--tx2);font-weight:600">قابل‌استفاده:</span>
+        <b id="availableBalance">10,000.00</b>
+      </span>
+      <span class="hide-fut" data-fut>
+        <span style="color:var(--tx2);font-weight:600">PnL:</span>
+        <b id="unrealizedPnl">0.00</b>
+      </span>
+      <span class="hide-fut" data-fut>
+        <span style="color:var(--tx2);font-weight:600">مارجین:</span>
+        <b id="usedMargin">0.00</b>
+      </span>
+
+      <span class="smart-tf-badge" id="smartTfBadge" title="بهترین تایم‌فریم — کلیک: سوئیچ">
+        <span class="stf-lab">بهترین TF</span>
+        <span class="stf-val">—</span>
+      </span>
+      <span><span class="dot" id="priceDot"></span> <span id="priceStatus">اتصال...</span></span>
+    </div>
+  </div>
+
+  <!-- ═══ Orderbook ═══ -->
+  <div class="panel">
+    <div class="ptitle">اردربوک <span id="obStatus" style="font-size:11px;font-weight:500"></span></div>
+    <div class="ob-h"><span>قیمت</span><span>مقدار</span><span>مجموع</span></div>
+    <div id="asks" style="overflow:auto;flex:1;min-height:0"></div>
+    <div class="ob-mid" id="obMid">—</div>
+    <div id="bids" style="overflow:auto;flex:1;min-height:0"></div>
+  </div>
+
+  <!-- ═══ Chart ═══ -->
+  <div class="panel">
+    <div class="ctool" id="tfBar">
+      <button data-tf="1m"  onclick="setTF('1m', this)">1m</button>
+      <button data-tf="3m"  onclick="setTF('3m', this)">3m</button>
+      <button data-tf="5m"  onclick="setTF('5m', this)">5m</button>
+      <button class="on" data-tf="15m" onclick="setTF('15m', this)">15m</button>
+      <button data-tf="30m" onclick="setTF('30m', this)">30m</button>
+      <button data-tf="1h"  onclick="setTF('1h', this)">1H</button>
+      <button data-tf="4h"  onclick="setTF('4h', this)">4H</button>
+      <button data-tf="1d"  onclick="setTF('1d', this)">1D</button>
+      <span style="flex:1"></span>
+      <span style="color:var(--tx2);font-size:11px;font-weight:600" id="chartStatus">...</span>
+    </div>
+
+    <div class="ind-bar" id="indBar">
+      <span>اندیکاتور:</span>
+      <button class="on" data-ind="ma" onclick="toggleInd('ma', this)">MA</button>
+      <button data-ind="ema" onclick="toggleInd('ema', this)">EMA</button>
+      <button data-ind="bb" onclick="toggleInd('bb', this)">Bollinger</button>
+      <button data-ind="rsi" onclick="toggleInd('rsi', this)">RSI</button>
+      <button data-ind="macd" onclick="toggleInd('macd', this)">MACD</button>
+      <button data-ind="stoch" onclick="toggleInd('stoch', this)">Stoch</button>
+      <button data-ind="atr" onclick="toggleInd('atr', this)">ATR</button>
+      <button data-ind="vol" onclick="toggleInd('vol', this)">Volume</button>
+      <button data-ind="frvp" onclick="toggleInd('frvp', this)" title="Fixed Range Volume Profile · POC/VAH/VAL">FRVP</button>
+      <button onclick="openAnalysis()" style="background:var(--yl);color:#000;border-color:var(--yl);font-weight:800">پیش‌بینی</button>
+    </div>
+
+    <div id="chartBox"><div class="cload" id="chartLoading">بارگذاری کندل‌ها...</div></div>
+    <div class="rsi-box" id="rsiBox"></div>
+    <div class="macd-box" id="macdBox"></div>
+    <div class="rsi-box" id="stochBox"></div>
+    <div class="rsi-box" id="atrBox"></div>
+    <div class="pred-box" id="predBox"></div>
+  </div>
+
+  <!-- ═══ Right Panel: Order Form ═══ -->
+  <div class="panel" style="display:flex;flex-direction:column;overflow:hidden">
+    <div class="oform" style="flex:1;min-height:0;border-top:none">
+      <div class="oform-top">
+        <div class="ptitle" style="margin:-8px -10px 8px;padding:7px 10px" id="accTitle">ثبت سفارش فیوچرز</div>
+        <div class="side-t">
+          <button class="on buy" id="btnBuy" onclick="setSide('BUY')">خرید / Long</button>
+          <button id="btnSell" onclick="setSide('SELL')">فروش / Short</button>
+        </div>
+        <div class="type-t" id="typeTabs">
+          <button class="on" onclick="setType('LIMIT', this)">Limit</button>
+          <button onclick="setType('MARKET', this)">Market</button>
+          <button class="hide-fut" data-fut onclick="setType('STOP_MARKET', this)">Stop Mkt</button>
+          <button class="hide-fut" data-fut onclick="setType('STOP', this)">Stop Limit</button>
+        </div>
+      </div>
+
+      <div class="oform-body">
+        <div class="hide-fut" data-fut>
+          <div class="tog-row">
+            <button class="on" id="mCross" onclick="setMargin('cross')">Cross</button>
+            <button id="mIso" onclick="setMargin('isolated')">Isolated</button>
+            <button class="on" id="pOne" onclick="setPosMode('oneway')">One-Way</button>
+            <button id="pHedge" onclick="setPosMode('hedge')">Hedge</button>
+          </div>
+          <div class="lev-row">
+            <span style="color:var(--tx2);font-size:12px;font-weight:600">اهرم</span>
+            <input type="number" id="leverage" value="10" min="1" max="125" onchange="updLev()"/>
+            <div class="lev-btns">
+              <button onclick="setLev(1)">1x</button>
+              <button onclick="setLev(5)">5x</button>
+              <button class="on" onclick="setLev(10)">10x</button>
+              <button onclick="setLev(20)">20x</button>
+              <button onclick="setLev(50)">50x</button>
+              <button onclick="setLev(75)">75x</button>
+              <button onclick="setLev(100)">100x</button>
+              <button onclick="setLev(125)">125x</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="fg" id="priceGroup">
+          <label>قیمت (USDT)</label>
+          <input type="number" id="orderPrice" step="any"/>
+        </div>
+
+        <div class="fg" id="stopGroup" style="display:none">
+          <label>قیمت تریگر</label>
+          <input type="number" id="stopPrice" step="any"/>
+        </div>
+
+        <div class="fg">
+          <label>مقدار</label>
+          <input type="number" id="orderQty" step="any" value="0.0001"/>
+        </div>
+
+        <div class="pct-row">
+          <button onclick="setPct(0.1)">10%</button>
+          <button onclick="setPct(0.25)">25%</button>
+          <button onclick="setPct(0.5)">50%</button>
+          <button onclick="setPct(0.75)">75%</button>
+          <button onclick="setPct(1)">100%</button>
+        </div>
+
+        <div class="row2 hide-fut" data-fut>
+          <div class="fg">
+            <label>Take Profit</label>
+            <input type="number" id="tpPrice" step="any" placeholder="اختیاری"/>
+          </div>
+          <div class="fg">
+            <label>Stop Loss</label>
+            <input type="number" id="slPrice" step="any" placeholder="اختیاری"/>
+          </div>
+        </div>
+
+        <div class="chk-row hide-fut" data-fut>
+          <label><input type="checkbox" id="reduceOnly"/> Reduce Only</label>
+          <label><input type="checkbox" id="postOnly"/> Post Only</label>
+          <label><input type="checkbox" id="closePos"/> بستن پوزیشن</label>
+        </div>
+
+        <div class="notional" id="notional">≈ — USDT</div>
+      </div>
+
+      <div class="oform-foot">
+        <button class="btn btn-gn" id="submitBtn" style="width:100%;padding:12px;font-size:15px;font-weight:800" onclick="placeOrder()">
+          خرید / Long
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══ Bottom: tabs ═══ -->
+  <div class="bot">
+    <div class="tabs">
+      <button class="on" id="tabPosBtn" onclick="showTab('pos', this)">پوزیشن‌ها</button>
+      <button onclick="showTab('ord', this)">سفارشات باز</button>
+      <button onclick="showTab('his', this)">تاریخچه</button>
+      <button class="hide-fut" data-fut id="tabTpslBtn" onclick="showTab('tpsl', this)">TP / SL</button>
+    </div>
+
+    <div id="tab-pos" class="tc on">
+      <table>
+        <thead><tr><th>نماد</th><th>سایز</th><th>ورود</th><th>مارک</th><th>Liq</th><th>PnL</th><th>ROE%</th><th>اهرم</th><th>TP</th><th>SL</th><th>عملیات</th></tr></thead>
+        <tbody id="posBody"></tbody>
+      </table>
+    </div>
+
+    <div id="tab-ord" class="tc">
+      <table>
+        <thead><tr><th>نماد</th><th>بازار</th><th>نوع</th><th>ساید</th><th>قیمت</th><th>تریگر</th><th>مقدار</th><th>وضعیت</th><th></th></tr></thead>
+        <tbody id="ordBody"></tbody>
+      </table>
+    </div>
+
+    <div id="tab-his" class="tc">
+      <table>
+        <thead><tr><th>زمان</th><th>نماد</th><th>بازار</th><th>ساید</th><th>قیمت</th><th>مقدار</th><th>PnL / مبلغ</th></tr></thead>
+        <tbody id="hisBody"></tbody>
+      </table>
+    </div>
+
+    <div id="tab-tpsl" class="tc">
+      <table>
+        <thead><tr><th>نماد</th><th>نوع</th><th>تریگر</th><th>ساید</th><th>مقدار</th><th></th></tr></thead>
+        <tbody id="tpslBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+</div>
+
+<!-- ═══ Analysis Modal ═══ -->
+<div class="modal-overlay" id="analysisModal" onclick="if(event.target===this)closeAnalysis()">
+  <div class="modal full" onclick="event.stopPropagation()">
+    <div class="modal-head">
+      <h2>🔍 تحلیل و پیش‌بینی · <span id="anSymbol">BTCUSDT</span></h2>
+      <button class="modal-close" onclick="closeAnalysis()">بستن ✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="an-summary" id="anSummary"></div>
+      <div class="an-grid">
+        <div>
+          <h3 style="font-size:13px;margin-bottom:8px;font-weight:800">جدول سیگنال اندیکاتورها</h3>
+          <table class="an-table">
+            <thead>
+              <tr><th>اندیکاتور</th><th>مقدار</th><th>سیگنال</th><th>قدرت</th><th>توضیح</th></tr>
+            </thead>
+            <tbody id="anTableBody"></tbody>
+          </table>
+        </div>
+        <div>
+          <div class="candle-detail" id="advTA"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ Balance Modal ═══ -->
+<div class="modal-overlay" id="balanceModal" onclick="if(event.target===this)closeBalanceModal()">
+  <div class="modal" style="width:min(500px, 94vw)" onclick="event.stopPropagation()">
+    <div class="modal-head">
+      <h2>💰 ویرایش موجودی دمو</h2>
+      <button class="modal-close" onclick="closeBalanceModal()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div style="color:var(--tx2);font-size:12px;margin-bottom:8px">
+        موجودی فعلی: <b style="color:var(--ac);font-size:14px" id="balCurrent">10,000.00</b> USDT
+      </div>
+      <input type="number" id="balInput" step="any" placeholder="مثلاً 1000"
+        style="width:100%;padding:14px 16px;font-size:24px;font-weight:800;text-align:center;background:var(--bg3);border:2px solid var(--bd);border-radius:8px;color:var(--tx);font-variant-numeric:tabular-nums;margin-bottom:14px;font-family:inherit" />
+      <div style="font-size:12px;font-weight:700;color:var(--tx2);margin-bottom:8px">⚡ انتخاب سریع:</div>
+      <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-bottom:14px">
+        <button class="btn" onclick="setBalPreset(10)" style="padding:8px 4px;font-size:12px">10</button>
+        <button class="btn" onclick="setBalPreset(100)" style="padding:8px 4px;font-size:12px">100</button>
+        <button class="btn" onclick="setBalPreset(500)" style="padding:8px 4px;font-size:12px">500</button>
+        <button class="btn" onclick="setBalPreset(1000)" style="padding:8px 4px;font-size:12px">1K</button>
+        <button class="btn" onclick="setBalPreset(5000)" style="padding:8px 4px;font-size:12px">5K</button>
+        <button class="btn" onclick="setBalPreset(10000)" style="padding:8px 4px;font-size:12px">10K</button>
+        <button class="btn" onclick="setBalPreset(50000)" style="padding:8px 4px;font-size:12px">50K</button>
+        <button class="btn" onclick="setBalPreset(100000)" style="padding:8px 4px;font-size:12px">100K</button>
+        <button class="btn" onclick="setBalPreset(500000)" style="padding:8px 4px;font-size:12px">500K</button>
+        <button class="btn" onclick="setBalPreset(1000000)" style="padding:8px 4px;font-size:12px">1M</button>
+      </div>
+      <div style="font-size:12px;font-weight:700;color:var(--tx2);margin-bottom:8px">➕ / ➖ تنظیم دقیق:</div>
+      <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin-bottom:14px">
+        <button class="btn" onclick="adjustBal(-10000)" style="padding:6px 4px;font-size:11px">-10K</button>
+        <button class="btn" onclick="adjustBal(-1000)" style="padding:6px 4px;font-size:11px">-1K</button>
+        <button class="btn" onclick="adjustBal(-100)" style="padding:6px 4px;font-size:11px">-100</button>
+        <button class="btn" onclick="adjustBal(100)" style="padding:6px 4px;font-size:11px">+100</button>
+        <button class="btn" onclick="adjustBal(1000)" style="padding:6px 4px;font-size:11px">+1K</button>
+        <button class="btn" onclick="adjustBal(10000)" style="padding:6px 4px;font-size:11px">+10K</button>
+      </div>
+      <div class="info-box" style="font-size:11px;line-height:1.6">
+        💡 <b>راهنما:</b><br>
+        • عدد دلخواه بزن → Enter<br>
+        • دکمه‌های آماده برای تغییر سریع<br>
+        • <b>Esc</b> برای بستن بدون ذخیره<br>
+        • <b>Ctrl+Shift+M</b> برای باز کردن مودال
+      </div>
+    </div>
+    <div class="oform-foot" style="display:flex;gap:8px">
+      <button class="btn" style="flex:1;padding:10px" onclick="closeBalanceModal()">لغو</button>
+      <button class="btn btn-gn" style="flex:2;padding:10px;font-size:14px;font-weight:800" onclick="applyBalanceModal()">ذخیره ✓</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ Focus Chart ═══ -->
+<div class="modal-overlay" id="focusModal" onclick="if(event.target===this)closeFocusChart()">
+  <div class="modal full" onclick="event.stopPropagation()">
+    <div class="modal-head">
+      <h2>📈 نمای کندل · <span id="fcSymbol">BTCUSDT</span></h2>
+      <div class="focus-tools">
+        <button onclick="fcZoom(1)" title="بزرگ‌نمایی">＋</button>
+        <button onclick="fcZoom(-1)" title="کوچک‌نمایی">－</button>
+        <button onclick="fcReset()" title="بازنشانی">بازنشانی</button>
+        <button id="fcPredBtn" class="on" onclick="fcTogglePred()">پیش‌بینی: روشن</button>
+        <button type="button" onclick="window.openPredTesterPanel && window.openPredTesterPanel()" title="تستر دقت پیش‌بینی"
+          style="padding:4px 8px;border-radius:8px;border:1px solid rgba(56,189,248,.4);background:rgba(14,165,233,.15);color:#7dd3fc;font-size:11px;cursor:pointer">تستر پیش‌بینی</button>
+        <button type="button" id="fcMultiTfBtn" onclick="window.toggleMultiTfTester && window.toggleMultiTfTester()"
+          title="تست خودکار همه تایم‌فریم‌ها برای آپدیت تستر (مناسب شبانه)"
+          style="padding:4px 8px;border-radius:8px;border:1px solid rgba(148,163,184,.35);background:rgba(30,41,59,.6);color:#94a3b8;font-size:11px;cursor:pointer">○ همه TF: خاموش</button>
+        <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--tx2)">
+          سرعت
+          <select id="fcLiveSpeed" onchange="window.setFocusLiveSpeed && window.setFocusLiveSpeed(this.value)"
+            style="padding:3px 6px;border-radius:6px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);font-size:11px">
+            <option value="50">50 ms</option>
+            <option value="33">33 ms</option>
+            <option value="16" selected>16 ms</option>
+            <option value="8">8 ms</option>
+            <option value="4">4 ms</option>
+          </select>
+        </label>
+        <button onclick="fcSetTF('1m')">1m</button>
+        <button onclick="fcSetTF('3m')">3m</button>
+        <button onclick="fcSetTF('5m')">5m</button>
+        <button onclick="fcSetTF('15m')">15m</button>
+        <button onclick="fcSetTF('30m')">30m</button>
+        <button onclick="fcSetTF('1h')">1H</button>
+        <button onclick="fcSetTF('4h')">4H</button>
+        <button class="modal-close" onclick="closeFocusChart()">بستن ✕</button>
+      </div>
+    </div>
+    <div class="modal-body" style="padding:8px">
+      <div class="focus-ind-bar" id="fcIndBar" aria-label="منوی اندیکاتورهای چارت بزرگ">
+        <span>اندیکاتورهای این چارت:</span>
+        <button type="button" data-ind="ma" onclick="fcToggleInd('ma', this)">MA</button>
+        <button type="button" data-ind="ema" onclick="fcToggleInd('ema', this)">EMA</button>
+        <button type="button" data-ind="bb" onclick="fcToggleInd('bb', this)">Bollinger</button>
+        <button type="button" data-ind="vol" onclick="fcToggleInd('vol', this)">Volume</button>
+        <button type="button" data-ind="frvp" onclick="fcToggleInd('frvp', this)" title="Fixed Range Volume Profile">FRVP</button>
+        <small>خط‌چین = پیش‌بینی آینده</small>
+        <div id="fcCandleTimerGlass" style="margin-right:auto;display:inline-flex;align-items:center;gap:8px;padding:4px 12px;border-radius:12px;background:rgba(15,23,42,.55);backdrop-filter:blur(10px);border:1px solid rgba(148,163,184,.25);font-size:12px;font-weight:700">
+          <span id="fcDirArrow" style="font-size:14px">↔</span>
+          <span id="fcDirDot" style="width:8px;height:8px;border-radius:50%;background:#94a3b8;display:inline-block;box-shadow:0 0 8px currentColor"></span>
+          <span style="opacity:.75;font-weight:600">کندل</span>
+          <span id="fcCandleTimer" style="font-variant-numeric:tabular-nums;letter-spacing:1px;min-width:48px">--:--</span>
+        </div>
+      </div>
+      <div id="focusChartBox"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ Debug Panel ═══ -->
+<button id="debugBtn" onclick="toggleDebugPanel()" title="وضعیت سیستم (F9)"
+  style="position:fixed;bottom:14px;left:14px;z-index:150;width:46px;height:46px;border-radius:50%;background:var(--ac2);color:#fff;border:none;font-size:22px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.4);transition:transform .15s"
+  onmouseover="this.style.transform='scale(1.1)'" onmouseout="this.style.transform='scale(1)'">🐛</button>
+
+<div id="debugPanel" style="position:fixed;bottom:72px;left:14px;z-index:150;background:var(--bg2);border:1px solid var(--bd);border-radius:10px;box-shadow:0 8px 32px rgba(0,0,0,.5);width:360px;max-width:calc(100vw - 28px);display:none;overflow:hidden;font-size:12px">
+  <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;background:var(--bg3);border-bottom:1px solid var(--bd)">
+    <b style="color:var(--tx)">🐛 وضعیت سیستم</b>
+    <div style="display:flex;gap:6px;align-items:center">
+      <span id="debugLive" style="font-size:10px;color:var(--gn);font-weight:800">● زنده</span>
+      <button onclick="toggleDebugPanel()" style="background:none;border:none;color:var(--tx2);cursor:pointer;font-size:16px;padding:0 4px">✕</button>
+    </div>
+  </div>
+  <div id="debugContent" style="padding:10px 12px;max-height:55vh;overflow-y:auto;font-family:ui-monospace,monospace;font-size:11px;line-height:1.7;color:var(--tx)">در حال بارگذاری...</div>
+  <div style="padding:8px 10px;border-top:1px solid var(--bd);background:var(--bg3);display:flex;gap:6px">
+    <button class="btn" style="flex:1;font-size:11px;padding:6px" onclick="debugClearAll()">🗑 پاک کردن</button>
+    <button class="btn" style="flex:1;font-size:11px;padding:6px" onclick="debugQuickTest()">⚡ تست سریع</button>
+  </div>
+</div>
+
+<!-- ═══ Lab Modal ═══ -->
+<div class="lab-overlay" id="labModal" onclick="if(event.target===this)closeLab()">
+  <div class="lab" onclick="event.stopPropagation()">
+    <div class="lab-head">
+      <h2 id="labTitle">🔬 آزمایشگاه پیش‌بینی</h2>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <select id="labTF" onchange="labRun()" style="padding:5px 8px;border-radius:5px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);font-weight:700;font-family:inherit">
+          <option value="1m">1m</option>
+          <option value="3m">3m</option>
+          <option value="5m">5m</option>
+          <option value="15m" selected>15m</option>
+          <option value="30m">30m</option>
+          <option value="1h">1H</option>
+          <option value="4h">4H</option>
+          <option value="1d">1D</option>
+        </select>
+        <button class="lab-run" onclick="labRun()">🔬 اجرای موتورها</button>
+        <button class="lab-run" onclick="openWalkForwardPanel()" style="background:#1a3a5c">📊 Walk-forward</button>
+        <button id="strictQualityBtn" class="lab-run" onclick="toggleStrictQuality(); refreshMetaStatus && refreshMetaStatus();" style="background:#2a2030" title="حالت کیفیت سخت‌گیرانه">Strict OFF</button>
+        <span id="strictQualityBadge" style="display:none;font-size:10px;padding:2px 6px;border-radius:4px;background:#5c1a2a;color:#ffb4b4;font-weight:700">STRICT</span>
+        <button class="modal-close" onclick="closeLab()">بستن ✕</button>
+      </div>
+    </div>
+    <div class="lab-body">
+      <div class="lab-col">
+        <div class="lab-sec">
+          <h3>موتورهای فعال</h3>
+          <div id="labEngines">—</div>
+        </div>
+        <div class="lab-sec">
+          <h3>⚙️ تنظیمات سیگنال</h3>
+          <div class="cfg-row"><span>حداقل توافق</span><input type="number" id="labMinAgree" value="0.50" min="0.40" max="0.95" step="0.05"/></div>
+          <div class="cfg-row"><span>حداقل احتمال</span><input type="number" id="labMinProb" value="0.52" min="0.50" max="0.95" step="0.01"/></div>
+          <div class="cfg-row"><span>افق کندل</span><input type="number" id="labHorizon" value="8" min="1" max="24" step="1"/></div>
+        </div>
+        <div class="lab-sec">
+          <h3>کیفیت داده</h3>
+          <div id="labDataQuality" class="eng-card" style="font-size:11px">—</div>
+        </div>
+      </div>
+      <div class="lab-col">
+        <div id="labChart"></div>
+        <div class="lab-sec" style="margin-top:10px">
+          <h3>پیش‌بینی OHLC (افق آینده)</h3>
+          <table class="lab-table">
+            <thead><tr><th>#</th><th>O</th><th>H</th><th>L</th><th>C</th><th>جهت</th></tr></thead>
+            <tbody id="labOHLC"></tbody>
+          </table>
+        </div>
+        <div class="lab-sec" style="margin-top:10px">
+          <h3>🎯 نواحی لیکوییدیشن (Liquidation Zones)</h3>
+          <table class="lab-table" id="labLiqTable">
+            <thead>
+              <tr>
+                <th>نوع</th>
+                <th>قیمت</th>
+                <th>فاصله</th>
+                <th>حجم (USD)</th>
+                <th>قدرت</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td colspan="5" style="text-align:center; opacity:0.6;">در انتظار داده...</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="lab-note" id="labDisclaimer">
+          اطمینان = امتیاز ۰–۱۰۰ (توافق+روند+OOS). امتیاز مدل در جهت سیگنال کالیبره‌نشده است. OOS از Walk-forward واقعی می‌آید — تضمین سود نیست.
+        </div>
+      </div>
+      <div class="lab-col">
+        <div id="labSignal" class="sig-box HOLD">
+          <div class="sig-label">HOLD</div>
+          <div class="sig-meta">در انتظار اجرا</div>
+        </div>
+        <div class="lab-sec" id="metaStatusSec">
+          <h3>🧠 Meta-Ensemble Status</h3>
+          <div id="metaStatusBox" class="eng-card" style="font-size:11px;line-height:1.55;padding:10px 12px">
+            <div>وضعیت: <b id="metaReady">—</b></div>
+            <div>OOS Precision: <b id="metaOosPrec">—</b></div>
+            <div>نمونه‌های OOS: <b id="metaOosN">—</b></div>
+            <div>یادگیری آنلاین: <b id="metaOnlineN">—</b></div>
+            <div style="margin-top:6px;opacity:.75;font-size:10px" id="metaGateHint">Gate: precision ≥ 54.5٪</div>
+            <div style="margin-top:4px;font-size:10px" id="strictStatusLine">Strict Quality: <b id="strictStatusVal">OFF</b></div>
+            <button onclick="refreshMetaStatus()" style="margin-top:8px;padding:4px 10px;font-size:11px;border-radius:5px;border:1px solid var(--bd);background:var(--bg2,#1a2030);color:var(--tx);cursor:pointer">بروزرسانی وضعیت</button>
+          </div>
+        </div>
+        <div class="lab-sec">
+          <h3>معیارهای Walk-Forward</h3>
+          <div class="lab-metrics" id="labMetrics"></div>
+        </div>
+        <div class="lab-sec">
+          <h3>📜 دفتر پیش‌بینی</h3>
+          <table class="lab-table">
+            <thead><tr><th>زمان</th><th>سیگنال</th><th>احتمال</th><th>نتیجه</th></tr></thead>
+            <tbody id="labLedger"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+
+<!-- ═══ Walk-forward Backtesting & Leakage Control ═══ -->
+<div class="lab-overlay" id="wfModal" style="display:none" onclick="if(event.target===this)closeWalkForwardPanel()">
+  <div class="lab" onclick="event.stopPropagation()" style="max-width:980px;width:95vw;max-height:92vh;overflow:auto">
+    <div class="lab-head">
+      <h2>📊 Walk-forward Backtesting &amp; Leakage Control</h2>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <button class="lab-run" onclick="executeWalkForwardFromUI()">▶ اجرای Walk-forward</button>
+        <button class="modal-close" onclick="closeWalkForwardPanel()">بستن ✕</button>
+      </div>
+    </div>
+    <div class="lab-body" style="display:block">
+      <div class="lab-sec" style="margin-bottom:12px">
+        <h3>تنظیمات آزمایش</h3>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;font-size:12px">
+          <label>تایم‌فریم
+            <select id="wfTF" style="width:100%;padding:6px;border-radius:6px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);font-weight:700">
+              <option value="1m">1m</option>
+              <option value="3m">3m</option>
+              <option value="5m">5m</option>
+              <option value="15m" selected>15m</option>
+              <option value="30m">30m</option>
+              <option value="1h">1h</option>
+              <option value="4h">4h</option>
+              <option value="1d">1d</option>
+            </select>
+          </label>
+          <label>افق (کندل)
+            <input id="wfHorizon" type="number" value="1" min="1" max="20" style="width:100%;padding:6px;border-radius:6px;border:1px solid var(--bd);background:var(--bg);color:var(--tx)"/>
+          </label>
+          <label>طول Train
+            <input id="wfTrain" type="number" value="60" min="40" max="200" style="width:100%;padding:6px;border-radius:6px;border:1px solid var(--bd);background:var(--bg);color:var(--tx)"/>
+          </label>
+          <label>طول Test
+            <input id="wfTest" type="number" value="12" min="5" max="50" style="width:100%;padding:6px;border-radius:6px;border:1px solid var(--bd);background:var(--bg);color:var(--tx)"/>
+          </label>
+          <label>گام (Step)
+            <input id="wfStep" type="number" value="12" min="1" max="50" style="width:100%;padding:6px;border-radius:6px;border:1px solid var(--bd);background:var(--bg);color:var(--tx)"/>
+          </label>
+        </div>
+        <div id="wfStatus" style="margin-top:8px;font-size:12px;font-weight:700;color:var(--tx2)">آماده اجرا</div>
+      </div>
+      <div class="lab-sec">
+        <h3>نتایج خارج از نمونه + ممیزی نشت</h3>
+        <div id="wfResults" style="font-size:12px">
+          <div style="opacity:.7">روی «اجرای Walk-forward» بزن. ترتیب زمانی حفظ می‌شود؛ بدون shuffle.</div>
+        </div>
+      </div>
+      <div class="lab-note" style="margin-top:12px">
+        این بخش ارزیابی <b>خارج از نمونه</b> روی سیگنال heuristic ترمینال است.
+        Diffusion Transformer هنوز در این نسخه پیاده‌سازی نشده و اینجا ادعا نمی‌شود.
+        نتیجه مثبت ≠ سود آینده. Baseline برای سنجش لبه واقعی نمایش داده می‌شود.
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ رادار نوسان ═══ -->
+<button id="volRadarBtn" onclick="toggleVolRadar()" title="رادار نوسان (F10)"
+  style="position:fixed;bottom:14px;left:72px;z-index:150;width:46px;height:46px;border-radius:50%;background:var(--bg3);color:var(--tx);border:2px solid var(--yl);font-size:22px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.4);transition:transform .15s"
+  onmouseover="this.style.transform='scale(1.1)'" onmouseout="this.style.transform='scale(1)'">
+  📡
+  <span id="volRadarLamp" style="position:absolute;top:-2px;right:-2px;width:12px;height:12px;border-radius:50%;background:var(--tx3);border:2px solid var(--bg)"></span>
+</button>
+
+<div class="vol-radar" id="volRadar" style="bottom:72px;left:14px;display:none">
+  <div class="vr-head">
+    <span class="vr-lamp" id="volLamp"></span>
+    <span class="vr-title">📡 رادار نوسان</span>
+    <span class="vr-badge" id="volBadge">اسکن…</span>
+    <span class="vr-toggle" onclick="toggleVolRadar()" title="بستن">✕</span>
+  </div>
+  <div class="vr-body" id="volBody">
+    <select class="vr-select" id="volSelect" onchange="onVolSelect()">
+      <option>در حال بارگذاری…</option>
+    </select>
+    <div class="vr-meta" id="volMeta">در حال پایش بازار…</div>
+    <div class="vr-actions">
+      <button onclick="volScanNow()">🔄 اسکن فوری</button>
+      <button onclick="volTradeSelected()">⚡ معامله این نماد</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ هشدار سیگنال ═══ -->
+<div class="sig-alert" id="sigAlert">
+  <div id="sigAlertTitle">⚠ سیگنال در حال تغییر</div>
+  <div class="cd" id="sigAlertCD">02:00</div>
+  <div class="fromto" id="sigAlertBody">—</div>
+</div>
+
+<!-- ═══ Position Drawer ═══ -->
+<div class="drawer" id="drawer">
+  <div class="drawer-head">
+    <h3>مدیریت پوزیشن · <span id="drawerSym">BTCUSDT</span></h3>
+    <button class="modal-close" onclick="closeDrawer()">✕</button>
+  </div>
+  <div class="drawer-body">
+    <div class="cd-grid">
+      <div class="cd-item"><div class="lb">جهت</div><div class="vl" id="drawerSide">—</div></div>
+      <div class="cd-item"><div class="lb">مقدار</div><div class="vl" id="drawerQty">—</div></div>
+      <div class="cd-item"><div class="lb">ورود</div><div class="vl" id="drawerEntry">—</div></div>
+      <div class="cd-item"><div class="lb">مارک</div><div class="vl" id="drawerMark">—</div></div>
+      <div class="cd-item"><div class="lb">اهرم</div><div class="vl" id="drawerLev">—</div></div>
+      <div class="cd-item"><div class="lb">PnL</div><div class="vl" id="drawerPnl">—</div></div>
+      <div class="cd-item"><div class="lb">ROE%</div><div class="vl" id="drawerRoe">—</div></div>
+    </div>
+
+    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--bd)">
+      <div class="fg">
+        <label>Take Profit (قیمت)</label>
+        <input type="number" id="drawerTP" step="any" placeholder="اختیاری" />
+      </div>
+      <div class="fg">
+        <label>Stop Loss (قیمت)</label>
+        <input type="number" id="drawerSL" step="any" placeholder="اختیاری" />
+      </div>
+      <button class="btn btn-gn" id="drawerApplyTPSL" style="width:100%;padding:10px;font-weight:800">ذخیره TP/SL</button>
+    </div>
+  </div>
+  <div class="drawer-foot">
+    <button class="btn" id="drawerPartialBtn" style="flex:1">بستن جزئی</button>
+    <button class="btn btn-rd" id="drawerCloseBtn" style="flex:1">بستن کامل</button>
+  </div>
+</div>
+
+<!-- اعلام خطر روند بزرگ -->
+<div id="trendAlert" class="trend-alert" aria-live="assertive">
+  <span class="ta-icon">⚡</span>
+  <span class="ta-text" id="trendAlertText">—</span>
+</div>
+
+<div class="toast" id="toast"></div>
+
+
+<!-- Research Worker -->
+<div class="lab-overlay" id="researchModal" style="display:none" onclick="if(event.target===this)closeResearchPanel()">
+  <div class="lab-modal" style="max-width:920px;max-height:90vh;overflow:auto" onclick="event.stopPropagation()">
+    <div class="lab-head">
+      <h2>کارگر پژوهشی هوش مصنوعی · فاز ۱</h2>
+      <div>
+        <button class="lab-run" id="btnRwRefresh" onclick="typeof refreshResearchUI==='function'&&refreshResearchUI()">به‌روزرسانی</button>
+        <button class="modal-close" onclick="closeResearchPanel()">بستن ✕</button>
+      </div>
+    </div>
+    <div style="padding:12px 16px">
+      <div id="rwStatus" style="font-size:12px;font-weight:700;margin-bottom:10px;color:var(--tx2)">—</div>
+      <div class="rw-grid">
+        <div>
+          <h3 style="margin:0 0 8px">کتابخانه دانش</h3>
+          <div id="rwLibrary"></div>
+        </div>
+        <div>
+          <h3 style="margin:0 0 8px">استراتژی‌ها / فرضیه‌ها</h3>
+          <div id="rwStrategies"></div>
+          <h3 style="margin:16px 0 8px">آزمایش</h3>
+          <div id="rwExperiment"><div style="opacity:.7;font-size:12px">آزمایش واقعی روی کندل‌های فعلی — بدون نتیجه جعلی</div></div>
+        </div>
+      </div>
+      <p style="font-size:11px;opacity:.7;margin-top:12px">اصل: هیچ روشی به‌خاطر شهرت پذیرفته نمی‌شود. فقط آزمایش خارج‌از‌نمونه + هزینه + کنترل نشت.</p>
+    </div>
+  </div>
+</div>
+
+
+<!-- کارآگاه سیستم -->
+<div class="lab-overlay" id="detectiveModal" style="display:none" onclick="if(event.target===this)closeDetectivePanel()">
+  <div class="lab-modal" style="max-width:720px;max-height:88vh;overflow:auto" onclick="event.stopPropagation()">
+    <div class="lab-head">
+      <h2>کارآگاه سیستم · نظارت کیفیت</h2>
+      <div>
+        <button class="lab-run" onclick="runDetectiveAudit();renderDetectivePanel()">ممیزی الآن</button>
+        <button class="lab-run" onclick="downloadIntegrityReport()" style="background:#0d47a1">گزارش TXT</button>
+        <button class="lab-run" onclick="exportLearningLog()" style="background:#1a3a5c">دانلود آموزش‌ها</button>
+        <button class="lab-run" onclick="clearDetectiveIssues()" style="background:#5c1a1a">پاک کردن لیست</button>
+        <button class="modal-close" onclick="closeDetectivePanel()">بستن ✕</button>
+      </div>
+    </div>
+    <div style="padding:12px 16px">
+      <div id="detStatusLine" style="font-size:12px;font-weight:700;margin-bottom:10px;color:var(--tx2)">—</div>
+      <p style="font-size:12px;opacity:.85;line-height:1.5">کارآگاه مسئول تذکر نقایص است: یادگیری ضعیف، بک‌تست مشکوک، داده ناکافی، توابع لودنشده. چراغ سبز=سالم · زرد=هشدار · قرمز=بحرانی.</p>
+      <div id="detIssues"></div>
+    </div>
+  </div>
+</div>
+
+<!-- PERF قبل از ماژول‌ها -->
+<script>
+window.__TABDEAL_PERF = {
+  GAP_MS: 10000,
+  GAP_HIDDEN_MS: 60000,
+  POP_SIZE: 12,
+  SCAN_GAP_MS: 15000,
+  ROUND_PAUSE_MS: 30000,
+  VOL_MS: 60000
+};
+</script>
+<script type="module" src="js/main.js?v=1204-of2"></script>
+
+<!-- 🆕 منوی VETO (شیشه‌ای) -->
+<div id="vetoMenu" class="veto-menu" style="display:none">
+  <div class="veto-menu-head">
+    <span>🛡️ فیلترهای وتو</span>
+    <button type="button" onclick="window.closeVetoMenu && window.closeVetoMenu()"
+      style="background:none;border:none;color:#c4b5fd;font-size:16px;cursor:pointer;padding:0 4px">✕</button>
+  </div>
+  <div class="veto-menu-body" id="vetoMenuBody">
+    <!-- با JS پر می‌شود -->
+  </div>
+  <div class="veto-menu-foot">
+    <button type="button" class="veto-btn-mini" onclick="window.vetoAllOff && window.vetoAllOff()">همه خاموش</button>
+    <button type="button" class="veto-btn-mini on" onclick="window.vetoAllOn && window.vetoAllOn()">همه روشن</button>
+  </div>
+</div>
+
+<!-- 🆕 منوی UI ON -->
+<div id="uiOnMenu" class="mini-menu">
+  <div class="mini-menu-head">
+    <span>🟢 وضعیت UI</span>
+    <button onclick="document.getElementById('uiOnMenu').style.display='none'">✕</button>
+  </div>
+  <div class="mini-menu-body">
+    <div>سیستم رابط کاربری فعال است.</div>
+    <div style="margin-top:8px;">
+      وضعیت فعلی: <span class="mini-badge on">ON</span>
+    </div>
+  </div>
+</div>
+
+<!-- 🆕 منوی TEST NO -->
+<div id="testNoMenu" class="mini-menu">
+  <div class="mini-menu-head">
+    <span>🔴 وضعیت تست</span>
+    <button onclick="document.getElementById('testNoMenu').style.display='none'">✕</button>
+  </div>
+  <div class="mini-menu-body">
+    <div>وضعیت تست خودکار بازار.</div>
+    <div style="margin-top:8px;">
+      وضعیت فعلی: <span class="mini-badge off">NO TRADE</span>
+    </div>
+  </div>
+</div>
+
+<!-- 🆕 اسکریپت‌های منوی وتو -->
+<script type="module">
+  import './js/lab/veto-ui.js';
+</script>
+
+<!-- 🆕 اسکریپت داشبورد آمار -->
+<script type="module">
+  import './js/bot-stats-dashboard.js';
+</script>
+
+<!-- مودال API غیرفعال -->
+<div class="lab-overlay" id="apiConnectModal" style="display:none!important;pointer-events:none;visibility:hidden" onclick="if(event.target===this)closeApiConnectPanel()">
+  <div class="lab-modal" style="max-width:420px" onclick="event.stopPropagation()">
+    <div class="lab-head">
+      <h2>🔌 اتصال API · تب‌دیل</h2>
+      <button class="modal-close" onclick="closeApiConnectPanel()">بستن ✕</button>
+    </div>
+    <div style="padding:16px;display:flex;flex-direction:column;gap:12px">
+      <p style="font-size:12px;color:#9ab;margin:0;line-height:1.5">کلید و Secret فیوچرز را از پنل تب‌دیل وارد کن. پروکسی محلی (پورت 8787) باید روشن باشد.</p>
+      <label style="font-size:12px;color:#9ab;display:flex;flex-direction:column;gap:4px">API Key
+        <input type="password" id="apiKeyModal" placeholder="API Key" autocomplete="off"
+          style="background:#0a1018;border:1px solid #2a3a50;color:#e8eef7;border-radius:8px;padding:10px;font-size:14px" />
+      </label>
+      <label style="font-size:12px;color:#9ab;display:flex;flex-direction:column;gap:4px">API Secret
+        <input type="password" id="apiSecretModal" placeholder="API Secret" autocomplete="off"
+          style="background:#0a1018;border:1px solid #2a3a50;color:#e8eef7;border-radius:8px;padding:10px;font-size:14px" />
+      </label>
+      <button type="button" id="apiSaveBtn" onclick="saveApiKeysFromModal()"
+        style="background:#3a4555;color:#fff;font-weight:700;padding:11px;border-radius:8px;border:none;cursor:pointer">💾 ذخیره API</button>
+      <button type="button" id="apiConnectBtn" onclick="connectAPIFromModal()"
+        style="background:#1b5e20;color:#fff;font-weight:800;padding:12px;border-radius:8px;border:none;cursor:pointer;font-size:15px">🔌 اتصال API</button>
+      <p id="apiModalHint" style="font-size:11px;color:#7dffa6;margin:0;min-height:16px"></p>
+    </div>
+  </div>
+</div>
+
+
+<script>
+(function(){
+  function killBars(){
+    document.querySelectorAll('#advTestBadge,#aiOpsBadge,#advTestBadge_DISABLED,#aiOpsBadge_DISABLED').forEach(function(e){ e.remove(); });
+    // هر دکمه‌ای که متنش TEST · یا AI · باشد و داخل header باشد
+    try {
+      document.querySelectorAll('header button, header span, body > button, body > span').forEach(function(el){
+        var t = (el.textContent || '').trim();
+        if (/^TEST\s*·/.test(t) || /^AI\s*·\s*(GO|ON|…)/.test(t)) {
+          if (el.id === 'btnAIOps' || el.id === 'btnTestNoMenu' || el.id === 'btnAdvanced') return;
+          el.remove();
+        }
+      });
+    } catch(e) {}
+  }
+  killBars();
+  setInterval(killBars, 800);
+  document.addEventListener('DOMContentLoaded', killBars);
+  window.addEventListener('load', killBars);
+})();
+</script>
+
+<script type="module" src="js/lab/orderflow/of-boot.js?v=8"></script>
+
+<script>
+(function(){
+  window.toggleToolsDropdown = function(ev){
+    if(ev){ ev.preventDefault(); ev.stopPropagation(); }
+    var p = document.getElementById('toolsDropdownPanel');
+    if(!p) return;
+    p.style.display = (p.style.display === 'flex') ? 'none' : 'flex';
+  };
+  window.closeToolsDropdown = function(){
+    var p = document.getElementById('toolsDropdownPanel');
+    if(p) p.style.display = 'none';
+  };
+  document.addEventListener('click', function(e){
+    var wrap = document.getElementById('toolsDropdown');
+    var p = document.getElementById('toolsDropdownPanel');
+    if(!wrap || !p || p.style.display==='none') return;
+    if(wrap.contains(e.target)) return;
+    p.style.display = 'none';
+  });
+})();
+</script>
+
+</body>
+</html>
+
+
+
+================================================================================
+FILE: js\api\tabdeal-account.js
+SIZE: 9359
+SHA256: 4F031E98005CE7D6767688061A51401FAB8A8E1F1480B6895F0B56F98E090F17
+================================================================================
+/**
+ * js/api/tabdeal-account.js
+ * Tabdeal Pro Terminal — موجودی + پوزیشن از Tabdeal
+ *
+ * ⚠️ نکته مهم:
+ * Tabdeal endpoint های /r/fapi/v1/balance و /r/fapi/v1/positionRisk ندارند (404).
+ * فقط /r/fapi/v3/account معتبر است و همان موجودی و پوزیشن‌ها را برمی‌گرداند.
+ */
+
+import { S } from '../core/state.js';
+import { tdSigned, TD } from './tabdeal-client-v2.js';
+
+// ─── فیلتر نام دارایی‌های معتبر ───
+function isRealAssetName(name) {
+  if (!name) return false;
+  const a = String(name).toUpperCase().trim();
+  const BAD = /^(MAKER|TAKER|COMMISSION|UPDATE|TIME|UID|ID|STATUS|TYPE|LEVEL|PERMISSION|CAN[A-Z]+|FEE|RATE|MARGIN|LEVERAGE|POSITION|TRADE|DEPOSIT|WITHDRAW|ACCOUNT|TOTAL|AVAILABLE|WALLET|CROSS|ISOLATED|MAX|MIN|FLAG|MODE|BOOLEAN|TRUE|FALSE|NULL|UNDEFINED|SUCCESS|CODE|MSG|MESSAGE|ERROR|RESULT|DATA|LIST)/i;
+  if (BAD.test(a)) return false;
+  if (/^\d+$/.test(a)) return false;
+  if (!/^[A-Z][A-Z0-9]{1,11}$/.test(a)) return false;
+  return true;
+}
+
+// ─── لیست دارایی‌های Tabdeal (اختیاری) ───
+let assetWhitelist = null;
+export async function loadAssetsWhitelist() {
+  // Tabdeal endpoint /r/fapi/v1/assets ندارد (404)
+  console.log('ℹ️ [assets] Tabdeal assets endpoint نداره — skip');
+  return null;
+}
+
+// ─── استخراج USDT از پاسخ ───
+function pickBal(row) {
+  return row.availableBalance ?? row.available ?? row.crossWalletBalance ??
+         row.walletBalance ?? row.balance ?? row.free ?? row.amount ??
+         row.equity ?? 0;
+}
+
+// ─── همگام‌سازی پوزیشن لایو از Tabdeal ───
+function importLivePositions(rows) {
+  if (!Array.isArray(rows) || !rows.length) return;
+  if (!Array.isArray(S.positions)) S.positions = [];
+  const live = [];
+  rows.forEach(r => {
+    const amt = parseFloat(r.positionAmt ?? r.positionAmount ?? r.qty ?? 0) || 0;
+    if (Math.abs(amt) < 1e-12) return;
+    const sym = String(r.symbol || '').toUpperCase();
+    if (!sym) return;
+    live.push({
+      id: 'LIVE_' + sym + '_' + (amt > 0 ? 'L' : 'S'),
+      symbol: sym,
+      qty: amt,
+      entry: parseFloat(r.entryPrice || r.avgPrice || 0) || 0,
+      leverage: parseFloat(r.leverage || 10) || 10,
+      margin: Math.abs(amt * parseFloat(r.entryPrice || 0)) / (parseFloat(r.leverage || 10) || 10),
+      liquidationPrice: parseFloat(r.liquidationPrice || 0) || null,
+      live: true,
+      openedAt: Date.now()
+    });
+  });
+  if (live.length) {
+    const local = S.positions.filter(p => !p.live && !String(p.id || '').startsWith('LIVE_'));
+    S.positions = local.concat(live);
+    console.log('[account] live positions:', live.length);
+  }
+}
+
+// ─── پردازش حساب ───
+function processAccount(acc, source) {
+  if (!acc) return false;
+  if (!S.assets) S.assets = {};
+  let found = false;
+
+  function put(asset, free, locked, src, extra) {
+    if (assetWhitelist && !assetWhitelist.has(asset)) return;
+    if (!isRealAssetName(asset)) return;
+
+    const a = String(asset).toUpperCase().trim();
+    const f = parseFloat(String(free ?? 0).replace(/,/g, '')) || 0;
+    const l = parseFloat(String(locked ?? 0).replace(/,/g, '')) || 0;
+
+    if (!S.assets[a]) {
+      S.assets[a] = { free: 0, locked: 0, total: 0, spot: 0, futures: 0 };
+    }
+    const x = S.assets[a];
+
+    if (extra && typeof extra === 'object') {
+      ['walletBalance', 'availableBalance', 'crossWalletBalance', 'marginBalance', 'unrealizedProfit']
+        .forEach(k => {
+          if (extra[k] != null) {
+            const n = parseFloat(extra[k]);
+            if (!isNaN(n)) x[k] = n;
+          }
+        });
+    }
+
+    if (src === 'futures') {
+      if (f > 0 || x.futures === 0) x.futures = f;
+    } else if (src === 'spot') {
+      if (f > 0 || x.spot === 0) x.spot = f;
+    } else {
+      if (f > 0) x.free = Math.max(x.free || 0, f);
+    }
+
+    const spotN = Number(x.spot) || 0;
+    const futN  = Number(x.futures) || 0;
+    if (src === 'spot' || src === 'futures') {
+      x.free = spotN + futN;
+    }
+    x.total = (Number(x.free) || 0) + (Number(x.locked) || 0);
+    if (x.total > 0 || x.free > 0) found = true;
+  }
+
+  function walk(obj, src) {
+    if (!obj) return;
+    if (Array.isArray(obj)) {
+      obj.forEach(row => {
+        if (!row || typeof row !== 'object') return;
+        const asset = row.asset || row.coin || row.currency || row.assetName;
+        if (!asset) return;
+        put(asset, pickBal(row), row.locked ?? row.freeze ?? 0, src, row);
+      });
+      return;
+    }
+    if (typeof obj !== 'object') return;
+
+    if (Array.isArray(obj.assets)) walk(obj.assets, src);
+    if (Array.isArray(obj.balances)) walk(obj.balances, src);
+    if (Array.isArray(obj.data)) walk(obj.data, src);
+    if (obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)) walk(obj.data, src);
+    if (Array.isArray(obj.list)) walk(obj.list, src);
+
+    // پوزیشن‌ها — از همان پاسخ account
+    if (Array.isArray(obj.positions)) {
+      importLivePositions(obj.positions);
+    }
+
+    // فیلد مستقیم موجودی
+    if (obj.availableBalance != null || obj.totalWalletBalance != null) {
+      const u = obj.availableBalance ?? obj.maxWithdrawAmount ?? obj.totalWalletBalance;
+      if (u != null) put('USDT', u, 0, src || 'futures');
+    }
+
+    // فلت
+    Object.keys(obj).forEach(k => {
+      if (['assets','balances','data','list','positions','canTrade','canDeposit','canWithdraw',
+           'feeTier','updateTime','makerCommission','takerCommission'].includes(k)) return;
+      if (!isRealAssetName(k)) return;
+      const item = obj[k];
+      if (typeof item === 'number' || typeof item === 'string') {
+        const n = parseFloat(item);
+        if (!isNaN(n)) put(k, n, 0, src);
+      } else if (item && typeof item === 'object') {
+        put(k, pickBal(item), item.locked ?? 0, src);
+      }
+    });
+  }
+
+  walk(acc, source);
+
+  // مجوزهای ترید
+  if (acc && typeof acc === 'object') {
+    if (!S.permissions) S.permissions = {};
+    if (acc.canTrade != null) S.permissions.canTrade = !!acc.canTrade;
+    if (acc.canDeposit != null) S.permissions.canDeposit = !!acc.canDeposit;
+    if (acc.canWithdraw != null) S.permissions.canWithdraw = !!acc.canWithdraw;
+    if (acc.data && typeof acc.data === 'object') {
+      if (acc.data.canTrade != null) S.permissions.canTrade = !!acc.data.canTrade;
+      if (acc.data.canDeposit != null) S.permissions.canDeposit = !!acc.data.canDeposit;
+      if (acc.data.canWithdraw != null) S.permissions.canWithdraw = !!acc.data.canWithdraw;
+    }
+  }
+
+  // اطمینان از USDT
+  if (S.assets.USDT) {
+    const x = S.assets.USDT;
+    const mx = Math.max(
+      Number(x.free) || 0,
+      Number(x.total) || 0,
+      Number(x.spot) || 0,
+      Number(x.futures) || 0,
+      Number(x.availableBalance) || 0
+    );
+    if (!x.futures || x.futures === 0) x.futures = mx;
+    if (!x.spot || x.spot === 0) x.spot = mx;
+    x.free = Math.max(x.free || 0, mx);
+    x.total = x.free + (Number(x.locked) || 0);
+  }
+
+  return found;
+}
+
+// ─── Refresh Account ───
+export async function refreshAccount() {
+  if (!TD.connected) throw new Error('اتصال API برقرار نیست');
+
+  S.assets = {};
+  let ok = false;
+  let fapiOk = false;
+  const errors = [];
+
+  // ═══ فقط endpoint معتبر Tabdeal ═══
+  // GET /r/fapi/v3/account  → موجودی + پوزیشن‌ها + مجوزها
+
+  // ۱) حساب فیوچرز (منبع اصلی همه داده‌ها)
+  try {
+    const res = await tdSigned('GET', '/r/fapi/v3/account', {});
+    console.log('[account] /r/fapi/v3/account',
+      res && (res.canTrade != null ? 'canTrade=' + res.canTrade : typeof res));
+
+    if (processAccount(res, 'futures')) {
+      ok = true;
+      fapiOk = true;
+    }
+
+    // پوزیشن‌های باز از پاسخ account
+    if (res && Array.isArray(res.positions)) {
+      importLivePositions(res.positions);
+    }
+
+    // مجوزها
+    if (res && typeof res === 'object') {
+      S.permissions = S.permissions || {};
+      if (res.canTrade != null) S.permissions.canTrade = !!res.canTrade;
+    }
+  } catch (e) {
+    errors.push('v3/account: ' + String(e.message || e));
+    console.warn('[account] v3 fail', e.message || e);
+  }
+
+  // ۲) Spot — اختیاری، خطا را نادیده بگیر
+  try {
+    const res = await tdSigned('GET', '/r/api/v1/account', {});
+    if (processAccount(res, 'spot')) ok = true;
+  } catch (e) { /* silent */ }
+
+  // ─── محاسبه نهایی Futures Avail برای USDT ───
+  const u = S.assets.USDT || {};
+  const fut = Math.max(
+    Number(u.futures) || 0,
+    Number(u.availableBalance) || 0,
+    Number(u.walletBalance) || 0,
+    Number(u.crossWalletBalance) || 0,
+    Number(u.marginBalance) || 0
+  );
+  const spot = Number(u.spot) || 0;
+  if (fut > 0 || spot > 0) {
+    u.futures = Math.max(Number(u.futures) || 0, fut);
+    u.free = (Number(u.futures) || 0) + spot;
+    u.total = u.free + (Number(u.locked) || 0);
+    S.assets.USDT = u;
+  }
+
+  if (!ok && fapiOk) ok = true;
+
+  return {
+    ok: true,
+    futures: fapiOk,
+    usdt: u,
+    errors,
+    soft: !fapiOk
+  };
+}
+
+// ─── API exports ───
+Object.assign(window, {
+  tdRefreshAccount: refreshAccount
+});
+
+
+================================================================================
+FILE: js\api\tabdeal-client.js
+SIZE: 4640
+SHA256: B86DDCDCAB2411A8786DB90C6A740A1B697E200C5F68356CE540CD70038F6FCF
+================================================================================
+/**
+ * js/api/tabdeal-client.js
+ * Tabdeal Pro Terminal — کلاینت API (فقط از پروکسی)
+ * 
+ * ⚠️ Tabdeal CORS رو برای هدر x-mbx-apikey بلاک می‌کنه
+ * پس فقط از پروکسی محلی استفاده می‌کنیم
+ */
+
+const PROXY_BASE = 'http://127.0.0.1:8787';
+
+const TD = {
+  base: PROXY_BASE,
+  activeBase: PROXY_BASE,
+  connected: false,
+  lastError: null,
+  keys: { key: '', secret: '' }
+};
+
+// ─── کلیدها ───
+export function saveKeys() {
+  try {
+    localStorage.setItem('td_api_key', TD.keys.key);
+    localStorage.setItem('td_api_secret', TD.keys.secret);
+    return true;
+  } catch (e) { return false; }
+}
+
+export function loadKeys() {
+  try {
+    TD.keys.key = localStorage.getItem('td_api_key') || '';
+    TD.keys.secret = localStorage.getItem('td_api_secret') || '';
+    return TD.keys;
+  } catch (e) {
+    return { key: '', secret: '' };
+  }
+}
+
+export function clearKeys() {
+  try {
+    localStorage.removeItem('td_api_key');
+    localStorage.removeItem('td_api_secret');
+    TD.keys = { key: '', secret: '' };
+  } catch (e) {}
+}
+
+export function setKeys(key, secret) {
+  TD.keys.key = (key || '').trim();
+  TD.keys.secret = (secret || '').trim();
+}
+
+// ─── HMAC SHA256 ───
+async function hmacSHA256(secret, message) {
+  const enc = new TextEncoder();
+  const cryptoKey = await crypto.subtle.importKey(
+    'raw', enc.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false, ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', cryptoKey, enc.encode(message));
+  return Array.from(new Uint8Array(sig))
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function buildQS(params) {
+  return Object.keys(params)
+    .filter(k => params[k] !== undefined && params[k] !== null && params[k] !== '')
+    .sort()
+    .map(k => encodeURIComponent(k) + '=' + encodeURIComponent(params[k]))
+    .join('&');
+}
+
+// ─── Signed Request (فقط از پروکسی) ───
+export async function tdSigned(method, path, params) {
+  if (!TD.keys.key || !TD.keys.secret) {
+    throw new Error('API Key/Secret تنظیم نشده');
+  }
+
+  params = Object.assign({}, params || {});
+  params.timestamp = Date.now();
+  Object.keys(params).forEach(k => {
+    if (params[k] === undefined || params[k] === null || params[k] === '') {
+      delete params[k];
+    }
+  });
+
+  const qs = buildQS(params);
+  const signature = await hmacSHA256(TD.keys.secret, qs);
+  const signed = qs + '&signature=' + signature;
+
+  // برای GET و DELETE، پارامترها در URL
+  // برای POST و PUT، در body
+  let url = PROXY_BASE + path;
+  const opt = {
+    method,
+    headers: { 'X-MBX-APIKEY': TD.keys.key }
+  };
+
+  if (method === 'GET' || method === 'DELETE') {
+    url += (path.includes('?') ? '&' : '?') + signed;
+  } else {
+    opt.headers['Content-Type'] = 'application/x-www-form-urlencoded';
+    opt.body = signed;
+  }
+
+  try {
+    const r = await fetch(url, opt);
+    const text = await r.text();
+    let data;
+    try { data = JSON.parse(text); } catch (e) { data = { raw: text }; }
+
+    if (!r.ok) {
+      const msg = (data && (data.msg || data.message || data.detail || data.code)) || ('HTTP ' + r.status);
+      throw new Error(String(msg));
+    }
+
+    if (data && typeof data === 'object' && !Array.isArray(data) &&
+        data.code != null && Number(data.code) !== 0 && data.msg) {
+      throw new Error(data.msg + ' (code ' + data.code + ')');
+    }
+
+    TD.activeBase = PROXY_BASE;
+    TD.lastError = null;
+    return data;
+  } catch (e) {
+    TD.lastError = String(e.message || e);
+    throw e;
+  }
+}
+
+// ─── Public Request (فقط از پروکسی) ───
+export async function tdPublic(path, params) {
+  const qs = params ? ('?' + buildQS(params)) : '';
+  const url = PROXY_BASE + path + qs;
+
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const data = await r.json();
+    TD.activeBase = PROXY_BASE;
+    return data;
+  } catch (e) {
+    TD.lastError = String(e.message || e);
+    throw e;
+  }
+}
+
+// ─── Ping ───
+export async function tdPing() {
+  try {
+    await tdPublic('/r/fapi/v1/ping');
+    return { ok: true, base: PROXY_BASE, type: 'fapi' };
+  } catch (e1) {
+    try {
+      await tdPublic('/r/api/v1/ping');
+      return { ok: true, base: PROXY_BASE, type: 'spot' };
+    } catch (e2) {
+      return { ok: false, error: String(e2.message || e2) };
+    }
+  }
+}
+
+export { TD };
+
+
+================================================================================
+FILE: js\api\tabdeal-client-v2.js
+SIZE: 6156
+SHA256: 14B08A59BE91798B729E568E4F4DDA6BB13A18187C95CD0AD3263FC351DF7836
+================================================================================
+/**
+ * js/api/tabdeal-client-v2.js
+ * Tabdeal Pro Terminal — کلاینت API (فقط از پروکسی)
+ * 
+ * ⚠️ Tabdeal CORS رو برای هدر x-mbx-apikey بلاک می‌کنه
+ * پس فقط از پروکسی محلی استفاده می‌کنیم
+ */
+
+const PROXY_BASE = 'http://127.0.0.1:8787';
+
+const TD = {
+  base: PROXY_BASE,
+  activeBase: PROXY_BASE,
+  connected: false,
+  lastError: null,
+  keys: { key: '', secret: '' }
+};
+
+// ─── کلیدها ───
+export function saveKeys() {
+  try {
+    localStorage.setItem('td_api_key', TD.keys.key);
+    localStorage.setItem('td_api_secret', TD.keys.secret);
+    return true;
+  } catch (e) { return false; }
+}
+
+export function loadKeys() {
+  try {
+    TD.keys.key = localStorage.getItem('td_api_key') || '';
+    TD.keys.secret = localStorage.getItem('td_api_secret') || '';
+    return TD.keys;
+  } catch (e) {
+    return { key: '', secret: '' };
+  }
+}
+
+export function clearKeys() {
+  try {
+    localStorage.removeItem('td_api_key');
+    localStorage.removeItem('td_api_secret');
+    TD.keys = { key: '', secret: '' };
+  } catch (e) {}
+}
+
+export function setKeys(key, secret) {
+  TD.keys.key = (key || '').trim();
+  TD.keys.secret = (secret || '').trim();
+}
+
+// ─── HMAC SHA256 ───
+async function hmacSHA256(secret, message) {
+  const enc = new TextEncoder();
+  const cryptoKey = await crypto.subtle.importKey(
+    'raw', enc.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false, ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', cryptoKey, enc.encode(message));
+  return Array.from(new Uint8Array(sig))
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function buildQS(params) {
+  return Object.keys(params)
+    .filter(k => params[k] !== undefined && params[k] !== null && params[k] !== '')
+    .sort()
+    .map(k => encodeURIComponent(k) + '=' + encodeURIComponent(params[k]))
+    .join('&');
+}
+
+// ─── Signed Request (فقط از پروکسی) ───
+export async function tdSigned(method, path, params, opts) {
+  if (!TD.keys.key || !TD.keys.secret) {
+    throw new Error('API Key/Secret تنظیم نشده');
+  }
+  opts = opts || {};
+  const retries = opts.retries != null ? opts.retries : 2;
+
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const p = Object.assign({}, params || {});
+      p.timestamp = Date.now();
+      if (p.recvWindow == null) p.recvWindow = 60000;
+      Object.keys(p).forEach(k => {
+        if (p[k] === undefined || p[k] === null || p[k] === '') delete p[k];
+      });
+
+      const qs = buildQS(p);
+      const signature = await hmacSHA256(TD.keys.secret, qs);
+      const signed = qs + '&signature=' + signature;
+
+      const url = PROXY_BASE + path + (method === 'GET' || method === 'DELETE'
+        ? (path.includes('?') ? '&' : '?') + signed
+        : '');
+
+      const opt = {
+        method,
+        headers: { 'X-MBX-APIKEY': TD.keys.key },
+        signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined
+      };
+      if (method === 'POST' || method === 'PUT') {
+        opt.headers['Content-Type'] = 'application/x-www-form-urlencoded';
+        opt.body = signed;
+      }
+
+      const r = await fetch(url, opt);
+      const text = await r.text();
+      let data;
+      try { data = JSON.parse(text); } catch (e) { data = { raw: text }; }
+
+      if (!r.ok) {
+        const msg = (data && (data.msg || data.message || data.detail || data.code)) || ('HTTP ' + r.status);
+        // timestamp drift → یک بار دوباره
+        if (/timestamp|recvWindow|ahead|behind/i.test(String(msg)) && attempt < retries) {
+          lastErr = new Error(String(msg));
+          await new Promise(res => setTimeout(res, 200));
+          continue;
+        }
+        throw new Error(String(msg));
+      }
+
+      if (data && typeof data === 'object' && !Array.isArray(data) &&
+          data.code != null && Number(data.code) !== 0 && data.msg) {
+        throw new Error(data.msg + ' (code ' + data.code + ')');
+      }
+
+      TD.activeBase = PROXY_BASE;
+      TD.lastError = null;
+      TD.connected = true;
+      return data;
+    } catch (e) {
+      lastErr = e;
+      TD.lastError = String(e.message || e);
+      if (attempt < retries && /Failed to fetch|NetworkError|timeout|AbortError/i.test(String(e.message || e))) {
+        await new Promise(res => setTimeout(res, 400 * (attempt + 1)));
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw lastErr || new Error('tdSigned failed');
+}
+
+// ─── Public Request (فقط از پروکسی) ───
+export async function tdPublic(path, params) {
+  const qs = params ? ('?' + buildQS(params)) : '';
+  const url = PROXY_BASE + path + qs;
+
+  try {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const data = await r.json();
+    TD.activeBase = PROXY_BASE;
+    return data;
+  } catch (e) {
+    TD.lastError = String(e.message || e);
+    throw e;
+  }
+}
+
+// ─── Ping ───
+export async function tdPing() {
+  // اول خود پروکسی زنده است؟
+  try {
+    const r = await fetch(PROXY_BASE + '/r/fapi/v1/ping', { method: 'GET', signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined });
+    if (r.ok || r.status === 200) {
+      return { ok: true, base: PROXY_BASE, type: 'fapi' };
+    }
+  } catch (e0) {}
+  const paths = ['/r/fapi/v1/ping', '/fapi/v1/ping', '/r/api/v1/ping', '/api/v1/ping'];
+  for (let i = 0; i < paths.length; i++) {
+    try {
+      await tdPublic(paths[i]);
+      return { ok: true, base: PROXY_BASE, type: paths[i].indexOf('fapi') >= 0 ? 'fapi' : 'spot', path: paths[i] };
+    } catch (e) {}
+  }
+  return {
+    ok: false,
+    error: 'پروکسی پاسخ نداد · در پوشه ترمینال اجرا کن: py proxy.py  (پورت 8787)'
+  };
+}
+
+/** تشخیص وضعیت پروکسی برای UI */
+export async function checkProxyHealth() {
+  try {
+    const p = await tdPing();
+    return p;
+  } catch (e) {
+    return { ok: false, error: String(e.message || e) };
+  }
+}
+
+export { TD };
+window.TD = TD;
+window.tdPing = tdPing;
+window.checkProxyHealth = checkProxyHealth;
+
+
+================================================================================
+FILE: js\api\tabdeal-market-v2.js
+SIZE: 4562
+SHA256: E340CAD3CA2D83574F41EE42DAEA4493089FDEC69F057DBAF647185F172C7628
+================================================================================
+/**
+ * js/api/tabdeal-market-v2.js
+ * Tabdeal Pro Terminal — داده بازار از Tabdeal
+ * 
+ * ⭐ فیوچرز: /r/fapi/v1/depth (limit مجاز)
+ * ⭐ اسپات: /r/api/v3/depth (limit مجاز)
+ */
+
+import { S } from '../core/state.js';
+import { fmt } from '../core/utils.js';
+import { tdPublic, TD } from './tabdeal-client-v2.js';
+
+// ─── کش نمادها ───
+let symbolMap = null;
+
+export async function loadSymbols() {
+  try {
+    let info = null;
+    try {
+      info = await tdPublic('/r/fapi/v1/exchangeInfo');
+    } catch (e) {
+      info = await tdPublic('/r/api/v1/exchangeInfo');
+    }
+    if (!info || !info.symbols) return null;
+
+    symbolMap = {};
+    info.symbols.forEach(sym => {
+      const name = sym.symbol || sym.name;
+      if (!name) return;
+      const parts = name.split('_');
+      const base = (parts[0] || '').toUpperCase();
+      const quote = (parts[1] || 'USDT').toUpperCase();
+      const binanceName = base + quote;
+
+      let tickSize = 0.01, stepSize = 0.0001;
+      if (sym.filters) {
+        const pf = sym.filters.find(f => f.filterType === 'PRICE_FILTER');
+        const lf = sym.filters.find(f => f.filterType === 'LOT_SIZE');
+        if (pf && pf.tickSize) tickSize = parseFloat(pf.tickSize);
+        if (lf && lf.stepSize) stepSize = parseFloat(lf.stepSize);
+      }
+
+      symbolMap[binanceName] = {
+        tabdealSymbol: name,
+        base, quote, tickSize, stepSize,
+        minQty: parseFloat(sym.minQty || 0) || stepSize,
+        minNotional: parseFloat(sym.minNotional || 0) || 1
+      };
+    });
+
+    TD._symbolMap = symbolMap;
+    // نمادهای رادار فقط پس از تأیید exchangeInfo فعال محسوب می‌شوند.
+    window.__TABDEAL_AVAILABLE_SYMBOLS = Object.keys(symbolMap);
+    window.__TABDEAL_SYMBOL_STATUS = {
+      available: Object.keys(symbolMap),
+      checkedAt: Date.now(),
+      source: 'tabdeal-exchangeInfo'
+    };
+    return symbolMap;
+  } catch (e) {
+    console.warn('loadSymbols fail:', e);
+    return null;
+  }
+}
+
+export function toTabdealSymbol(sym) {
+  if (symbolMap && symbolMap[sym]) return symbolMap[sym].tabdealSymbol;
+  const base = sym.replace('USDT', '');
+  return base + '_USDT';
+}
+
+export function getSymbolInfo(sym) {
+  if (symbolMap && symbolMap[sym]) return symbolMap[sym];
+  return null;
+}
+
+// ─── ساخت مسیر بر اساس بازار ───
+// ─── ساخت مسیر بر اساس بازار ───
+function getMarketPaths(market) {
+  if (market === 'spot') {
+    // ⚠️ Tabdeal اسپات: limit نمی‌پذیره!
+    return {
+      depth: ['/r/api/v3/depth'],
+      useLimit: false
+    };
+  }
+  // futures (پیش‌فرض)
+  return {
+    depth: ['/r/fapi/v1/depth'],
+    useLimit: true
+  };
+}
+
+// ⭐ ⭐ ⭐ قیمت دقیق از depth
+export async function fetchTabdealTicker(sym, market) {
+  const tdSym = toTabdealSymbol(sym);
+  const mkt = market || S.market || 'futures';
+  const paths = getMarketPaths(mkt);
+
+  for (const path of paths.depth) {
+    try {
+      const params = paths.useLimit
+        ? { symbol: tdSym, limit: 5 }
+        : { symbol: tdSym };
+
+      const d = await tdPublic(path, params);
+      if (!d || !d.bids || !d.asks || !d.bids.length || !d.asks.length) {
+        continue;
+      }
+      const bid = parseFloat(d.bids[0][0]) || 0;
+      const ask = parseFloat(d.asks[0][0]) || 0;
+      const mid = (bid + ask) / 2;
+      if (mid <= 0) continue;
+
+      return {
+        last: mid,
+        bid, ask,
+        spread: ask - bid,
+        spreadPct: ((ask - bid) / mid) * 100,
+        chg: 0, hi: mid, lo: mid, vol: 0,
+        src: 'tabdeal-' + mkt
+      };
+    } catch (e) {
+      console.warn('fetchTabdealTicker', path, 'fail:', e.message);
+    }
+  }
+  return null;
+}
+
+// ─── اردربوک ───
+export async function fetchTabdealDepth(sym, limit, market) {
+  const tdSym = toTabdealSymbol(sym);
+  limit = limit || 20;
+  const mkt = market || S.market || 'futures';
+  const paths = getMarketPaths(mkt);
+
+  for (const path of paths.depth) {
+    try {
+      const params = paths.useLimit
+        ? { symbol: tdSym, limit }
+        : { symbol: tdSym };
+
+      const d = await tdPublic(path, params);
+      if (d && d.bids && d.asks) return d;
+    } catch (e) {}
+  }
+  return null;
+}
+
+Object.assign(window, {
+  tdLoadSymbols: loadSymbols,
+  tdGetSymbolInfo: getSymbolInfo,
+  tdFetchTicker: fetchTabdealTicker
+});
+
+
+
+================================================================================
+FILE: js\api\tabdeal-order.js
+SIZE: 5087
+SHA256: 8649D473565B9C5421DC3B2697F6228BF1CC52BEA0A87A706087AC367D2FEC4F
+================================================================================
+/**
+ * js/api/tabdeal-order.js
+ * بر اساس مستندات رسمی Tabdeal FAPI:
+ *   POST https://api1.tabdeal.org/fapi/v1/order
+ *   POST https://api1.tabdeal.org/fapi/v1/leverage
+ * نماد: BTCUSDT (بدون _)
+ * نوع: فقط LIMIT / MARKET
+ * reduceOnly: فعلاً فقط false پشتیبانی می‌شود
+ */
+
+import { S } from '../core/state.js';
+import { tdSigned, TD } from './tabdeal-client-v2.js';
+import { getSymbolInfo } from './tabdeal-market-v2.js';
+
+function defaultTick(sym) {
+  const base = (sym || '').replace('USDT', '').replace('_', '');
+  if (['BTC', 'ETH'].includes(base)) return 0.1;
+  if (['BNB', 'SOL', 'AVAX', 'LINK'].includes(base)) return 0.01;
+  return 0.0001;
+}
+
+function defaultStep(sym) {
+  const base = (sym || '').replace('USDT', '').replace('_', '');
+  if (base === 'BTC') return 0.001;
+  if (base === 'ETH') return 0.01;
+  if (['BNB', 'SOL'].includes(base)) return 0.1;
+  return 0.001;
+}
+
+function decimalsOf(step) {
+  const s = String(step);
+  if (/e-/i.test(s)) return parseInt(s.split(/e-/i)[1], 10) || 0;
+  const idx = s.indexOf('.');
+  return idx >= 0 ? s.length - idx - 1 : 0;
+}
+
+function roundToStep(val, step) {
+  if (!step || step <= 0) return val;
+  const d = decimalsOf(step);
+  return +(Math.floor((val / step) + 1e-12) * step).toFixed(d);
+}
+
+function roundPriceToTick(price, tick) {
+  if (!tick || tick <= 0) return price;
+  const d = decimalsOf(tick);
+  return +(Math.round(price / tick) * tick).toFixed(d);
+}
+
+/** نماد FAPI طبق docs: BTCUSDT */
+function fapiSymbol(sym) {
+  return String(sym || 'BTCUSDT').replace('_', '').toUpperCase();
+}
+
+export function fmtQty(qty, sym) {
+  qty = Number(qty);
+  if (!isFinite(qty) || qty <= 0) return '0';
+  const info = getSymbolInfo(sym);
+  const step = (info && info.stepSize) ? Number(info.stepSize) : defaultStep(sym);
+  const q = roundToStep(qty, step);
+  if (q <= 0) return '0';
+  const d = decimalsOf(step);
+  return q.toFixed(d).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '') || '0';
+}
+
+export function fmtPrice(price, sym) {
+  price = Number(price);
+  if (!isFinite(price) || price <= 0) return '0';
+  const info = getSymbolInfo(sym);
+  const tick = (info && info.tickSize) ? Number(info.tickSize) : defaultTick(sym || S.symbol);
+  const p = roundPriceToTick(price, tick);
+  const d = decimalsOf(tick);
+  return p.toFixed(d).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '') || '0';
+}
+
+/**
+ * تنظیم اهرم — مسیر رسمی بدون /r/
+ * POST /fapi/v1/leverage
+ */
+export async function setLeverage(sym, lev) {
+  const params = {
+    symbol: fapiSymbol(sym),
+    leverage: String(Math.max(1, Math.min(125, Number(lev) || 1)))
+  };
+  try {
+    return await tdSigned('POST', '/fapi/v1/leverage', params);
+  } catch (e1) {
+    try {
+      return await tdSigned('POST', '/r/fapi/v1/leverage', params);
+    } catch (e2) {
+      throw e1;
+    }
+  }
+}
+
+export async function setMarginType(sym, type) {
+  console.log('[setMarginType] در docs اهرم حرفه‌ای endpoint جدا ندارد — نادیده');
+  return { ok: true, skipped: true };
+}
+
+/**
+ * ثبت سفارش FAPI
+ * POST /fapi/v1/order
+ * فقط LIMIT و MARKET
+ */
+export async function placeOrder(o) {
+  const type = (o.type === 'MARKET' || o.type === 'LIMIT') ? o.type : 'LIMIT';
+  const qtyStr = fmtQty(o.qty, o.symbol);
+  if (!qtyStr || qtyStr === '0') {
+    throw new Error('مقدار سفارش نامعتبر است (step size)');
+  }
+
+  const params = {
+    symbol: fapiSymbol(o.symbol),
+    side: String(o.side || 'BUY').toUpperCase(),
+    type,
+    quantity: qtyStr
+  };
+
+  if (type === 'LIMIT') {
+    const px = o.price || S.last || S.mark;
+    if (!px || px <= 0) throw new Error('قیمت سفارش نامعتبر است');
+    params.price = fmtPrice(px, o.symbol);
+    if (!params.price || params.price === '0') {
+      throw new Error('قیمت سفارش نامعتبر است');
+    }
+    params.timeInForce = 'GTC';
+  }
+
+  // فقط سفارش‌های بستن صریح، reduceOnly دریافت می‌کنند؛ سفارش‌های بازکننده بدون آن ارسال می‌شوند.
+  // این از بازشدن پوزیشن معکوس هنگام چرخش Auto Mini جلوگیری می‌کند.
+  if (o.reduceOnly) params.reduceOnly = 'true';
+
+  console.log('[td order official]', params);
+
+  try {
+    return await tdSigned('POST', '/fapi/v1/order', params);
+  } catch (e1) {
+    const msg = String(e1.message || e1);
+    if (/404|Not Found|path/i.test(msg)) {
+      console.warn('[td order] fallback /r/fapi/v1/order');
+      return await tdSigned('POST', '/r/fapi/v1/order', params);
+    }
+    throw e1;
+  }
+}
+
+export async function cancelOrder(sym, orderId) {
+  const params = {
+    symbol: fapiSymbol(sym),
+    orderId: String(orderId)
+  };
+  try {
+    return await tdSigned('DELETE', '/fapi/v1/order', params);
+  } catch (e1) {
+    return await tdSigned('DELETE', '/r/fapi/v1/order', params);
+  }
+}
+
+Object.assign(window, {
+  tdPlaceOrder: placeOrder,
+  tdCancelOrder: cancelOrder,
+  tdSetLeverage: setLeverage,
+  tdSetMarginType: setMarginType
+});
+
+
+
+================================================================================
+FILE: js\bots\auto-mini.js
+SIZE: 40254
+SHA256: FB6787DC5D7B546354BEFDEAF2FAB9529BEC3325D0846A2B4F295AF4F628367B
+================================================================================
+/**
+ * js/bots/auto-mini.js
+ * Auto Mini: Fixed Margin & Fixed TP/SL Strategy.
+ */
+import { S } from '../core/state.js';
+import { TF_SEC } from '../config/constants.js';
+import { predictCandlesAdvanced } from '../chart/prediction.js';
+import { VETO_DEFS, VETO_SWITCHES, setAll } from '../lab/veto-switches.js';
+import { toast } from '../core/utils.js';
+
+const CFG_KEY = 'tabdeal_auto_mini_cfg_v1';
+const HISTORY_KEY = 'tabdeal_auto_mini_history_v1';
+const STATS_KEY = 'tabdeal_auto_mini_stats_v1';
+const TF_OPTIONS = ['1m', '3m', '5m', '15m'];
+const CFG = {
+  tf: '1m',
+  leverage: 100,
+  maxPos: 5,       
+  fixedMargin: 100, 
+  tpUsdt: 4,        
+  slUsdt: 6,        
+  pollMs: 300,
+  forecastMs: 1200
+};
+
+let running = false;
+let paused = false; 
+let pollTimer = null;
+let forecastTimer = null;
+let lastForecastAt = 0;
+let lastBarTime = null;
+let forecast = null;
+let logLines = [];
+let savedVetoState = null;
+let vetoOwned = false;
+let minimized = false;
+let stats = loadStats();
+let history = loadHistory();
+const trackedPositions = new Map();
+let lastEntryBarTime = null;
+
+function loadCfg() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(CFG_KEY) || '{}');
+    if (TF_OPTIONS.includes(saved.tf)) CFG.tf = saved.tf;
+    if (saved.leverage != null) CFG.leverage = Math.max(1, Math.min(125, Number(saved.leverage) || 100));
+    if (saved.maxPos != null) CFG.maxPos = Math.max(1, Math.min(50, parseInt(saved.maxPos, 10) || 5));
+    if (saved.fixedMargin != null) CFG.fixedMargin = Math.max(1, Number(saved.fixedMargin) || 100);
+    if (saved.tpUsdt != null) CFG.tpUsdt = Math.max(1, Number(saved.tpUsdt) || 4);
+    if (saved.slUsdt != null) CFG.slUsdt = Math.max(1, Number(saved.slUsdt) || 6);
+  } catch (e) {}
+}
+function saveCfg() {
+  try { localStorage.setItem(CFG_KEY, JSON.stringify({ tf: CFG.tf, leverage: CFG.leverage, maxPos: CFG.maxPos, fixedMargin: CFG.fixedMargin, tpUsdt: CFG.tpUsdt, slUsdt: CFG.slUsdt })); } catch (e) {}
+}
+function loadStats() {
+  try {
+    const s = JSON.parse(localStorage.getItem(STATS_KEY) || '{}');
+    return { wins: Number(s.wins) || 0, losses: Number(s.losses) || 0, pnl: Number(s.pnl) || 0 };
+  } catch (e) { return { wins: 0, losses: 0, pnl: 0 }; }
+}
+function saveStats() {
+  try { localStorage.setItem(STATS_KEY, JSON.stringify(stats)); } catch (e) {}
+}
+function loadHistory() {
+  try {
+    return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+  } catch (e) { return []; }
+}
+function saveHistory() {
+  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history)); } catch (e) {}
+}
+
+// **اصلاح کلیدی**: پاک کردن کامل حافظه
+function resetStats() {
+  if (!confirm('آیا مطمئن هستید که می‌خواهید آمار سود/ضرر، برد/باخت و تاریخچه را کاملاً پاک کنید؟')) return;
+  
+  stats = { wins: 0, losses: 0, pnl: 0 };
+  history = [];
+  saveStats();
+  saveHistory();
+  
+  updateUI();
+  log('🔄 آمار و تاریخچه با موفقیت پاک شد.', true);
+  toast('آمار و تاریخچه پاک شد', 'ok');
+}
+
+function generateReport() {
+  if (history.length === 0) {
+    toast('تاریخچه‌ای برای گزارش وجود ندارد', 'er');
+    return;
+  }
+
+  let report = `📊 گزارش معاملات Auto Mini\n`;
+  report += `تاریخ تولید گزارش: ${new Date().toLocaleString('fa-IR')}\n`;
+  report += `--------------------------------------------------\n\n`;
+
+  const sortedHistory = [...history].reverse();
+
+  sortedHistory.forEach((h, index) => {
+    const time = new Date(h.time).toLocaleString('fa-IR');
+    const side = h.side === 'BUY' ? '🟢 LONG' : '🔴 SHORT';
+    const result = h.pnl >= 0 ? '✅ سود' : '❌ ضرر';
+    const pnlStr = (h.pnl >= 0 ? '+' : '') + h.pnl.toFixed(2);
+    
+    report += `${index + 1}. تاریخ: ${time}\n`;
+    report += `   نماد: ${h.symbol} | جهت: ${side} | اهرم: ${h.leverage}x\n`;
+    report += `   قیمت ورود: ${h.entry} | قیمت خروج: ${h.exitPrice}\n`;
+    report += `   TP: ${h.tp || '-'} | SL: ${h.sl || '-'} | Liquidation: ~${h.liq || '-'}\n`;
+    report += `   سود/ضرر: ${pnlStr} USDT | نتیجه: ${result}\n`;
+    report += `   دلیل بسته شدن: ${h.reason}\n`;
+    report += `--------------------------------------------------\n`;
+  });
+
+  report += `\nخلاصه کل:\n`;
+  report += `کل معاملات: ${history.length}\n`;
+  report += `برد: ${stats.wins} | باخت: ${stats.losses}\n`;
+  report += `سود/ضرر کل: ${(stats.pnl >= 0 ? '+' : '') + stats.pnl.toFixed(2)} USDT\n`;
+
+  const blob = new Blob([report], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `AutoMini_Report_${new Date().toISOString().slice(0,10)}.txt`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  
+  log('📄 گزارش معاملات دانلود شد.', true);
+  toast('گزارش دانلود شد', 'ok');
+}
+
+function recordResult(pos, price, reason) {
+  if (!pos || trackedPositions.has(String(pos.id)) === false) return;
+  
+  const entry = Number(pos.entry) || Number(pos.price) || 0; 
+  const qty = Math.abs(Number(pos.qty) || 0);
+  
+  if (entry === 0 || qty === 0) {
+      trackedPositions.delete(String(pos.id));
+      return;
+  }
+
+  const pnl = pos.qty > 0 ? qty * (price - entry) : qty * (entry - price);
+  
+  stats.pnl += pnl;
+  if (pnl >= 0) stats.wins++;
+  else stats.losses++;
+  
+  const liq = pos.qty > 0 ? entry * (1 - 1/(pos.leverage||CFG.leverage)) : entry * (1 + 1/(pos.leverage||CFG.leverage));
+
+  history.push({
+    time: Date.now(),
+    symbol: pos.symbol,
+    side: pos.qty > 0 ? 'BUY' : 'SELL',
+    entry: entry,
+    exitPrice: price,
+    tp: pos.tp || null,
+    sl: pos.sl || null,
+    liq: +liq.toFixed(2),
+    pnl: pnl,
+    leverage: pos.leverage || CFG.leverage,
+    reason: reason
+  });
+  saveHistory();
+  
+  trackedPositions.delete(String(pos.id));
+  saveStats();
+  
+  updateUI(); 
+  
+  log('نتیجه ثبت شد: ' + (pnl >= 0 ? 'برد' : 'باخت') + ' (' + pnl.toFixed(2) + ' USDT)');
+}
+function reconcileClosedPositions(price) {
+  const openIds = new Set(miniPositions().map(p => String(p.id)));
+  trackedPositions.forEach((pos, id) => {
+    if (!openIds.has(id)) recordResult(pos, price, 'بسته شده در صرافی/داشبورد');
+  });
+}
+function log(message, force = false) {
+  const text = new Date().toLocaleTimeString('fa-IR') + ' · ' + message;
+  if (!force && logLines[0] && logLines[0].endsWith(message)) return;
+  logLines.unshift(text);
+  logLines = logLines.slice(0, 35);
+  const el = document.getElementById('amiLog');
+  if (el) el.innerHTML = logLines.map(x => '<div>' + x + '</div>').join('');
+  console.log('[AUTO-MINI]', message);
+}
+function direction(candle) {
+  if (!candle) return '';
+  const open = Number(candle.open);
+  const close = Number(candle.close);
+  if (!(open > 0 && close > 0)) return '';
+  return close >= open ? 'BUY' : 'SELL';
+}
+function currentCandle() {
+  const list = S.candles || [];
+  return list.length ? list[list.length - 1] : null;
+}
+function predictedCandle() {
+  return forecast && forecast.forecast && forecast.forecast.length ? forecast.forecast[0] : null;
+}
+function signalConfidence() {
+  const value = Number(forecast && forecast.acc);
+  return Number.isFinite(value) ? Math.round(value) : 0;
+}
+function snapshotVetoAndForceAllOn() {
+  if (vetoOwned) return;
+  savedVetoState = Object.assign({}, VETO_SWITCHES);
+  setAll(true);
+  vetoOwned = true;
+  log('VETO: هر ۴ فیلتر فقط برای Auto Mini روشن شد', true);
+}
+function restoreVeto() {
+  if (!vetoOwned) return;
+  VETO_DEFS.forEach(def => { VETO_SWITCHES[def.id] = !!savedVetoState[def.id]; });
+  try { window.saveVetoSwitches && window.saveVetoSwitches(); } catch (e) {}
+  savedVetoState = null;
+  vetoOwned = false;
+  log('VETO: وضعیت قبل از Auto Mini بازگردانده شد', true);
+}
+
+// ---------------------------------------------------------
+// مدیریت موجودی
+// ---------------------------------------------------------
+function totalFreeBalance() {
+  if (S.mode === 'live' && S.assets && S.assets.USDT) {
+    const u = S.assets.USDT;
+    return Math.max(Number(u.availableBalance) || 0, Number(u.free) || 0, Number(u.futures) || 0);
+  }
+  const used = (S.positions || []).reduce((sum, p) => sum + Math.abs(p.qty * p.entry) / (p.leverage || CFG.leverage), 0);
+  return Math.max(0, (Number(S.wallet) || 1000) - used);
+}
+
+function calculateFloatingPnL() {
+  const openPositions = (S.positions || []).filter(p => p.symbol === S.symbol);
+  
+  return openPositions.reduce((sum, p) => {
+    if (p.pnl != null) {
+        return sum + Number(p.pnl);
+    }
+    const qty = Math.abs(Number(p.qty) || 0);
+    const entry = Number(p.entry) || 0;
+    const currentPrice = Number(S.last) || entry;
+    
+    if (qty === 0 || entry === 0) return sum;
+    
+    if (p.qty > 0) {
+      return sum + (currentPrice - entry) * qty;
+    } else {
+      return sum + (entry - currentPrice) * qty;
+    }
+  }, 0);
+}
+
+function qtyFor(price) {
+  const available = totalFreeBalance();
+  
+  if (available < CFG.fixedMargin) {
+      return 0;
+  }
+  
+  if (!(price > 0 && CFG.leverage > 0)) return 0;
+  
+  const qty = CFG.fixedMargin * CFG.leverage / price;
+  return qty >= 1 ? +qty.toFixed(3) : qty >= 0.01 ? +qty.toFixed(4) : +qty.toFixed(6);
+}
+
+// ---------------------------------------------------------
+// محاسبه TP و SL بر اساس تتر
+// ---------------------------------------------------------
+function calculateTpSl(side, entry, qty) {
+  if (qty <= 0) return null;
+  
+  const tpPriceDiff = CFG.tpUsdt / qty;
+  const slPriceDiff = CFG.slUsdt / qty;
+  
+  let tp, sl;
+  
+  if (side === 'BUY') {
+    tp = entry + tpPriceDiff;
+    sl = entry - slPriceDiff;
+  } else {
+    tp = entry - tpPriceDiff;
+    sl = entry + slPriceDiff;
+  }
+  
+  return { tp: +tp.toFixed(2), sl: +sl.toFixed(2) };
+}
+
+function miniPositions() {
+  return (S.positions || []).filter(p => p.symbol === S.symbol && p.autoMini);
+}
+function findPosition(side) {
+  return miniPositions().find(p => (p.qty > 0 ? 'BUY' : 'SELL') === side) || null;
+}
+async function doFill(order) {
+  if (typeof window.fillFut === 'function') return window.fillFut(order);
+  const mod = await import('../trading/positions.js');
+  return mod.fillFut(order);
+}
+
+async function openPosition(side, price) {
+  if (paused) {
+    log('⏸ ربات در حالت توقف موقت است؛ پوزیشن جدید باز نمی‌شود.');
+    return false;
+  }
+  
+  const qty = qtyFor(price);
+  if (!(qty > 0)) { 
+      log('ورود رد شد: موجودی آزاد کمتر از مارجین ثابت (' + CFG.fixedMargin + ' تتر) است.'); 
+      return false; 
+  }
+  
+  try {
+    const res = calculateTpSl(side, price, qty);
+    if (!res) return false;
+    const { tp, sl } = res;
+
+    if (S.mode === 'live') {
+      const { placeOrder, setLeverage } = await import('../api/tabdeal-order.js');
+      try { await setLeverage(S.symbol, CFG.leverage); } catch (e) { log('اهرم لایو تنظیم نشد؛ سفارش ادامه یافت'); }
+      const result = await placeOrder({ symbol: S.symbol, side, type: 'MARKET', qty, reduceOnly: false });
+      const fillPx = Number(result?.avgPrice || result?.price || price) || price;
+      const fillQty = Number(result?.executedQty || qty) || qty;
+      
+      const actualRes = calculateTpSl(side, fillPx, fillQty);
+      const actualTp = actualRes ? actualRes.tp : tp;
+      const actualSl = actualRes ? actualRes.sl : sl;
+      
+      const newPos = { id: result?.orderId || ('AMI' + Date.now()), symbol: S.symbol, side, type: 'MARKET', entry: fillPx, price: fillPx, qty: fillQty, leverage: CFG.leverage, tp: actualTp, sl: actualSl, status: 'FILLED', autoMini: true, time: Date.now() };
+      await doFill(newPos);
+      trackedPositions.set(String(newPos.id), newPos);
+      
+      log((side === 'BUY' ? 'خرید' : 'فروش') + ' · TP: ' + actualTp + ' | SL: ' + actualSl, true);
+    } else {
+      const newPos = { id: 'AMI' + Date.now(), symbol: S.symbol, side, type: 'MARKET', entry: price, price: price, qty, leverage: CFG.leverage, tp, sl, status: 'FILLED', autoMini: true, time: Date.now() };
+      await doFill(newPos);
+      trackedPositions.set(String(newPos.id), newPos);
+      
+      log((side === 'BUY' ? 'خرید' : 'فروش') + ' · TP: ' + tp + ' | SL: ' + sl, true);
+      const targetEl = document.getElementById('amiTarget');
+      if (targetEl) targetEl.textContent = (side === 'BUY' ? 'BUY → ' : 'SELL → ') + tp;
+      log((side === 'BUY' ? '🟢 LONG' : '🔴 SHORT') + ' باز شد @ ' + price + ' · TP=' + tp + ' · SL=' + sl, true);
+      if (typeof window.renderAll === 'function') window.renderAll();
+      lastEntryBarTime = currentCandle()?.time; 
+      return true;
+    }
+    const actualPosition = (S.positions || []).find(p => p.autoMini && p.symbol === S.symbol && ((p.qty > 0 ? 'BUY' : 'SELL') === side));
+    const actualTp = actualPosition?.tp || tp;
+    const actualSl = actualPosition?.sl || sl;
+    const targetEl = document.getElementById('amiTarget');
+    if (targetEl) targetEl.textContent = (side === 'BUY' ? 'BUY → ' : 'SELL → ') + actualTp;
+    log((side === 'BUY' ? '🟢 LONG' : '🔴 SHORT') + ' باز شد @ ' + price + ' · TP=' + actualTp + ' · SL=' + actualSl, true);
+    if (typeof window.renderAll === 'function') window.renderAll();
+    lastEntryBarTime = currentCandle()?.time;
+    return true;
+  } catch (e) {
+    log('خطای ورود: ' + (e.message || e), true);
+    toast('Auto Mini: خطای ورود', 'er');
+    return false;
+  }
+}
+
+async function closePosition(pos, price, reason) {
+  if (!pos) return false;
+  const side = pos.qty > 0 ? 'BUY' : 'SELL';
+  const closeSide = side === 'BUY' ? 'SELL' : 'BUY';
+  const qty = Math.abs(pos.qty);
+  try {
+    if (S.mode === 'live') {
+      const { placeOrder } = await import('../api/tabdeal-order.js');
+      await placeOrder({ symbol: S.symbol, side: closeSide, type: 'MARKET', qty, reduceOnly: true });
+    }
+    await doFill({ id: 'AMI-CLOSE' + Date.now(), symbol: S.symbol, side: closeSide, type: 'MARKET', price, qty, leverage: pos.leverage || CFG.leverage, reduceOnly: true, closePos: true, posId: pos.id, status: 'FILLED', autoMini: true, time: Date.now() });
+    
+    recordResult(pos, price, reason);
+    
+    log('پوزیشن ' + side + ' بسته شد · ' + reason, true);
+    if (typeof window.renderAll === 'function') window.renderAll();
+    return true;
+  } catch (e) {
+    log('خطای بستن: ' + (e.message || e), true);
+    toast('Auto Mini: بستن پوزیشن ناموفق بود', 'er');
+    return false;
+  }
+}
+function refreshForecast(force = false) {
+  const data = S.candles || [];
+  if (data.length < 50) {
+    forecast = null;
+    return;
+  }
+  if (!force && Date.now() - lastForecastAt < CFG.forecastMs) return;
+  lastForecastAt = Date.now();
+  try { forecast = predictCandlesAdvanced(data, 1); } catch (e) { forecast = null; }
+  const pred = predictedCandle();
+  const live = currentCandle();
+  const liveDir = direction(live);
+  const predDir = direction(pred);
+  const el = document.getElementById('amiSignal');
+  if (el) el.textContent = 'زنده: ' + (liveDir || 'خنثی') + ' · پیش‌بینی: ' + (predDir || 'خنثی');
+}
+
+// **بررسی دقیق TP/SL به تتر**
+async function checkTpSlHits() {
+  if (!running) return;
+  const positions = miniPositions();
+  const currentPrice = Number(S.last);
+  if (!currentPrice) return;
+  
+  for (const pos of positions) {
+    const qty = Math.abs(Number(pos.qty) || 0);
+    const entry = Number(pos.entry) || 0;
+    if (qty === 0 || entry === 0) continue;
+    
+    // محاسبه سود/ضرر لحظه‌ای به تتر
+    const pnl = pos.qty > 0 ? qty * (currentPrice - entry) : qty * (entry - currentPrice);
+    
+    // نکته: اگر PnL خود پوزیشن در دسترس است، از آن استفاده کن (دقیق‌تر)
+    const actualPnl = pos.pnl != null ? Number(pos.pnl) : pnl;
+    
+    if (actualPnl >= CFG.tpUsdt) {
+      log('🎯 سود به ' + actualPnl.toFixed(2) + ' تتر رسید (TP). بستن پوزیشن...', true);
+      await closePosition(pos, currentPrice, 'برخورد با حد سود (TP)');
+    } else if (actualPnl <= -CFG.slUsdt) {
+      log('🛑 ضرر به ' + actualPnl.toFixed(2) + ' تتر رسید (SL). بستن پوزیشن...', true);
+      await closePosition(pos, currentPrice, 'برخورد با حد ضرر (SL)');
+    }
+  }
+}
+
+async function step() {
+  if (!running) return;
+  
+  if (paused) {
+    const openPositions = miniPositions();
+    if (openPositions.length > 0) {
+      const live = currentCandle();
+      const barTime = Number(live?.time);
+      const newBar = lastBarTime != null && barTime !== lastBarTime;
+      if (newBar) {
+          for (const p of openPositions.slice()) await closePosition(p, S.last, 'رسیدن به کندل بعدی (در حالت توقف موقت)');
+      }
+      lastBarTime = barTime;
+      const badge = document.getElementById('amiStatus');
+      if (badge) badge.textContent = '⏸ توقف موقت (منتظر بسته شدن پوزیشن)';
+      updateLiveInfo();
+      return; 
+    } else {
+      paused = false;
+      log('▶ توقف موقت پایان یافت (همه پوزیشن‌ها بسته شدند). ربات به حالت عادی بازگشت.', true);
+      updateUI();
+    }
+  }
+
+  // **چک کردن TP/SL قبل از هر چیز**
+  await checkTpSlHits();
+
+  refreshForecast();
+  const live = currentCandle();
+  if (!live || !(S.last > 0)) return;
+  
+  reconcileClosedPositions(S.last);
+  miniPositions().forEach(pos => trackedPositions.set(String(pos.id), { ...pos }));
+  
+  const barTime = Number(live.time);
+  const newBar = lastBarTime != null && barTime !== lastBarTime;
+  const predDir = direction(predictedCandle()); 
+  const positions = miniPositions();
+  const confidence = signalConfidence();
+  const confidenceMessage = 'در این تایم‌فریم بخاطر سیگنال کم معامله نمی‌شود؛ صبر کنید تا سیگنال بالای ۶۰٪ بیاید';
+  const confidenceEl = document.getElementById('amiConfidence');
+  if (confidenceEl) confidenceEl.textContent = confidence + '%';
+  
+  if (confidence < 60) {
+    const notice = document.getElementById('amiNotice');
+    if (notice) notice.textContent = confidenceMessage;
+    if (!positions.length) log('⏳ ' + confidenceMessage, false);
+  } else {
+    const notice = document.getElementById('amiNotice');
+    if (notice) notice.textContent = 'سیگنال مناسب است؛ آماده بررسی ورود';
+  }
+
+  if (newBar && positions.length) {
+    for (const p of positions.slice()) await closePosition(p, S.last, 'رسیدن به کندل بعدی');
+  }
+  lastBarTime = barTime;
+  
+  const current = findPosition(predDir) || miniPositions()[0];
+  const openCount = miniPositions().length;
+  
+  const availableM = totalFreeBalance(); 
+  const canOpenNew = availableM >= CFG.fixedMargin;
+  
+  const canEnterThisBar = lastEntryBarTime !== barTime;
+
+  if (predDir && confidence >= 60 && openCount < CFG.maxPos && canOpenNew && canEnterThisBar) {
+    if (current && newBar && predDir !== (current.qty > 0 ? 'BUY' : 'SELL')) {
+       await closePosition(current, S.last, 'تغییر جهت پیش‌بینی در کندل جدید');
+    }
+    
+    if (!findPosition(predDir)) {
+        await openPosition(predDir, S.last);
+    }
+  } else if (predDir && openCount >= CFG.maxPos) {
+    const notice = document.getElementById('amiNotice');
+    if (notice) notice.textContent = 'سقف تعداد پوزیشن‌های مجاز پر است؛ پس از بسته‌شدن یکی، ورود جدید آزاد می‌شود';
+  } else if (predDir && !canOpenNew) {
+    const notice = document.getElementById('amiNotice');
+    if (notice) notice.textContent = 'موجودی آزاد کمتر از مارجین ثابت (' + CFG.fixedMargin + ' تتر) است.';
+  }
+  
+  const badge = document.getElementById('amiStatus');
+  if (badge) badge.textContent = running ? 'در حال اجرا · ' + CFG.tf : 'متوقف';
+
+  updateLiveInfo(); 
+}
+
+function updateTpSlProjection() {
+  const el = document.getElementById('amiTpSlProjection');
+  if (!el) return;
+
+  const price = Number(S.last);
+  if (!price) {
+    el.innerHTML = '<span style="color:#94a3b8">قیمت فعلی نامشخص است</span>';
+    return;
+  }
+
+  const available = totalFreeBalance();
+  
+  if (available < CFG.fixedMargin) {
+    el.innerHTML = '<span style="color:#94a3b8">موجودی کافی برای باز کردن پوزیشن وجود ندارد (نیاز به ' + CFG.fixedMargin + ' تتر)</span>';
+    return;
+  }
+
+  el.innerHTML = `
+    <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+      <span style="color:#94a3b8">مارجین هر پوزیشن:</span>
+      <span style="font-weight:bold; color:#38bdf8">${CFG.fixedMargin.toFixed(2)} USDT</span>
+    </div>
+    <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+      <span style="color:#94a3b8">سود هدف (TP):</span>
+      <span style="font-weight:bold; color:#10b981">+${CFG.tpUsdt.toFixed(2)} USDT</span>
+    </div>
+    <div style="display:flex; justify-content:space-between;">
+      <span style="color:#94a3b8">ضرر هدف (SL):</span>
+      <span style="font-weight:bold; color:#ef4444">-${CFG.slUsdt.toFixed(2)} USDT</span>
+    </div>
+    <div style="font-size:10px; color:#64748b; margin-top:4px; text-align:left;">
+      * موجودی آزاد: ${available.toFixed(1)} | اهرم: ${CFG.leverage}x
+    </div>
+  `;
+}
+
+function updateLiveInfo() {
+  const el = document.getElementById('amiLiveInfo');
+  if (!el) return;
+
+  const floatingPnl = calculateFloatingPnL();
+  const totalPnl = stats.pnl + floatingPnl;
+  const initialWallet = Number(S.wallet) || 1000;
+  const equity = initialWallet + totalPnl;
+
+  const color = totalPnl >= 0 ? '#10b981' : '#ef4444';
+  const sign = totalPnl >= 0 ? '+' : '';
+
+  el.innerHTML = `
+    <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+      <span style="color:#94a3b8">موجودی کل:</span>
+      <span style="font-weight:bold; color:#f8fafc">${equity.toFixed(2)} USDT</span>
+    </div>
+    <div style="display:flex; justify-content:space-between;">
+      <span style="color:#94a3b8">سود/ضرر شناور:</span>
+      <span style="font-weight:bold; color:${color}">${sign}${floatingPnl.toFixed(2)} USDT</span>
+    </div>
+    <div style="display:flex; justify-content:space-between; margin-top:2px; padding-top:2px; border-top:1px solid #334155;">
+      <span style="color:#94a3b8">سود/ضرر کل:</span>
+      <span style="font-weight:bold; color:${totalPnl >= 0 ? '#10b981' : '#ef4444'}">${sign}${totalPnl.toFixed(2)} USDT</span>
+    </div>
+  `;
+
+  updateTpSlProjection();
+}
+
+export async function selectAutoMiniTf(tf) {
+  if (!TF_OPTIONS.includes(tf)) return;
+  CFG.tf = tf;
+  saveCfg();
+  const sel = document.getElementById('amiTf');
+  if (sel) sel.value = tf;
+  if (typeof window.setTF === 'function' && S.tf !== tf) {
+    window.setTF(tf);
+    await new Promise(resolve => setTimeout(resolve, 350));
+  } else {
+    S.tf = tf;
+  }
+  refreshForecast(true);
+  log('تایم‌فریم انتخاب شد: ' + tf, true);
+  updateUI();
+}
+function readForm() {
+  const lev = Number(document.getElementById('amiLev')?.value);
+  if (lev > 0 && lev <= 125) CFG.leverage = lev;
+  
+  const marginInput = Number(document.getElementById('amiFixedMargin')?.value);
+  if (marginInput > 0) CFG.fixedMargin = marginInput;
+
+  const tpInput = Number(document.getElementById('amiTpUsdt')?.value);
+  if (tpInput > 0) CFG.tpUsdt = tpInput;
+
+  const slInput = Number(document.getElementById('amiSlUsdt')?.value);
+  if (slInput > 0) CFG.slUsdt = slInput;
+
+  saveCfg();
+  updateTpSlProjection();
+}
+function updateUI() {
+  const run = document.getElementById('amiRun');
+  if (run) { 
+    run.textContent = running ? '⏹ توقف کامل' : '▶ اجرا'; 
+    run.style.background = running ? 'linear-gradient(135deg, #ef4444, #b91c1c)' : 'linear-gradient(135deg, #10b981, #047857)';
+    run.style.boxShadow = running ? '0 4px 15px rgba(239, 68, 68, 0.4)' : '0 4px 15px rgba(16, 185, 129, 0.4)';
+  }
+  
+  const pauseBtn = document.getElementById('amiPause');
+  if (pauseBtn) {
+    pauseBtn.style.display = running ? 'block' : 'none';
+    pauseBtn.textContent = paused ? '▶ ادامه (لغو توقف)' : '⏸ توقف موقت (منتظر بسته شدن پوزیشن‌ها)';
+    pauseBtn.style.background = paused ? 'linear-gradient(135deg, #f59e0b, #d97706)' : 'linear-gradient(135deg, #334155, #1e293b)';
+  }
+
+  const status = document.getElementById('amiStatus');
+  if (status) {
+    if (!running) status.textContent = 'غیرفعال';
+    else if (paused) status.textContent = '⏸ توقف موقت';
+    else status.textContent = 'در حال اجرا · ' + CFG.tf;
+  }
+  
+  const count = document.getElementById('amiPos');
+  if (count) count.textContent = String(miniPositions().length);
+  
+  const mode = document.getElementById('amiMode');
+  if (mode) mode.textContent = S.mode === 'live' ? 'لایو' : 'دمو';
+  
+  const pnlEl = document.getElementById('amiPnl');
+  if (pnlEl) {
+    pnlEl.textContent = (stats.pnl >= 0 ? '+' : '') + stats.pnl.toFixed(2) + ' USDT';
+    pnlEl.style.color = stats.pnl >= 0 ? '#10b981' : '#ef4444';
+  }
+  const wlEl = document.getElementById('amiWinLoss');
+  if (wlEl) wlEl.textContent = stats.wins + ' / ' + stats.losses;
+
+  updateLiveInfo(); 
+}
+
+export function startAutoMini() {
+  if (running) return;
+  readForm();
+  if (S.tf !== CFG.tf && typeof window.setTF === 'function') window.setTF(CFG.tf);
+  snapshotVetoAndForceAllOn();
+  running = true;
+  paused = false;
+  lastBarTime = null;
+  lastEntryBarTime = null;
+  refreshForecast(true);
+  log('▶ شروع · ' + CFG.tf + ' · پیش‌بینی ۱ کندل · ' + (S.mode === 'live' ? 'LIVE' : 'DEMO'), true);
+  toast('Auto Mini شروع شد · VETO 4/4', 'ok');
+  updateUI();
+  step();
+  pollTimer = setInterval(step, CFG.pollMs);
+  forecastTimer = setInterval(() => refreshForecast(true), CFG.forecastMs);
+}
+
+export async function stopAutoMini() {
+  if (!running) return;
+  running = false;
+  paused = false;
+  if (pollTimer) clearInterval(pollTimer);
+  if (forecastTimer) clearInterval(forecastTimer);
+  pollTimer = forecastTimer = null;
+  for (const p of miniPositions().slice()) await closePosition(p, S.last || p.entry, 'توقف کامل Auto Mini');
+  reconcileClosedPositions(S.last || 0);
+  restoreVeto();
+  log('⏹ توقف کامل و بستن پوزیشن‌های Auto Mini', true);
+  toast('Auto Mini متوقف شد', 'ok');
+  updateUI();
+}
+
+export function togglePauseAutoMini() {
+  if (!running) return;
+  paused = !paused;
+  if (paused) {
+    log('⏸ توقف موقت فعال شد. تا بسته شدن پوزیشن‌های فعلی، پوزیشن جدید باز نمی‌شود.', true);
+    toast('توقف موقت فعال شد', 'ok');
+  } else {
+    log('▶ توقف موقت لغو شد. ربات به حالت عادی بازگشت.', true);
+    toast('توقف موقت لغو شد', 'ok');
+  }
+  updateUI();
+}
+
+export function toggleAutoMini() { return running ? stopAutoMini() : startAutoMini(); }
+export function minimizeAutoMiniPanel() {
+  const panel = document.getElementById('autoMiniPanel');
+  if (!panel) return;
+  panel.style.display = 'none';
+  minimized = true;
+  const btn = document.getElementById('btnAutoMini');
+  if (btn) {
+    btn.classList.add('on');
+    btn.title = 'بازکردن پنل Auto Mini';
+  }
+  toast('Auto Mini کوچک شد؛ برای بازگشت دوباره AUTO MINI را بزن', 'ok');
+}
+
+export function openAutoMiniPanel() {
+  let panel = document.getElementById('autoMiniPanel');
+  if (!panel) {
+    const savedLev = CFG.leverage;
+    panel = document.createElement('div');
+    panel.id = 'autoMiniPanel';
+    
+    panel.style.cssText = `
+      position: fixed; top: 80px; left: 20px; width: 380px;
+      background: linear-gradient(145deg, #0f172a, #1e293b);
+      border: 1px solid #334155; border-radius: 16px;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.1);
+      color: #f8fafc; font-family: 'Segoe UI', Tahoma, sans-serif; direction: rtl;
+      z-index: 9999; display: none; flex-direction: column; overflow: hidden;
+      backdrop-filter: blur(10px);
+    `;
+
+    panel.innerHTML = `
+      <div style="display:flex; align-items:center; justify-content:space-between; padding:12px 16px; background:rgba(255,255,255,0.03); border-bottom:1px solid #334155;">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span style="font-size:20px;">⚡</span>
+          <b style="font-size:15px; letter-spacing:0.5px;">Auto Mini</b>
+          <span id="amiMode" style="font-size:10px; background:#334155; padding:2px 8px; border-radius:20px; color:#94a3b8;">دمو</span>
+        </div>
+        <div style="display:flex; gap:6px;">
+          <button id="amiMin" style="background:transparent; border:none; color:#94a3b8; cursor:pointer; font-size:16px;">−</button>
+          <button id="amiClose" style="background:transparent; border:none; color:#ef4444; cursor:pointer; font-size:16px;">✕</button>
+        </div>
+      </div>
+
+      <div style="padding:16px; display:flex; flex-direction:column; gap:14px; overflow-y:auto; max-height:80vh;">
+        
+        <div style="background:rgba(0,0,0,0.3); padding:12px; border-radius:12px; border:1px solid #334155;">
+           <div style="font-size:11px; color:#94a3b8; margin-bottom:8px; display:flex; justify-content:space-between;">
+               <span>💼 وضعیت لحظه‌ای حساب</span>
+               <span style="color:#10b981; font-size:10px;">● زنده</span>
+           </div>
+           <div id="amiLiveInfo" style="font-size:13px; line-height:1.8;">
+           </div>
+        </div>
+
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+          <div style="background:rgba(255,255,255,0.03); padding:10px; border-radius:10px; border:1px solid #334155;">
+            <div style="font-size:11px; color:#94a3b8; margin-bottom:4px;">وضعیت</div>
+            <b id="amiStatus" style="font-size:13px; color:#38bdf8;">غیرفعال</b>
+          </div>
+          <div style="background:rgba(255,255,255,0.03); padding:10px; border-radius:10px; border:1px solid #334155;">
+            <div style="font-size:11px; color:#94a3b8; margin-bottom:4px;">پوزیشن باز</div>
+            <b id="amiPos" style="font-size:13px; color:#38bdf8;">0</b>
+          </div>
+        </div>
+
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+          <div style="background:rgba(255,255,255,0.03); padding:10px; border-radius:10px; border:1px solid #334155;">
+            <div style="font-size:11px; color:#94a3b8; margin-bottom:4px;">سیگنال</div>
+            <b id="amiSignal" style="font-size:12px; color:#e2e8f0;">—</b>
+          </div>
+          <div style="background:rgba(255,255,255,0.03); padding:10px; border-radius:10px; border:1px solid #334155;">
+            <div style="font-size:11px; color:#94a3b8; margin-bottom:4px;">قدرت / TP</div>
+            <b id="amiConfidence" style="font-size:12px; color:#e2e8f0;">—</b>
+            <span style="color:#475569">/</span>
+            <b id="amiTarget" style="font-size:12px; color:#e2e8f0;">—</b>
+          </div>
+        </div>
+
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+          <div style="background:rgba(255,255,255,0.03); padding:10px; border-radius:10px; border:1px solid #334155; position:relative;">
+            <div style="font-size:11px; color:#94a3b8; margin-bottom:4px; display:flex; justify-content:space-between; align-items:center;">
+              <span>سود/ضرر بسته شده</span>
+              <button id="amiResetStats" title="ریست آمار" style="background:transparent; border:none; color:#64748b; cursor:pointer; font-size:12px; padding:0; line-height:1;">🔄</button>
+            </div>
+            <b id="amiPnl" style="font-size:13px; color:#10b981;">0.00 USDT</b>
+          </div>
+          <div style="background:rgba(255,255,255,0.03); padding:10px; border-radius:10px; border:1px solid #334155;">
+            <div style="font-size:11px; color:#94a3b8; margin-bottom:4px;">برد / باخت</div>
+            <b id="amiWinLoss" style="font-size:13px; color:#e2e8f0;">0 / 0</b>
+          </div>
+        </div>
+
+        <div id="amiNotice" style="font-size:11px; color:#fbbf24; text-align:center; min-height:16px;">—</div>
+
+        <div style="display:flex; flex-direction:column; gap:8px; background:rgba(0,0,0,0.2); padding:12px; border-radius:12px;">
+          <label style="display:flex; justify-content:space-between; align-items:center; font-size:12px; color:#cbd5e1;">
+            تایم‌فریم
+            <select id="amiTf" style="background:#1e293b; color:#f8fafc; border:1px solid #475569; border-radius:6px; padding:4px 8px; font-size:12px; outline:none;">
+              <option value="1m">۱ دقیقه</option><option value="3m">۳ دقیقه</option><option value="5m">۵ دقیقه</option><option value="15m">۱۵ دقیقه</option>
+            </select>
+          </label>
+          <label style="display:flex; justify-content:space-between; align-items:center; font-size:12px; color:#cbd5e1;">
+            اهرم
+            <select id="amiLev" style="background:#1e293b; color:#f8fafc; border:1px solid #475569; border-radius:6px; padding:4px 8px; font-size:12px; outline:none;">
+              ${[1,2,3,5,10,15,20,25,50,75,100].map(n => `<option value="${n}">×${n}</option>`).join('')}
+            </select>
+          </label>
+          <label style="display:flex; justify-content:space-between; align-items:center; font-size:12px; color:#cbd5e1;">
+            حداکثر پوزیشن
+            <select id="amiMaxPos" style="background:#1e293b; color:#f8fafc; border:1px solid #475569; border-radius:6px; padding:4px 8px; font-size:12px; outline:none;">
+              ${Array.from({ length: 10 }, (_, i) => i + 1).map(n => `<option value="${n}"${n === CFG.maxPos ? ' selected' : ''}>${n}</option>`).join('')}
+            </select>
+          </label>
+        </div>
+
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; background:rgba(0,0,0,0.2); padding:12px; border-radius:12px; border:1px solid #334155;">
+          <label style="display:flex; flex-direction:column; gap:4px; font-size:11px; color:#cbd5e1;">
+            مارجین هر پوزیشن (تتر)
+            <input id="amiFixedMargin" type="number" min="1" step="10" value="100" style="background:#1e293b; color:#38bdf8; font-weight:bold; border:1px solid #475569; border-radius:6px; padding:6px; font-size:14px; text-align:center; outline:none;">
+          </label>
+        </div>
+
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; background:rgba(0,0,0,0.2); padding:12px; border-radius:12px; border:1px solid #334155;">
+          <label style="display:flex; flex-direction:column; gap:4px; font-size:11px; color:#cbd5e1;">
+            حد سود (تتر)
+            <input id="amiTpUsdt" type="number" min="1" step="1" value="4" style="background:#1e293b; color:#10b981; font-weight:bold; border:1px solid #475569; border-radius:6px; padding:6px; font-size:14px; text-align:center; outline:none;">
+          </label>
+          <label style="display:flex; flex-direction:column; gap:4px; font-size:11px; color:#cbd5e1;">
+            حد ضرر (تتر)
+            <input id="amiSlUsdt" type="number" min="1" step="1" value="6" style="background:#1e293b; color:#ef4444; font-weight:bold; border:1px solid #475569; border-radius:6px; padding:6px; font-size:14px; text-align:center; outline:none;">
+          </label>
+        </div>
+
+        <div style="background:rgba(0,0,0,0.3); padding:10px; border-radius:10px; border:1px solid #334155;">
+           <div style="font-size:11px; color:#94a3b8; margin-bottom:6px;">📊 پیش‌بینی سود/ضرر (بر اساس مارجین و اهرم فعلی)</div>
+           <div id="amiTpSlProjection" style="font-size:12px; line-height:1.6;">
+               <!-- محتوای اینجا توسط JS پر می‌شود -->
+           </div>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:8px; margin-top:4px;">
+          <button id="amiRun" style="padding:12px; border:none; border-radius:10px; font-weight:bold; font-size:14px; color:white; cursor:pointer; transition:all 0.2s; background:linear-gradient(135deg, #10b981, #047857); box-shadow:0 4px 15px rgba(16, 185, 129, 0.4);">▶ اجرا</button>
+          <button id="amiPause" style="display:none; padding:10px; border:none; border-radius:10px; font-weight:bold; font-size:13px; color:white; cursor:pointer; transition:all 0.2s; background:linear-gradient(135deg, #334155, #1e293b);">⏸ توقف موقت</button>
+          
+          <button id="amiReport" style="padding:10px; border:1px solid #475569; border-radius:10px; font-weight:bold; font-size:12px; color:#cbd5e1; cursor:pointer; transition:all 0.2s; background:transparent; margin-top:4px;">📄 دریافت گزارش معاملات (Log)</button>
+        </div>
+        
+        <p style="font-size:10px; color:#64748b; text-align:center; margin:0;">VETO 4/4 فعال · فقط یک کندل</p>
+
+        <div id="amiLog" style="background:#020617; border:1px solid #1e293b; border-radius:8px; padding:8px; font-size:10px; color:#94a3b8; max-height:120px; overflow-y:auto; font-family:monospace; line-height:1.6;"></div>
+      </div>
+    `;
+    
+    document.body.appendChild(panel);
+    
+    panel.querySelector('#amiClose').onclick = () => { panel.style.display = 'none'; };
+    panel.querySelector('#amiMin').onclick = () => minimizeAutoMiniPanel();
+    panel.querySelector('#amiRun').onclick = () => toggleAutoMini();
+    panel.querySelector('#amiPause').onclick = () => togglePauseAutoMini();
+    panel.querySelector('#amiResetStats').onclick = () => resetStats();
+    panel.querySelector('#amiReport').onclick = () => generateReport();
+    panel.querySelector('#amiTf').onchange = e => selectAutoMiniTf(e.target.value);
+    panel.querySelector('#amiMaxPos').addEventListener('change', e => {
+      CFG.maxPos = Math.max(1, Math.min(50, parseInt(e.target.value, 10) || 5));
+      saveCfg();
+      log('حداکثر پوزیشن Auto Mini: ' + CFG.maxPos, true);
+      updateUI();
+    });
+    ['amiLev', 'amiFixedMargin', 'amiTpUsdt', 'amiSlUsdt'].forEach(id => panel.querySelector('#' + id).addEventListener('change', readForm));
+    panel.querySelector('#amiTpUsdt').addEventListener('input', readForm);
+    panel.querySelector('#amiSlUsdt').addEventListener('input', readForm);
+    
+    panel.querySelector('#amiTf').value = CFG.tf;
+    panel.querySelector('#amiLev').value = savedLev;
+    panel.querySelector('#amiMaxPos').value = String(CFG.maxPos);
+    panel.querySelector('#amiFixedMargin').value = CFG.fixedMargin;
+    panel.querySelector('#amiTpUsdt').value = CFG.tpUsdt;
+    panel.querySelector('#amiSlUsdt').value = CFG.slUsdt;
+
+    updateLiveInfo();
+  }
+  
+  panel.style.display = 'flex';
+  minimized = false;
+  const btn = document.getElementById('btnAutoMini');
+  if (btn) {
+    btn.classList.toggle('on', running);
+    btn.title = 'ترید کوتاه‌مدت یک کندلی';
+  }
+  updateUI();
+  refreshForecast(true);
+}
+function bindWindow() {
+  window.openAutoMiniPanel = openAutoMiniPanel;
+  window.startAutoMini = startAutoMini;
+  window.stopAutoMini = stopAutoMini;
+  window.toggleAutoMini = toggleAutoMini;
+  window.togglePauseAutoMini = togglePauseAutoMini;
+  window.minimizeAutoMiniPanel = minimizeAutoMiniPanel;
+  window.selectAutoMiniTf = selectAutoMiniTf;
+  window.resetAutoMiniStats = resetStats;
+  window.generateAutoMiniReport = generateReport;
+}
+loadCfg();
+bindWindow();
+console.log('[AUTO-MINI] module loaded');
+
+
+================================================================================
+FILE: js\bots\auto-trader.js
+SIZE: 46430
+SHA256: B93CEAECE635F10DB44DEF36CE91A6365DD11E7BB4EB84FE170A5F786117AE26
+================================================================================
+/**
+ * js/bots/auto-trader.js · v3
+ * ترید اتومات · minimize · PnL · بودجه سهمی · یادگیری
+ * 🔧 v3: رفع policy_only_strong کاذب + اعتماد به Precision + لاگ دقیق
+ * 🔧 v4: مدیریت ریسک پویا (ATR) + کاهش اهرم در بازار پرنوسان
+ */
+import { S } from '../core/state.js';
+import { fmt, toast } from '../core/utils.js';
+
+const AT_CFG_KEY = 'tabdeal_auto_cfg_v1';
+const CFG = {
+  intervalMs: 8000,
+  minConf: 55,
+  balPct: 15,
+  budget: 500,
+  maxPos: 2,
+  rr: 2.0,
+  slAtrMult: 1.3,
+  cooldownMs: 90000,
+  onlyStrong: false,
+  smartSafe: true,
+  leverage: 10,
+  maxLev: 20,
+  allowHighLev: false,
+  style: 'short',
+  scalpMode: true,
+  maxSameSide: 1,
+  pauseAfterLossMs: 180000,
+  minConfHighLev: 55,
+  maxDailyLossPct: 8,
+  scaleIn: true,
+  scaleInMinRoe: 1.2,
+  scaleInMaxAdds: 2,
+  scaleInPct: 0.5
+};
+
+function loadCfg() {
+  try {
+    const o = JSON.parse(localStorage.getItem(AT_CFG_KEY) || '{}');
+    if (!o || typeof o !== 'object') return;
+    if (o.minConf != null) CFG.minConf = Math.max(1, Math.min(99, Number(o.minConf)));
+    if (o.balPct != null) CFG.balPct = Math.max(1, Math.min(100, Number(o.balPct)));
+    if (o.budget != null) CFG.budget = Math.max(0, Number(o.budget) || 0);
+    if (o.maxPos != null) CFG.maxPos = Math.max(1, Math.min(50, parseInt(o.maxPos, 10) || 2));
+    if (o.rr != null) CFG.rr = Math.max(0.5, Math.min(10, Number(o.rr) || 2));
+    if (o.leverage != null) CFG.leverage = Math.max(1, Math.min(100, parseInt(o.leverage, 10) || 10));
+    if (o.maxLev != null) CFG.maxLev = Math.max(1, Math.min(100, parseInt(o.maxLev, 10) || 20));
+    if (o.intervalMs != null) CFG.intervalMs = Math.max(3000, Number(o.intervalMs) || 8000);
+    if (o.cooldownMs != null) CFG.cooldownMs = Math.max(0, Number(o.cooldownMs) || 0);
+    if (typeof o.onlyStrong === 'boolean') CFG.onlyStrong = o.onlyStrong;
+    if (typeof o.smartSafe === 'boolean') CFG.smartSafe = o.smartSafe;
+    if (o.style) CFG.style = o.style === 'long' ? 'long' : 'short';
+    console.log('[AUTO] cfg loaded from user', { minConf: CFG.minConf, onlyStrong: CFG.onlyStrong, maxPos: CFG.maxPos, lev: CFG.leverage });
+  } catch (e) {}
+}
+function saveCfg() {
+  try {
+    localStorage.setItem(AT_CFG_KEY, JSON.stringify({
+      minConf: CFG.minConf, balPct: CFG.balPct, budget: CFG.budget,
+      maxPos: CFG.maxPos, rr: CFG.rr, leverage: CFG.leverage,
+      maxLev: CFG.maxLev, style: CFG.style, onlyStrong: CFG.onlyStrong,
+      smartSafe: CFG.smartSafe, intervalMs: CFG.intervalMs
+    }));
+  } catch (e) {}
+}
+
+let running = false;
+let timer = null;
+let lastEntryAt = 0;
+let lastSide = '';
+let logLines = [];
+let minimized = false;
+let lastCapLog = 0;
+let lastLossAt = 0;
+let consecutiveLosses = 0;
+let learn = loadLearn();
+
+function loadLearn() {
+  try {
+    return JSON.parse(localStorage.getItem('at_learn_v1') || 'null') || {
+      wins: 0, losses: 0, pnl: 0, trades: 0,
+      sideBias: 0, confBoost: 0,
+      sumWin: 0, sumLoss: 0, best: 0, worst: 0,
+      dayKey: '', dayPnl: 0, history: []
+    };
+  } catch (e) {
+    return { wins: 0, losses: 0, pnl: 0, trades: 0, sideBias: 0, confBoost: 0, history: [] };
+  }
+}
+function saveLearn() {
+  try { localStorage.setItem('at_learn_v1', JSON.stringify(learn)); } catch (e) {}
+}
+
+export function resetAutoLearn() {
+  learn = {
+    wins: 0, losses: 0, pnl: 0, trades: 0,
+    sideBias: 0, confBoost: 0,
+    sumWin: 0, sumLoss: 0, best: 0, worst: 0,
+    dayKey: '', dayPnl: 0, history: []
+  };
+  consecutiveLosses = 0;
+  lastLossAt = 0;
+  saveLearn();
+  refreshPanelUI();
+  console.log('[AUTO] learn reset');
+}
+window.resetAutoLearn = resetAutoLearn;
+
+function applyStyleProfile(style) {
+  CFG.style = style === 'long' ? 'long' : 'short';
+  if (CFG.style === 'long') {
+    CFG.slAtrMult = 2.2;
+    CFG.cooldownMs = 180000;
+    CFG.intervalMs = 10000;
+    CFG.scalpMode = false;
+  } else {
+    CFG.slAtrMult = 0.9;
+    CFG.cooldownMs = 25000;
+    CFG.intervalMs = 5000;
+    CFG.scalpMode = true;
+  }
+}
+
+function availBalance() {
+  try {
+    if (S.mode === 'live' && S.assets && S.assets.USDT) {
+      const x = S.assets.USDT;
+      return Math.max(
+        Number(x.availableBalance) || 0,
+        Number(x.futures) || 0,
+        Number(x.free) || 0,
+        Number(S.wallet) || 0
+      );
+    }
+    const used = (S.positions || []).reduce((s, p) => {
+      return s + Math.abs((p.qty || 0) * (p.entry || 0)) / (p.leverage || CFG.leverage || 10);
+    }, 0);
+    return Math.max(0, (Number(S.wallet) || 0) - used);
+  } catch (e) {
+    return Number(S.wallet) || 0;
+  }
+}
+
+function tradeBudget() {
+  const free = availBalance();
+  if (CFG.budget > 0) return Math.min(CFG.budget, free);
+  return free;
+}
+
+function usedMargin() {
+  return (S.positions || []).reduce((s, p) => {
+    return s + Math.abs((p.qty || 0) * (p.entry || 0)) / (p.leverage || CFG.leverage || 10);
+  }, 0);
+}
+
+function canOpenByBudget() {
+  const budget = tradeBudget() + usedMargin();
+  const pct = Math.max(1, Math.min(100, Number(CFG.balPct) || 15));
+  const slot = budget * (pct / 100);
+  if (!(slot > 0)) return { ok: false, reason: 'no_budget' };
+  const openN = (S.positions || []).length;
+  const maxPos = Math.max(1, Math.min(50, Number(CFG.maxPos) || 2));
+  if (openN >= maxPos) return { ok: false, reason: 'max_pos', openN, maxPos, slot };
+  if (availBalance() < slot * 0.9) return { ok: false, reason: 'slot_busy', openN, maxPos, slot };
+  return { ok: true, openN, maxPos, slot, budget };
+}
+
+function atrApprox() {
+  const c = S.candles || [];
+  if (c.length < 5) return (S.last || 80000) * 0.004;
+  let sum = 0, n = 0;
+  for (let i = Math.max(1, c.length - 15); i < c.length; i++) {
+    const h = c[i].h ?? c[i].high, l = c[i].l ?? c[i].low;
+    const pc = c[i - 1].c ?? c[i - 1].close;
+    if (!(h > 0 && l > 0 && pc > 0)) continue;
+    sum += Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
+    n++;
+  }
+  return n ? sum / n : (S.last || 0) * 0.004;
+}
+
+function liqPrice(entry, side, lev) {
+  const mmr = 0.004;
+  if (side === 'BUY') return entry * (1 - 1 / lev + mmr);
+  return entry * (1 + 1 / lev - mmr);
+}
+
+function calcQty(price, lev, slotMargin) {
+  if (!(price > 0) || !(lev > 0)) return 0;
+  const margin = slotMargin > 0 ? slotMargin : tradeBudget() * (CFG.balPct / 100);
+  let qty = (margin * lev) / price;
+  if (qty >= 1) qty = +qty.toFixed(3);
+  else if (qty >= 0.01) qty = +qty.toFixed(4);
+  else qty = +qty.toFixed(6);
+  return qty;
+}
+
+// 🆕 v4: محاسبه حجم و اهرم با مدیریت ریسک ATR
+function calcRiskAdjustedQty(price, levCap, baseSlotMargin) {
+  if (!(price > 0)) return { qty: 0, lev: levCap };
+
+  const candles = S.candles || [];
+  let atr = price * 0.005;
+  if (candles.length >= 15) {
+    let sum = 0;
+    for (let i = candles.length - 14; i < candles.length; i++) {
+      sum += Math.max(
+        candles[i].high - candles[i].low,
+        Math.abs(candles[i].high - candles[i - 1].close),
+        Math.abs(candles[i].low - candles[i - 1].close)
+      );
+    }
+    atr = sum / 14;
+  }
+
+  const volatilityRatio = atr / price;
+  let riskMultiplier = 1.0;
+  let dynamicLev = levCap;
+
+  if (volatilityRatio > 0.02) {
+    // نوسان خیلی بالا
+    riskMultiplier = 0.35;
+    dynamicLev = Math.max(1, Math.floor(levCap * 0.3));
+  } else if (volatilityRatio > 0.015) {
+    // نوسان بالا
+    riskMultiplier = 0.5;
+    dynamicLev = Math.max(1, Math.floor(levCap * 0.5));
+  } else if (volatilityRatio > 0.01) {
+    // نوسان متوسط
+    riskMultiplier = 0.75;
+    dynamicLev = Math.max(1, Math.floor(levCap * 0.8));
+  } else if (volatilityRatio < 0.003) {
+    // بازار آرام
+    riskMultiplier = 1.15;
+    // اهرم رو زیاد نمی‌کنیم، فقط حجم رو کمی بالا می‌بریم
+  }
+
+  const margin = baseSlotMargin * riskMultiplier;
+  let qty = (margin * dynamicLev) / price;
+
+  if (qty >= 1) qty = +qty.toFixed(3);
+  else if (qty >= 0.01) qty = +qty.toFixed(4);
+  else qty = +qty.toFixed(6);
+
+  console.log(`[RISK] ATR=${(volatilityRatio*100).toFixed(2)}% · mult=${riskMultiplier} · lev=${dynamicLev}x · qty=${qty}`);
+  return { qty, lev: dynamicLev };
+}
+
+function calcTPSL(entry, side, lev) {
+  const atr = atrApprox();
+  let slDist = Math.max(atr * CFG.slAtrMult, entry * 0.0015);
+  const liq = liqPrice(entry, side, lev);
+  const toLiq = Math.abs(entry - liq);
+  if (slDist > toLiq * 0.65) slDist = Math.max(toLiq * 0.45, entry * 0.0008);
+  const tpDist = slDist * CFG.rr;
+  let tp, sl;
+  if (side === 'BUY') {
+    tp = entry + tpDist;
+    sl = Math.max(entry - slDist, liq * 1.001);
+  } else {
+    tp = entry - tpDist;
+    sl = Math.min(entry + slDist, liq * 0.999);
+  }
+  return { tp: +tp.toFixed(2), sl: +sl.toFixed(2), liq: +liq.toFixed(2) };
+}
+
+function totalUnrealizedPnL() {
+  const px = S.last || S.mark || 0;
+  let u = 0;
+  (S.positions || []).forEach(p => {
+    const entry = p.entry || p.price || 0;
+    const qty = p.qty || 0;
+    if (!entry || !qty || !px) return;
+    u += (px - entry) * qty;
+  });
+  return u;
+}
+
+function _precisionFresh() {
+  try {
+    const p = window.Precision && window.Precision.lastFinal;
+    if (!p) return null;
+    if (p.ts && (Date.now() - p.ts) > 5 * 60 * 1000) return null;
+    if (!p.state) return null;
+    return p;
+  } catch (e) { return null; }
+}
+
+function readSignal() {
+  // ═══════════════════════════════════════════
+  // اولویت مطلق: تنظیمات کاربر (minConf / onlyStrong)
+  // Precision/Policy دیگر سیگنال STRONG کاربر را نمی‌کشند
+  // ═══════════════════════════════════════════
+  const lab = S.labSignal || {};
+  const fin = _precisionFresh() || (window.Precision && window.Precision.lastFinal) || lab.precision || null;
+
+  // ═══ Meta + Strict Gate (سخت) ═══
+  // اگر Strict روشن باشد و Lab/Meta سیگنال را HOLD/NO_TRADE کرده، ورود ممنوع
+  try {
+    const strictOn = (typeof window.isStrictOn === 'function' && window.isStrictOn()) ||
+                     (window.StrictQuality && window.StrictQuality.enabled);
+    const labState = String(lab.state || lab.signal || '').toUpperCase();
+    const finState = String((fin && fin.state) || '').toUpperCase();
+    const meta = lab.metaEnsemble || (lab.meta && lab.meta.source === 'MetaEnsemble' ? lab.meta : null);
+    const metaBlocked = meta && (meta.tradable === false || String(meta.side || '').toUpperCase() === 'NO_TRADE');
+    const gateBlocked = fin && fin.meta && (fin.meta.blocked || fin.meta.strict && finState === 'NO_TRADE');
+    const holdLike = labState === 'HOLD' || labState === 'NO_TRADE' || finState === 'NO_TRADE' || finState === 'HOLD';
+
+    if (strictOn && (holdLike || metaBlocked || gateBlocked)) {
+      return {
+        ok: false,
+        state: 'NO_TRADE',
+        conf: Number(lab.confidence || (fin && fin.confidence) || 40) || 40,
+        reason: 'strict_meta_gate · Lab/Meta مسدود کرده',
+        side: '',
+        userMin: Math.max(1, Math.min(99, Number(CFG.minConf) || 55)),
+        needConf: Number(CFG.minConf) || 55,
+        strong: false
+      };
+    }
+    // حتی بدون Strict: اگر Meta صریحاً gate کرده، احترام بگذار
+    if (metaBlocked && !strictOn) {
+      return {
+        ok: false,
+        state: 'NO_TRADE',
+        conf: Number((meta && meta.confidence) || lab.confidence || 40) || 40,
+        reason: 'meta_gate · ' + ((meta && meta.gateReason) || 'oos_or_blocked'),
+        side: '',
+        userMin: Math.max(1, Math.min(99, Number(CFG.minConf) || 55)),
+        needConf: Number(CFG.minConf) || 55,
+        strong: false
+      };
+    }
+  } catch (eGate) {}
+
+  let conf = Number(lab.confidence || lab.conf || 0) || 0;
+  if (fin && (fin.conf != null || fin.confidence != null)) {
+    conf = Math.max(conf, Number(fin.conf || fin.confidence || 0) || 0);
+  }
+  if (conf > 0 && conf <= 1) conf *= 100;
+
+  // کف اطمینان = فقط همان عدد فرم کاربر (بدون بالا بردن اجباری توسط learn/policy)
+  const userMin = Math.max(1, Math.min(99, Number(CFG.minConf) || 55));
+  // confBoost فقط می‌تواند شرط را آسان‌تر کند (منفی)، سخت‌تر نه
+  const softBoost = Math.min(0, Number(learn.confBoost) || 0);
+  const needConf = Math.max(1, userMin + softBoost);
+
+  let side = '';
+  let state = 'NO_TRADE';
+  let reason = '';
+
+  // ۱) اول Lab / بنر UI (STRONG واقعی)
+  const labSig0 = String(lab.signal || lab.state || '').toUpperCase();
+  if (labSig0 === 'STRONG_BUY' || labSig0 === 'BUY' || labSig0 === 'LONG') {
+    side = 'BUY';
+    state = labSig0.indexOf('STRONG') >= 0 ? 'STRONG_BUY' : 'BUY';
+    reason = 'lab_signal';
+  } else if (labSig0 === 'STRONG_SELL' || labSig0 === 'SELL' || labSig0 === 'SHORT') {
+    side = 'SELL';
+    state = labSig0.indexOf('STRONG') >= 0 ? 'STRONG_SELL' : 'SELL';
+    reason = 'lab_signal';
+  }
+
+  // ۲) Precision STRONG — تقویت
+  if (fin && (fin.state === 'STRONG_BUY' || fin.state === 'STRONG_SELL')) {
+    side = fin.state === 'STRONG_BUY' ? 'BUY' : 'SELL';
+    state = fin.state;
+    reason = 'precision_strong';
+    conf = Math.max(conf, Number(fin.conf || fin.confidence || 0) || 0);
+    if (conf <= 1) conf *= 100;
+  }
+
+  // ۳) اگر هنوز جهت نداریم از dir/ensemble
+  // اگر Lab صریحاً HOLD/NO_TRADE گفته، از dir برای ورود استفاده نکن
+  const labExplicitHold = ['HOLD', 'NO_TRADE', 'WAIT'].includes(String(lab.signal || lab.state || '').toUpperCase());
+  if (!side && !labExplicitHold) {
+    const dirStr = String(lab.direction || lab.softDirection || '').toLowerCase();
+    let ensDir = Number(lab.ensDir || lab.dir || 0) || 0;
+    if (dirStr === 'bullish' && Math.abs(ensDir) >= 0.12) side = 'BUY';
+    else if (dirStr === 'bearish' && Math.abs(ensDir) >= 0.12) side = 'SELL';
+    else if (ensDir > 0.12) side = 'BUY';
+    else if (ensDir < -0.12) side = 'SELL';
+    if (side) {
+      state = side;
+      reason = 'lab_dir';
+      if (conf < 40) conf = 50 + Math.min(25, Math.abs(ensDir) * 80);
+    }
+  }
+
+  // ۴) Precision NO_TRADE دیگر STRONG/Lab را بلاک نمی‌کند
+  //    فقط وقتی خود Lab هم جهت ندارد، به‌عنوان توضیح نگه می‌داریم
+  if (!side && fin && fin.state === 'NO_TRADE') {
+    return {
+      ok: false,
+      state: 'NO_TRADE',
+      conf: conf || Number(fin.confidence || 45),
+      reason: 'precision_no_trade · ' + (fin.reason || ''),
+      side: '',
+      userMin,
+      needConf
+    };
+  }
+
+  // ۵) فقط وقتی کاربر تیک «فقط STRONG» زده
+  if (CFG.onlyStrong && side && !String(state).startsWith('STRONG')) {
+    return {
+      ok: false,
+      state,
+      conf,
+      reason: 'only_strong_user · تیک فقط STRONG فعال است',
+      side,
+      userMin,
+      needConf
+    };
+  }
+  // Policy research دیگر onlyStrong را به زور اعمال نمی‌کند مگر تیک کاربر
+
+  if (!side) {
+    return {
+      ok: false,
+      state: (fin && fin.state) || 'NO_TRADE',
+      conf,
+      reason: (fin && fin.reason) || 'no_direction',
+      side: '',
+      userMin,
+      needConf
+    };
+  }
+
+  if (conf < needConf) {
+    return {
+      ok: false,
+      state,
+      conf,
+      reason: 'low_conf (' + Math.round(conf) + '/' + Math.round(needConf) + ') · minConf شما=' + userMin,
+      side,
+      userMin,
+      needConf: Math.round(needConf)
+    };
+  }
+
+  // Quality فقط اگر Q روشن باشد و کاربر soft نباشد
+  try {
+    if (window.qualityGate && window.QualityMode && window.QualityMode.enabled) {
+      const q = window.qualityGate({
+        confidence: conf,
+        state: state,
+        signal: state,
+        regime: lab.regime,
+        engines: lab.engines
+      });
+      if (!q.ok) {
+        return {
+          ok: false,
+          state,
+          conf,
+          reason: 'quality:' + (q.reasons || []).join('+'),
+          side,
+          userMin
+        };
+      }
+    }
+  } catch (eQ) {}
+
+  return {
+    ok: true,
+    state,
+    conf,
+    side,
+    reason: reason || 'ok',
+    strong: String(state).startsWith('STRONG'),
+    userMin,
+    needConf: Math.round(needConf)
+  };
+}
+
+
+function log(msg, force) {
+  const line = new Date().toLocaleTimeString('fa-IR') + ' · ' + msg;
+  if (String(msg).includes('سقف') || String(msg).includes('slot')) {
+    const now = Date.now();
+    if (!force && now - lastCapLog < 15000) return;
+    lastCapLog = now;
+  }
+  logLines.unshift(line);
+  if (logLines.length > 40) logLines.pop();
+  const el = document.getElementById('atLog');
+  if (el) el.innerHTML = logLines.map(l => '<div>' + l + '</div>').join('');
+  console.log('[AUTO]', msg);
+}
+
+export function onAutoTradeClosed(pnl, side) {
+  learn.trades++;
+  const p = Number(pnl) || 0;
+  learn.pnl = (learn.pnl || 0) + p;
+  const dk = new Date().toISOString().slice(0, 10);
+  if (learn.dayKey !== dk) { learn.dayKey = dk; learn.dayPnl = 0; }
+  learn.dayPnl = (learn.dayPnl || 0) + p;
+
+  if (p > 0) {
+    learn.wins++;
+    learn.sumWin = (learn.sumWin || 0) + p;
+    learn.best = Math.max(learn.best || 0, p);
+    consecutiveLosses = 0;
+    if (side === 'BUY') learn.sideBias = Math.min(2, (learn.sideBias || 0) + 0.12);
+    if (side === 'SELL') learn.sideBias = Math.max(-2, (learn.sideBias || 0) - 0.12);
+    learn.confBoost = Math.max(-3, (learn.confBoost || 0) - 0.3);
+  } else {
+    learn.losses++;
+    learn.sumLoss = (learn.sumLoss || 0) + p;
+    learn.worst = Math.min(learn.worst || 0, p);
+    consecutiveLosses++;
+    lastLossAt = Date.now();
+    if (side === 'BUY') learn.sideBias = Math.max(-2, (learn.sideBias || 0) - 0.22);
+    if (side === 'SELL') learn.sideBias = Math.min(2, (learn.sideBias || 0) + 0.22);
+    learn.confBoost = Math.min(15, (learn.confBoost || 0) + 2);
+  }
+  learn.history.unshift({ t: Date.now(), pnl: p, side, conf: null });
+  if (learn.history.length > 80) learn.history.pop();
+  saveLearn();
+  try {
+    if (typeof window.recordTradeResult === 'function') {
+      window.recordTradeResult({ pnl: p, side, source: 'auto', ts: Date.now() });
+    }
+  } catch (e) {}
+  log('آموزش · PnL=' + (pnl >= 0 ? '+' : '') + fmt(pnl, 2) +
+    ' · W/L=' + learn.wins + '/' + learn.losses +
+    ' · bias=' + (learn.sideBias || 0).toFixed(2), true);
+  refreshPanelUI();
+}
+window.onAutoTradeClosed = onAutoTradeClosed;
+
+function refreshPanelUI() {
+  const modeEl = document.getElementById('atMode');
+  if (modeEl) {
+    const live = S.mode === 'live';
+    modeEl.textContent = live ? 'لایو' : 'دمو';
+    modeEl.className = 'at-mode ' + (live ? 'live' : 'demo');
+    modeEl.style.background = live ? '#0d5c2e' : '#5c4a1a';
+    modeEl.style.color = live ? '#7dffa6' : '#ffd666';
+  }
+  const balEl = document.getElementById('atBal');
+  if (balEl) balEl.textContent = fmt(availBalance(), 2) + ' USDT';
+  const st = document.getElementById('atStatus');
+  if (st) {
+    st.textContent = running ? 'در حال اجرا ●' : 'متوقف';
+    st.style.color = running ? '#7dffa6' : '#9ab';
+  }
+  const sigEl = document.getElementById('atSigNow');
+  if (sigEl) {
+    const s = readSignal();
+    sigEl.textContent = (s.state || '—') + ' · ' + Math.round(s.conf || 0) + '%' + (s.ok ? ' ✓' : ' (صبر)');
+  }
+  const pnlEl = document.getElementById('atPnL');
+  if (pnlEl) {
+    const u = totalUnrealizedPnL();
+    const realized = learn.pnl || 0;
+    const tot = u + realized;
+    pnlEl.textContent = (tot >= 0 ? '+' : '') + fmt(tot, 2) + ' (U:' + fmt(u, 2) + ' R:' + fmt(realized, 2) + ')';
+    pnlEl.style.color = tot >= 0 ? '#7dffa6' : '#ff8a80';
+  }
+  const learnEl = document.getElementById('atLearn');
+  if (learnEl) {
+    const wr = learn.trades ? Math.round(100 * learn.wins / learn.trades) : 0;
+    const avgW = learn.wins ? (learn.sumWin || 0) / learn.wins : 0;
+    const avgL = learn.losses ? (learn.sumLoss || 0) / learn.losses : 0;
+    learnEl.textContent = (learn.wins || 0) + 'W/' + (learn.losses || 0) + 'L WR' + wr +
+      '% · روز:' + fmt(learn.dayPnl || 0, 1);
+    learnEl.title = 'میانگین برد ' + fmt(avgW, 2) + ' · میانگین باخت ' + fmt(avgL, 2);
+  }
+  const styleLab = document.getElementById('atStyleLabel');
+  if (styleLab) {
+    const longOn = document.getElementById('atStyleLong')?.checked;
+    styleLab.textContent = longOn ? 'بلندمدت (Swing)' : 'کوتاه‌مدت (Scalp)';
+  }
+  const btn = document.getElementById('atRunBtn');
+  if (btn) {
+    btn.textContent = running ? '⏹ توقف' : '▶ اجرا';
+    btn.style.background = running ? '#b71c1c' : '#1b5e20';
+  }
+  updateHeaderBtn();
+}
+
+function readForm() {
+  const pct = parseFloat(document.getElementById('atBalPct')?.value);
+  if (!isNaN(pct) && pct > 0 && pct <= 100) CFG.balPct = pct;
+  const conf = parseFloat(document.getElementById('atMinConf')?.value);
+  if (!isNaN(conf) && conf >= 1 && conf <= 99) CFG.minConf = conf;
+  const maxp = parseInt(document.getElementById('atMaxPos')?.value, 10);
+  if (!isNaN(maxp) && maxp >= 1 && maxp <= 50) CFG.maxPos = maxp;
+  const rr = parseFloat(document.getElementById('atRR')?.value);
+  if (!isNaN(rr) && rr >= 0.5 && rr <= 10) CFG.rr = rr;
+  const only = document.getElementById('atOnlyStrong');
+  if (only) CFG.onlyStrong = !!only.checked;
+  const levEl = document.getElementById('atLeverage');
+  if (levEl) {
+    let lv = parseInt(levEl.value, 10);
+    if (isNaN(lv) || lv < 1) lv = 1;
+    if (lv > 100) lv = 100;
+    CFG.leverage = lv;
+    if (lv > (CFG.maxLev || 10)) CFG.allowHighLev = true;
+  }
+  const bud = parseFloat(document.getElementById('atBudget')?.value);
+  CFG.budget = (!isNaN(bud) && bud > 0) ? bud : 0;
+  const styleEl = document.querySelector('input[name="atStyle"]:checked');
+  if (styleEl) applyStyleProfile(styleEl.value);
+  saveCfg();
+}
+
+async function doFill(order) {
+  if (typeof window.fillFut === 'function') { window.fillFut(order); return; }
+  const mod = await import('../trading/positions.js');
+  mod.fillFut(order);
+}
+async function doAttachTPSL(sym, tp, sl, side, qty) {
+  if (typeof window.attachTPSL === 'function') {
+    window.attachTPSL(sym, tp, sl, side, qty);
+    return;
+  }
+  try {
+    const mod = await import('../trading/tpsl.js');
+    mod.attachTPSL(sym, tp, sl, side, qty);
+  } catch (e) {}
+}
+
+async function tryScaleIn() {
+  if (!CFG.scaleIn) return false;
+  const price = S.last || S.mark;
+  if (!(price > 0)) return false;
+  const positions = S.positions || [];
+  if (!positions.length) return false;
+
+  let best = null;
+  let bestRoe = 0;
+  positions.forEach(p => {
+    const entry = p.entry || p.price || 0;
+    const qty = Math.abs(p.qty || 0);
+    const lev = p.leverage || CFG.leverage || 5;
+    if (!(entry > 0) || !(qty > 0)) return;
+    const side = p.side || ((p.qty || 0) > 0 ? 'BUY' : 'SELL');
+    const pnl = side === 'BUY' ? (price - entry) * qty : (entry - price) * qty;
+    const margin = (qty * entry) / lev;
+    const roe = margin > 0 ? (pnl / margin) * 100 : 0;
+    if (roe > bestRoe) {
+      bestRoe = roe;
+      best = { p, side, entry, qty, lev, pnl, roe };
+    }
+  });
+
+  if (!best || best.roe < (CFG.scaleInMinRoe || 1.2)) return false;
+
+  const same = positions.filter(p => {
+    const s = p.side || ((p.qty || 0) > 0 ? 'BUY' : 'SELL');
+    return s === best.side;
+  }).length;
+  if (same > (CFG.scaleInMaxAdds || 2)) return false;
+
+  const sig = readSignal();
+  if (!sig.ok || sig.side !== best.side) return false;
+  if (sig.conf < CFG.minConf) return false;
+
+  const gate = canOpenByBudget();
+  if (!gate.ok) return false;
+
+  const levCap = Math.min(Math.max(1, CFG.leverage || 5), CFG.allowHighLev ? 100 : (CFG.maxLev || 10));
+  const slot = (gate.slot || 0) * (CFG.scaleInPct || 0.5);
+  const qty = calcQty(price, levCap, slot);
+  if (!(qty > 0)) return false;
+
+  const { tp, sl, liq } = calcTPSL(price, best.side, levCap);
+
+  log('📈 Scale-in · ROE ' + best.roe.toFixed(1) + '% · ' + best.side +
+    ' conf=' + Math.round(sig.conf) + ' qty=' + qty + ' · سودساز', true);
+
+  try {
+    if (S.mode === 'live') {
+      log('Scale-in لایو فعلاً دستی');
+      return false;
+    }
+    await doFill({
+      id: 'AT-SI' + Date.now(),
+      symbol: S.symbol,
+      side: best.side,
+      type: 'MARKET',
+      price,
+      qty,
+      leverage: levCap,
+      tp, sl,
+      status: 'FILLED',
+      time: Date.now(),
+      auto: true,
+      scaleIn: true
+    });
+    await doAttachTPSL(S.symbol, tp, sl, best.side, qty);
+    if (typeof window.renderAll === 'function') window.renderAll();
+    toast('افزودن روی معامله سودده · ROE ' + best.roe.toFixed(1) + '%', 'ok');
+    lastEntryAt = Date.now();
+    lastSide = best.side;
+    return true;
+  } catch (e) {
+    log('Scale-in خطا: ' + (e.message || e));
+    return false;
+  }
+}
+
+async function tryEnter() {
+  if (!running) return;
+  readForm();
+  refreshPanelUI();
+
+  if (lastLossAt && Date.now() - lastLossAt < (CFG.pauseAfterLossMs || 120000)) {
+    if (Math.random() < 0.08) log('⏸ توقف آموزشی بعد از ضرر · ' + Math.ceil((CFG.pauseAfterLossMs - (Date.now() - lastLossAt)) / 1000) + 's');
+    return;
+  }
+  if (consecutiveLosses >= 3) {
+    if (Math.random() < 0.05) log('⚠ سه ضرر پیاپی — سخت‌گیری یادگیری');
+  }
+  const dk = new Date().toISOString().slice(0, 10);
+  if (learn.dayKey !== dk) { learn.dayKey = dk; learn.dayPnl = 0; saveLearn(); }
+  const bud = tradeBudget() || 1;
+  if ((learn.dayPnl || 0) < -Math.abs(bud) * ((CFG.maxDailyLossPct || 8) / 100)) {
+    log('🛑 ضرر روزانه بیش از ' + (CFG.maxDailyLossPct || 8) + '% — AUTO متوقف', true);
+    stopAutoTrade();
+    toast('AUTO به‌خاطر ضرر روزانه متوقف شد', 'er');
+    return;
+  }
+
+  if (CFG.leverage > (CFG.maxLev || 20) && !CFG.allowHighLev) {
+    CFG.leverage = CFG.maxLev || 20;
+  }
+
+  try {
+    if (await tryScaleIn()) return;
+  } catch (eSi) {}
+
+  const gate = canOpenByBudget();
+  if (!gate.ok) {
+    if (gate.reason === 'max_pos' || gate.reason === 'slot_busy') {
+      log('سقف سهم · باز=' + gate.openN + '/' + gate.maxPos + ' · هر معامله≈' + fmt(gate.slot || 0, 1) + ' USDT');
+    }
+    return;
+  }
+
+  const sig = readSignal();
+  if (!sig.ok) {
+    if (Math.random() < 0.15) {
+      const extra = sig.effectiveNeed != null ? ' (need=' + sig.effectiveNeed + ')' : '';
+      const hint = sig.hint ? ' · ' + sig.hint : '';
+      log('منتظر · ' + sig.state + ' conf=' + Math.round(sig.conf) + '% · ' + (sig.reason || '') + extra + hint);
+    }
+    return;
+  }
+
+  try {
+    if (typeof window.isCurrentTfAcceptable === 'function') {
+      const g = window.isCurrentTfAcceptable();
+      if (g && g.ok === false && g.bestTf) {
+        if (Math.random() < 0.15) log('TF فعلی ضعیف · پیشنهاد ' + g.bestTf + ' (' + Math.round((g.bestAcc || 0) * 100) + '%)');
+        if (typeof window.switchToBestTf === 'function') window.switchToBestTf(false);
+        return;
+      }
+    }
+  } catch (e) {}
+
+  if (CFG.smartSafe) {
+    const lab = S.labSignal || {};
+    const regime = String(lab.regime || (lab.precision && lab.precision.regime) || '').toLowerCase();
+    if (regime === 'range' && sig.conf < 62 && !sig.strong) {
+      if (Math.random() < 0.1) log('smartSafe: range + conf پایین — رد');
+      return;
+    }
+    if (regime === 'dead_market' || regime === 'dead') {
+      if (Math.random() < 0.1) log('smartSafe: بازار مرده — رد');
+      return;
+    }
+    const dir = String(lab.direction || '').toLowerCase();
+    if (dir === 'bullish' && sig.side === 'SELL' && sig.conf < 70) return;
+    if (dir === 'bearish' && sig.side === 'BUY' && sig.conf < 70) return;
+  }
+
+  const sameSide = (S.positions || []).filter(p => {
+    const ps = (p.side || ((p.qty || 0) > 0 ? 'BUY' : 'SELL'));
+    return ps === sig.side || (sig.side === 'BUY' && (p.qty || 0) > 0) || (sig.side === 'SELL' && (p.qty || 0) < 0);
+  }).length;
+  if (sameSide >= (CFG.maxSameSide || 1)) {
+    if (Math.random() < 0.1) log('هم‌جهت باز است (' + sameSide + ') — ورود جدید ممنوع');
+    return;
+  }
+
+  const uPnL = totalUnrealizedPnL();
+  if (uPnL < -Math.max(50, tradeBudget() * 0.08)) {
+    if (Math.random() < 0.1) log('شناور منفی سنگین (' + fmt(uPnL, 1) + ') — صبر');
+    return;
+  }
+
+  if (CFG.leverage >= 15 && sig.conf < (CFG.minConfHighLev || 55)) {
+    if (Math.random() < 0.1) log('اهرم ×' + CFG.leverage + ' نیاز conf≥' + (CFG.minConfHighLev || 55));
+    return;
+  }
+
+  const now = Date.now();
+  if (now - lastEntryAt < CFG.cooldownMs && lastSide === sig.side) return;
+
+  const price = S.last || S.mark;
+  if (!(price > 0)) { log('قیمت زنده نیست'); return; }
+
+  let levCap = Math.min(Math.max(1, CFG.leverage || 5), CFG.allowHighLev ? 100 : (CFG.maxLev || 20));
+  let slotUse = gate.slot;
+  if (levCap >= 20) slotUse = slotUse * 0.5;
+  if (levCap >= 50) slotUse = slotUse * 0.5;
+
+  // 🆕 v4: استفاده از مدیریت ریسک داینامیک
+  const risk = calcRiskAdjustedQty(price, levCap, slotUse);
+  const qty = risk.qty;
+  levCap = risk.lev;
+
+  if (!(qty > 0)) { log('حجم صفر'); return; }
+
+  const { tp, sl, liq } = calcTPSL(price, sig.side, levCap);
+
+  log((sig.side === 'BUY' ? '🟢 LONG' : '🔴 SHORT') +
+    ' conf=' + Math.round(sig.conf) +
+    ' qty=' + qty +
+    ' @' + fmt(price) +
+    ' TP=' + tp + ' SL=' + sl +
+    ' · ×' + levCap +
+    ' · slot=' + fmt(gate.slot, 1) +
+    ' · ' + (S.mode === 'live' ? 'LIVE' : 'DEMO'));
+
+  try {
+    if (S.mode === 'live') {
+      try {
+        const { placeOrder: tdPlace } = await import('../api/tabdeal-order.js');
+        const res = await tdPlace({ symbol: S.symbol, side: sig.side, type: 'MARKET', qty, reduceOnly: false });
+        const fillPx = parseFloat(res?.avgPrice || res?.price || price) || price;
+        const fillQty = parseFloat(res?.executedQty || qty) || qty;
+        await doFill({
+          id: res?.orderId || ('AT' + Date.now()),
+          symbol: S.symbol, side: sig.side, type: 'MARKET',
+          price: fillPx, qty: fillQty, leverage: levCap, tp, sl,
+          status: 'FILLED', time: Date.now(), auto: true
+        });
+        await doAttachTPSL(S.symbol, tp, sl, sig.side, fillQty);
+        log('Live OK');
+      } catch (eLive) {
+        log('Live خطا: ' + (eLive.message || eLive));
+        toast('AUTO Live: ' + (eLive.message || eLive), 'er');
+        return;
+      }
+    } else {
+      await doFill({
+        id: 'AT' + Date.now(),
+        symbol: S.symbol, side: sig.side, type: 'MARKET',
+        price, qty, leverage: levCap, tp, sl,
+        status: 'FILLED', time: Date.now(), auto: true
+      });
+      await doAttachTPSL(S.symbol, tp, sl, sig.side, qty);
+      log('Demo باز شد');
+    }
+    lastEntryAt = now;
+    lastSide = sig.side;
+    if (typeof window.renderAll === 'function') window.renderAll();
+    toast('AUTO ' + sig.side + ' · ' + Math.round(sig.conf) + '%', 'ok');
+  } catch (e) {
+    log('خطا: ' + (e.message || e));
+  }
+}
+
+export function startAutoTrade() {
+  readForm();
+  if (running) return;
+  running = true;
+  log('▶ شروع · ' + (S.mode === 'live' ? 'لایو' : 'دمو') +
+    ' · budget=' + (CFG.budget || 'آزاد') +
+    ' · %' + CFG.balPct +
+    ' · ×' + CFG.leverage +
+    ' · ' + (CFG.style === 'long' ? 'بلندمدت' : 'کوتاه‌مدت'), true);
+  toast('ترید اتومات شروع شد', 'ok');
+  refreshPanelUI();
+  tryEnter();
+  timer = setInterval(tryEnter, CFG.intervalMs);
+}
+
+export function stopAutoTrade() {
+  running = false;
+  if (timer) { clearInterval(timer); timer = null; }
+  log('⏹ توقف', true);
+  toast('ترید اتومات متوقف شد', 'ok');
+  refreshPanelUI();
+}
+
+export function toggleAutoTrade() {
+  if (running) stopAutoTrade();
+  else startAutoTrade();
+}
+
+export function resetAutoStats() {
+  learn = {
+    wins: 0, losses: 0, pnl: 0, trades: 0,
+    sideBias: 0, confBoost: 0,
+    sumWin: 0, sumLoss: 0, best: 0, worst: 0,
+    dayKey: '', dayPnl: 0, history: []
+  };
+  consecutiveLosses = 0;
+  lastLossAt = 0;
+  try { localStorage.removeItem('at_learn_v1'); } catch (e) {}
+  saveLearn();
+  refreshPanelUI();
+  log('آمار سود/زیان و آموزش صفر شد', true);
+  toast('آمار AUTO صفر شد', 'ok');
+}
+
+export function resetAutoWallet() {
+  if (!confirm('موجودی دمو ۱۰٬۰۰۰ شود، پوزیشن‌ها بسته و آمار AUTO صفر شود؟')) return;
+  try { if (typeof window.stopAutoTrade === 'function') window.stopAutoTrade(); } catch (e) {}
+  try {
+    if (S.mode === 'live') {
+      toast('در لایو موجودی از صرافی است — فقط آمار صفر شد', 'er');
+      resetAutoStats();
+      return;
+    }
+  } catch (e) {}
+  S.wallet = 10000;
+  S.positions = [];
+  S.orders = [];
+  S.history = [];
+  S.tpsl = [];
+  S.selectedPos = null;
+  try {
+    localStorage.removeItem('td_demo_state_v1');
+    localStorage.removeItem('at_learn_v1');
+  } catch (e) {}
+  try {
+    if (typeof window.saveDemoWallet === 'function') window.saveDemoWallet(10000);
+  } catch (e) {
+    try {
+      import('../core/utils.js').then(m => m.saveDemoWallet && m.saveDemoWallet(10000));
+    } catch (e2) {}
+  }
+  resetAutoStats();
+  try { if (typeof window.renderAll === 'function') window.renderAll(); } catch (e) {}
+  refreshPanelUI();
+  log('موجودی دمو ۱۰٬۰۰۰ · پوزیشن‌ها پاک · آمار صفر', true);
+  toast('ریست AUTO کامل · موجودی 10,000', 'ok');
+}
+
+export function minimizeAutoTradePanel() {
+  const panel = document.getElementById('autoTradePanel');
+  if (panel) {
+    panel.style.display = 'none';
+    panel.style.visibility = 'hidden';
+  }
+  minimized = true;
+  updateHeaderBtn();
+  toast('AUTO کوچک شد — برای بازگشت دوباره AUTO را بزن', 'ok');
+}
+
+export function openAutoTradePanel() {
+  console.log('[AUTO] open panel · v4.1-user');
+  let panel = document.getElementById('autoTradePanel');
+  if (panel && !panel.dataset.v1071) {
+    panel.remove();
+    panel = null;
+  }
+  if (panel && minimized) {
+    Object.assign(panel.style, {
+      display: 'flex', visibility: 'visible', opacity: '1', zIndex: '2147483646'
+    });
+    minimized = false;
+    updateHeaderBtn();
+    refreshPanelUI();
+    return;
+  }
+  if (!panel) {
+    let savedCfg = {};
+    try { savedCfg = JSON.parse(localStorage.getItem(AT_CFG_KEY) || '{}'); } catch(e) {}
+    const savedLev = savedCfg.leverage || 10;
+
+    const levOpts = [1, 2, 3, 5, 10, 15, 20, 25, 50, 75, 100]
+      .map(n => {
+        const danger = n > 20 ? ' ⚠' : '';
+        return '<option value="' + n + '"' + (n === savedLev ? ' selected' : '') + '>' +
+          '×' + n + danger + (n > 20 ? ' پرریسک' : '') + '</option>';
+      }).join('');
+
+    panel = document.createElement('div');
+    panel.id = 'autoTradePanel';
+    panel.className = 'at-panel';
+    panel.innerHTML = `
+      <div style="display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid #243044;background:#121a28;position:sticky;top:0;z-index:2">
+        <b style="font-size:15px">🤖 ترید اتومات</b>
+        <span id="atMode" style="font-size:12px;font-weight:800;padding:3px 10px;border-radius:999px;background:#5c4a1a;color:#ffd666">دمو</span>
+        <button type="button" id="atMinBtn" title="کوچک کردن" style="margin-right:auto;background:#3a4555;color:#fff;border:0;border-radius:6px;padding:4px 12px;cursor:pointer;font-weight:800">−</button>
+        <button type="button" id="atCloseBtn" style="background:#333;color:#fff;border:0;border-radius:6px;padding:4px 10px;cursor:pointer">✕</button>
+      </div>
+      <div style="padding:12px 14px 16px;display:flex;flex-direction:column;gap:9px">
+        <div style="display:flex;justify-content:space-between;font-size:13px"><span>موجودی آزاد</span><b id="atBal">—</b></div>
+        <div style="display:flex;justify-content:space-between;font-size:13px"><span>سود/زیان کل</span><b id="atPnL">—</b></div>
+        <div style="display:flex;justify-content:space-between;font-size:13px"><span>آموزش</span><b id="atLearn">—</b></div>
+        <div style="display:flex;justify-content:space-between;font-size:13px"><span>وضعیت</span><b id="atStatus">متوقف</b></div>
+        <div style="display:flex;justify-content:space-between;font-size:13px"><span>سیگنال الان</span><b id="atSigNow">—</b></div>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#9ab">بودجه AUTO (USDT) — خالی = کل آزاد
+          <input type="number" id="atBudget" min="0" step="10" value="${savedCfg.budget != null ? savedCfg.budget : ''}" placeholder="مثلاً 500" style="background:#0a1018;border:1px solid #2a3a50;color:#e8eef7;border-radius:8px;padding:8px 10px;font-size:14px">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#9ab">درصد هر معامله از بودجه
+          <input type="number" id="atBalPct" min="5" max="100" step="5" value="${savedCfg.balPct != null ? savedCfg.balPct : 15}" style="background:#0a1018;border:1px solid #2a3a50;color:#e8eef7;border-radius:8px;padding:8px 10px;font-size:14px">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#9ab">حداقل اطمینان %
+          <input type="number" id="atMinConf" min="1" max="99" step="1" value="${savedCfg.minConf != null ? savedCfg.minConf : 55}" style="background:#0a1018;border:1px solid #2a3a50;color:#e8eef7;border-radius:8px;padding:8px 10px;font-size:14px">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#9ab">سقف پوزیشن (آزاد)
+          <input type="number" id="atMaxPos" min="1" max="50" step="1" value="${savedCfg.maxPos != null ? savedCfg.maxPos : 2}" style="background:#0a1018;border:1px solid #2a3a50;color:#e8eef7;border-radius:8px;padding:8px 10px;font-size:14px">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#9ab">R:R
+          <input type="number" id="atRR" min="0.5" max="10" step="0.1" value="${savedCfg.rr != null ? savedCfg.rr : 2}" style="background:#0a1018;border:1px solid #2a3a50;color:#e8eef7;border-radius:8px;padding:8px 10px;font-size:14px">
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#9ab">اهرم ×1…×100
+          <select id="atLeverage" style="background:#0a1018;border:1px solid #2a3a50;color:#e8eef7;border-radius:8px;padding:8px 10px;font-size:14px">${levOpts}</select>
+        </label>
+        <div style="font-size:12px;color:#9ab">
+          <div style="margin-bottom:6px">مدت · <b id="atStyleLabel" style="color:#cde">کوتاه‌مدت</b></div>
+          <div style="display:flex;gap:8px">
+            <label style="flex:1;text-align:center;padding:10px;border:1px solid #2a3a50;border-radius:8px;cursor:pointer;background:#0a1018">
+              <input type="radio" name="atStyle" id="atStyleShort" value="short" ${savedCfg.style !== 'long' ? 'checked' : ''}> کوتاه‌مدت
+            </label>
+            <label style="flex:1;text-align:center;padding:10px;border:1px solid #2a3a50;border-radius:8px;cursor:pointer;background:#0a1018">
+              <input type="radio" name="atStyle" id="atStyleLong" value="long" ${savedCfg.style === 'long' ? 'checked' : ''}> بلندمدت
+            </label>
+          </div>
+        </div>
+        <label style="font-size:12px;display:flex;gap:8px;align-items:center"><input type="checkbox" id="atOnlyStrong" ${savedCfg.onlyStrong ? 'checked' : ''}> فقط STRONG</label>
+        <p style="font-size:11px;color:#7dffa6;line-height:1.5;margin:0">✅ v4: حجم و اهرم بر اساس نوسان بازار (ATR) تنظیم می‌شود.</p>
+        <p style="font-size:11px;color:#ffab91;line-height:1.5;margin:0">⚠ اهرم بالای ۲۰× خطر لیکویید دارد.</p>
+        <div style="display:flex;gap:8px">
+          <button type="button" id="atResetStats" style="flex:1;background:#3a4555;color:#fff;font-weight:700;padding:10px;border-radius:8px;border:none;cursor:pointer;font-size:12px">ریست آمار PnL</button>
+          <button type="button" id="atResetWallet" style="flex:1;background:#5c3a1a;color:#ffd666;font-weight:700;padding:10px;border-radius:8px;border:none;cursor:pointer;font-size:12px">ریست موجودی ۱۰K</button>
+        </div>
+        <button type="button" id="atRunBtn" style="flex:1;background:#1b5e20;color:#fff;font-weight:800;padding:12px;border-radius:8px;border:none;cursor:pointer;font-size:15px">▶ اجرا</button>
+        <div id="atLog" style="max-height:140px;overflow:auto;background:#080c12;border-radius:8px;padding:8px;font-size:11px;color:#9ab;font-family:ui-monospace,monospace"></div>
+      </div>`;
+    document.body.appendChild(panel);
+    panel.dataset.v1071 = '1';
+    panel._formReady = true;
+
+    panel.querySelector('#atCloseBtn').onclick = () => closeAutoTradePanel();
+    panel.querySelector('#atMinBtn').onclick = () => minimizeAutoTradePanel();
+    panel.querySelector('#atRunBtn').onclick = () => toggleAutoTrade();
+    const rs = panel.querySelector('#atResetStats');
+    if (rs) rs.onclick = () => resetAutoStats();
+    const rw = panel.querySelector('#atResetWallet');
+    if (rw) rw.onclick = () => resetAutoWallet();
+    panel.querySelectorAll('input[name="atStyle"]').forEach(r => {
+      r.onchange = () => { applyStyleProfile(r.value); refreshPanelUI(); log('سبک: ' + (r.value === 'long' ? 'بلندمدت' : 'کوتاه‌مدت'), true); saveCfg(); };
+    });
+    const levSel = panel.querySelector('#atLeverage');
+    if (levSel) levSel.onchange = () => {
+      let lv = parseInt(levSel.value, 10) || 5;
+      CFG.leverage = lv;
+      if (lv > 20) {
+        CFG.allowHighLev = true;
+        toast('⚠ اهرم ×' + lv + ' خطر لیکویید', 'er');
+        log('⚠ اهرم پرریسک ×' + lv, true);
+      } else {
+        CFG.allowHighLev = false;
+        log('اهرم ×' + lv, true);
+      }
+      saveCfg();
+    };
+    
+    function bindField(id, apply) {
+      const el = panel.querySelector('#' + id);
+      if (!el) return;
+      el.disabled = false;
+      el.readOnly = false;
+      el.removeAttribute('disabled');
+      el.removeAttribute('readonly');
+      el.style.pointerEvents = 'auto';
+      el.style.opacity = '1';
+      
+      const save = () => {
+        apply(el);
+        saveCfg();
+      };
+      
+      el.addEventListener('input', save);
+      el.addEventListener('change', save);
+    }
+    
+    bindField('atBudget', el => {
+      const v = parseFloat(el.value);
+      CFG.budget = (!isNaN(v) && v > 0) ? v : 0;
+    });
+    bindField('atBalPct', el => {
+      const v = parseFloat(el.value);
+      if (!isNaN(v) && v > 0 && v <= 100) CFG.balPct = v;
+    });
+    bindField('atMinConf', el => {
+      const v = parseFloat(el.value);
+      if (!isNaN(v) && v >= 1 && v <= 99) CFG.minConf = v;
+    });
+    bindField('atMaxPos', el => {
+      const v = parseInt(el.value, 10);
+      if (!isNaN(v) && v >= 1 && v <= 50) CFG.maxPos = v;
+    });
+    bindField('atRR', el => {
+      const v = parseFloat(el.value);
+      if (!isNaN(v) && v >= 0.5 && v <= 10) CFG.rr = v;
+    });
+  }
+
+  Object.assign(panel.style, {
+    display: 'flex', flexDirection: 'column', position: 'fixed',
+    top: '60px', left: '50%', transform: 'translateX(-50%)',
+    width: 'min(440px, 96vw)', maxHeight: '82vh', overflow: 'auto',
+    background: '#0e1520', border: '1px solid #3a5a80', borderRadius: '12px',
+    boxShadow: '0 16px 48px rgba(0,0,0,.7)', zIndex: '2147483646',
+    color: '#e8eef7', visibility: 'visible', opacity: '1', pointerEvents: 'auto'
+  });
+  minimized = false;
+  refreshPanelUI();
+}
+
+export function closeAutoTradePanel() {
+  const panel = document.getElementById('autoTradePanel');
+  if (panel) {
+    panel.style.display = 'none';
+    panel.style.visibility = 'hidden';
+  }
+  minimized = false;
+  updateHeaderBtn();
+}
+
+function updateHeaderBtn() {
+  const b = document.getElementById('btnAutoTrade');
+  if (!b) return;
+  b.classList.toggle('on', running);
+  if (minimized && running) {
+    b.style.animation = 'atBlink 1s infinite';
+    b.style.background = '#b71c1c';
+    b.style.color = '#fff';
+  } else if (running) {
+    b.style.animation = '';
+    b.style.background = '#1b5e20';
+    b.style.color = '#fff';
+  } else if (minimized) {
+    b.style.animation = 'atBlink 1s infinite';
+    b.style.background = '#b71c1c';
+    b.style.color = '#fff';
+  } else {
+    b.style.animation = '';
+    b.style.background = '';
+    b.style.color = '';
+  }
+}
+
+(function injectBlink() {
+  if (document.getElementById('atBlinkStyle')) return;
+  const s = document.createElement('style');
+  s.id = 'atBlinkStyle';
+  s.textContent = '@keyframes atBlink{0%,100%{opacity:1;box-shadow:0 0 0 0 #f4433688}50%{opacity:.55;box-shadow:0 0 12px 2px #f44336}}';
+  document.head.appendChild(s);
+})();
+
+function bindWindow() {
+  window.openAutoTradePanel = openAutoTradePanel;
+  window.closeAutoTradePanel = closeAutoTradePanel;
+  window.minimizeAutoTradePanel = minimizeAutoTradePanel;
+  window.startAutoTrade = startAutoTrade;
+  window.stopAutoTrade = stopAutoTrade;
+  window.toggleAutoTrade = toggleAutoTrade;
+  window.onAutoTradeClosed = onAutoTradeClosed;
+  window.resetAutoLearn = resetAutoLearn;
+  window.resetAutoStats = resetAutoStats;
+  window.resetAutoWallet = resetAutoWallet;
+  window.__autoTraderReady = true;
+  window.__autoTraderVersion = 'v4.1-user';
+}
+bindWindow();
+
+function bindHeaderBtn() {
+  const b = document.getElementById('btnAutoTrade');
+  if (!b) return;
+  b.onclick = function (e) {
+    e.preventDefault();
+    openAutoTradePanel();
+  };
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindHeaderBtn);
+else bindHeaderBtn();
+setTimeout(bindHeaderBtn, 500);
+setTimeout(bindHeaderBtn, 2000);
+
+try { loadCfg(); } catch (e) {}
+console.log('[AUTO] module loaded · v4.1-user · minConf از فرم شما · openAutoTradePanel ready');
+export default { openAutoTradePanel, startAutoTrade, stopAutoTrade };
+
+
+================================================================================
+FILE: js\bots\signal-watch.js
+SIZE: 9629
+SHA256: 2659066F76AF0988E8C28FBED8FEB98564EE6F1DCE231E0C40C522CC634ADA32
+================================================================================
 /**
  * js/bots/signal-watch.js
- * Tabdeal Pro Terminal â€” ظ‡ط´ط¯ط§ط± طھط؛غŒغŒط± ط³غŒع¯ظ†ط§ظ„
+ * Tabdeal Pro Terminal — هشدار تغییر سیگنال
  */
 
 import { S } from '../core/state.js';
 import { toast } from '../core/utils.js';
 
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// â”€â”€â”€ State Watch â”€â”€â”€
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
+// ═══════════════════════════════════════════
+// ─── State Watch ───
+// ═══════════════════════════════════════════
 const SIGWATCH = {
   lastDir: null,          // 'up' | 'dn' | 'neutral'
   pendingDir: null,
@@ -446,15 +11005,15 @@ const SIGWATCH = {
   intervalTimer: null,
   endsAt: 0,
   armed: false,
-  testMode: false,        // â­گ ط­ط§ظ„طھ طھط³طھ
-  WARN_MS: 2 * 60 * 1000, // غ² ط¯ظ‚غŒظ‚ظ‡
-  STABLE_MS: 25 * 1000,   // غ²غµ ط«ط§ظ†غŒظ‡ ظ¾ط§غŒط¯ط§ط±غŒ
-  POLL_MS: 12000           // ظ‡ط± غ´ ط«ط§ظ†غŒظ‡ ع†ع©
+  testMode: false,        // ⭐ حالت تست
+  WARN_MS: 2 * 60 * 1000, // ۲ دقیقه
+  STABLE_MS: 25 * 1000,   // ۲۵ ثانیه پایداری
+  POLL_MS: 12000           // هر ۴ ثانیه چک
 };
 
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// â”€â”€â”€ ظ…ط­ط§ط³ط¨ظ‡ ط³غŒع¯ظ†ط§ظ„ ط§ط² ع©ظ†ط¯ظ„â€Œظ‡ط§ â”€â”€â”€
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
+// ═══════════════════════════════════════════
+// ─── محاسبه سیگنال از کندل‌ها ───
+// ═══════════════════════════════════════════
 function sigDirFromCandles() {
   try {
     const data = S.candles;
@@ -463,7 +11022,7 @@ function sigDirFromCandles() {
     const closes = data.map(c => c.close);
     const n = closes.length;
 
-    // â”€â”€â”€ Slope ط§ط² غ²غ° ع©ظ†ط¯ظ„ ط¢ط®ط± â”€â”€â”€
+    // ─── Slope از ۲۰ کندل آخر ───
     const win = Math.min(20, n);
     const s = closes.slice(-win);
     let sx = 0, sy = 0, sxy = 0, sx2 = 0;
@@ -474,17 +11033,17 @@ function sigDirFromCandles() {
     const slope = (win * sxy - sx * sy) / den;
     const slopePct = slope / closes[n - 1];
 
-    // â”€â”€â”€ EMA 21 â”€â”€â”€
+    // ─── EMA 21 ───
     const k21 = 2 / 22;
     let e21 = closes[0];
     for (let i = 1; i < n; i++) e21 = closes[i] * k21 + e21 * (1 - k21);
 
-    // â”€â”€â”€ EMA 55 â”€â”€â”€
+    // ─── EMA 55 ───
     const k55 = 2 / 56;
     let e55 = closes[0];
     for (let i = 1; i < n; i++) e55 = closes[i] * k55 + e55 * (1 - k55);
 
-    // â”€â”€â”€ RSI 14 â”€â”€â”€
+    // ─── RSI 14 ───
     let ag = 0, al = 0;
     for (let i = n - 14; i < n; i++) {
       const ch = closes[i] - closes[i - 1];
@@ -495,7 +11054,7 @@ function sigDirFromCandles() {
     const rs = al === 0 ? 100 : ag / al;
     const rsi = 100 - 100 / (1 + rs);
 
-    // â”€â”€â”€ طھط±ع©غŒط¨ ط³غŒع¯ظ†ط§ظ„ â”€â”€â”€
+    // ─── ترکیب سیگنال ───
     let score = 0;
     score += slopePct > 0.0005 ? 1 : slopePct < -0.0005 ? -1 : 0;
     score += closes[n - 1] > e21 ? 1 : -1;
@@ -511,9 +11070,9 @@ function sigDirFromCandles() {
   }
 }
 
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// â”€â”€â”€ ظ†ظ…ط§غŒط´ ظ‡ط´ط¯ط§ط± â”€â”€â”€
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
+// ═══════════════════════════════════════════
+// ─── نمایش هشدار ───
+// ═══════════════════════════════════════════
 function showSigAlert(from, to, msLeft) {
   const el = document.getElementById('sigAlert');
   if (!el) return;
@@ -524,15 +11083,15 @@ function showSigAlert(from, to, msLeft) {
   if (to === 'up') el.classList.add('flip-up');
   if (to === 'dn') el.classList.add('flip-dn');
 
-  const label = { up: 'طµط¹ظˆط¯غŒ â–²', dn: 'ظ†ط²ظˆظ„غŒ â–¼', neutral: 'ط®ظ†ط«غŒ' }[to] || to;
-  const fromL = { up: 'طµط¹ظˆط¯غŒ â–²', dn: 'ظ†ط²ظˆظ„غŒ â–¼', neutral: 'ط®ظ†ط«غŒ' }[from] || from;
+  const label = { up: 'صعودی ▲', dn: 'نزولی ▼', neutral: 'خنثی' }[to] || to;
+  const fromL = { up: 'صعودی ▲', dn: 'نزولی ▼', neutral: 'خنثی' }[from] || from;
 
   const title = document.getElementById('sigAlertTitle');
   const body = document.getElementById('sigAlertBody');
   const cd = document.getElementById('sigAlertCD');
 
-  if (title) title.textContent = 'âڑ  ط³غŒع¯ظ†ط§ظ„ ط¯ط± ط­ط§ظ„ طھط؛غŒغŒط±';
-  if (body) body.textContent = fromL + '  â†’  ' + label;
+  if (title) title.textContent = '⚠ سیگنال در حال تغییر';
+  if (body) body.textContent = fromL + '  →  ' + label;
 
   const s = Math.max(0, Math.ceil(msLeft / 1000));
   const mm = String(Math.floor(s / 60)).padStart(2, '0');
@@ -553,9 +11112,9 @@ function hideSigAlert() {
   SIGWATCH.pendingDir = null;
 }
 
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// â”€â”€â”€ ط´ط±ظˆط¹ ط´ظ…ط§ط±ط´ ظ…ط¹ع©ظˆط³ â”€â”€â”€
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
+// ═══════════════════════════════════════════
+// ─── شروع شمارش معکوس ───
+// ═══════════════════════════════════════════
 function startSigCountdown(from, to) {
   if (SIGWATCH.armed && SIGWATCH.pendingDir === to) return;
 
@@ -565,31 +11124,31 @@ function startSigCountdown(from, to) {
 
   if (SIGWATCH.countdownTimer) clearInterval(SIGWATCH.countdownTimer);
 
-  const dirLabel = to === 'up' ? 'طµط¹ظˆط¯غŒ' : to === 'dn' ? 'ظ†ط²ظˆظ„غŒ' : 'ط®ظ†ط«غŒ';
-  toast('âڑ  ط§ط®ط·ط§ط±: ط³غŒع¯ظ†ط§ظ„ ظ…ظ…ع©ظ† ط§ط³طھ ط¨ظ‡ ' + dirLabel + ' طھط؛غŒغŒط± ع©ظ†ط¯');
+  const dirLabel = to === 'up' ? 'صعودی' : to === 'dn' ? 'نزولی' : 'خنثی';
+  toast('⚠ اخطار: سیگنال ممکن است به ' + dirLabel + ' تغییر کند');
 
   showSigAlert(from, to, SIGWATCH.WARN_MS);
 
   SIGWATCH.countdownTimer = setInterval(() => {
     const left = SIGWATCH.endsAt - Date.now();
 
-    // â”€â”€â”€ ط²ظ…ط§ظ† طھظ…ظˆظ… ط´ط¯ â†’ طھط§غŒغŒط¯ طھط؛غŒغŒط± â”€â”€â”€
+    // ─── زمان تموم شد → تایید تغییر ───
     if (left <= 0) {
       SIGWATCH.lastDir = to;
       SIGWATCH.testMode = false;
       hideSigAlert();
 
-      const finalLabel = to === 'up' ? 'طµط¹ظˆط¯غŒ â–²' : to === 'dn' ? 'ظ†ط²ظˆظ„غŒ â–¼' : 'ط®ظ†ط«غŒ';
-      toast('ًں”” ط³غŒع¯ظ†ط§ظ„ طھط؛غŒغŒط± ع©ط±ط¯: ' + finalLabel, to === 'up' ? 'ok' : 'er');
+      const finalLabel = to === 'up' ? 'صعودی ▲' : to === 'dn' ? 'نزولی ▼' : 'خنثی';
+      toast('🔔 سیگنال تغییر کرد: ' + finalLabel, to === 'up' ? 'ok' : 'er');
       return;
     }
 
-    // â”€â”€â”€ ع†ع© ط¨ط±ع¯ط´طھ ظپظ‚ط· ط¯ط± ط­ط§ظ„طھ ظˆط§ظ‚ط¹غŒ (ظ†ظ‡ طھط³طھ) â”€â”€â”€
+    // ─── چک برگشت فقط در حالت واقعی (نه تست) ───
     if (!SIGWATCH.testMode) {
       const now = sigDirFromCandles();
       if (now && now !== to && now === from) {
         hideSigAlert();
-        toast('طھط؛غŒغŒط± ط³غŒع¯ظ†ط§ظ„ ظ„ط؛ظˆ ط´ط¯');
+        toast('تغییر سیگنال لغو شد');
         return;
       }
     }
@@ -598,57 +11157,57 @@ function startSigCountdown(from, to) {
   }, 500);
 }
 
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// â”€â”€â”€ ظ¾ظˆظ„غŒظ†ع¯ â”€â”€â”€
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
+// ═══════════════════════════════════════════
+// ─── پولینگ ───
+// ═══════════════════════════════════════════
 function pollSignalWatch() {
   if (!S.candles || S.candles.length < 60) return;
-  if (SIGWATCH.testMode) return;  // ط¯ط± ط­ط§ظ„طھ طھط³طھطŒ ظ¾ظˆظ„غŒظ†ع¯ ظ†ع©ظ†
+  if (SIGWATCH.testMode) return;  // در حالت تست، پولینگ نکن
 
   const d = sigDirFromCandles();
   if (!d) return;
 
-  // â”€â”€â”€ ط§ظˆظ„غŒظ† ط§ط¬ط±ط§ â†’ ظپظ‚ط· ط«ط¨طھ â”€â”€â”€
+  // ─── اولین اجرا → فقط ثبت ───
   if (SIGWATCH.lastDir === null) {
     SIGWATCH.lastDir = d;
     return;
   }
 
-  // â”€â”€â”€ ظ‡ظ…ظˆظ† ط¬ظ‡طھ â†’ ظ†ط±ظ…ط§ظ„ â”€â”€â”€
+  // ─── همون جهت → نرمال ───
   if (d === SIGWATCH.lastDir) {
     if (!SIGWATCH.armed) SIGWATCH.pendingDir = null;
     return;
   }
 
-  // â”€â”€â”€ neutral ط±ظˆ ظ†ط§ط¯غŒط¯ظ‡ ط¨ع¯غŒط± â”€â”€â”€
+  // ─── neutral رو نادیده بگیر ───
   if (d === 'neutral') return;
 
-  // â”€â”€â”€ ط§ط² neutral â†’ ط¬ظ‡طھ ط¬ط¯غŒط¯ â”€â”€â”€
+  // ─── از neutral → جهت جدید ───
   if (SIGWATCH.lastDir === 'neutral') {
     SIGWATCH.lastDir = d;
     return;
   }
 
-  // â”€â”€â”€ ط¬ظ‡طھ ظ…ط®ط§ظ„ظپ ط´ظ†ط§ط³ط§غŒغŒ ط´ط¯ â”€â”€â”€
+  // ─── جهت مخالف شناسایی شد ───
   if (SIGWATCH.pendingDir !== d) {
     SIGWATCH.pendingDir = d;
     SIGWATCH.pendingSince = Date.now();
     return;
   }
 
-  // â”€â”€â”€ ظ‡ظ…ظˆظ† ط¬ظ‡طھ pending ط¨ط±ط§غŒ ظ…ط¯طھ ع©ط§ظپغŒ â†’ ط´ط±ظˆط¹ ط´ظ…ط§ط±ط´ â”€â”€â”€
+  // ─── همون جهت pending برای مدت کافی → شروع شمارش ───
   if (!SIGWATCH.armed && Date.now() - SIGWATCH.pendingSince >= SIGWATCH.STABLE_MS) {
     startSigCountdown(SIGWATCH.lastDir, d);
   }
 }
 
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// â”€â”€â”€ ط´ط±ظˆط¹ / طھظˆظ‚ظپ â”€â”€â”€
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
+// ═══════════════════════════════════════════
+// ─── شروع / توقف ───
+// ═══════════════════════════════════════════
 export function startSignalWatch() {
   if (SIGWATCH.intervalTimer) clearInterval(SIGWATCH.intervalTimer);
   SIGWATCH.intervalTimer = setInterval(pollSignalWatch, SIGWATCH.POLL_MS);
-  console.log('ًں“، Signal Watch started (poll every ' + (SIGWATCH.POLL_MS / 1000) + 's)');
+  console.log('📡 Signal Watch started (poll every ' + (SIGWATCH.POLL_MS / 1000) + 's)');
 }
 
 export function stopSignalWatch() {
@@ -663,34 +11222,39 @@ export function stopSignalWatch() {
   hideSigAlert();
 }
 
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// â”€â”€â”€ طھط³طھ ط³ط±غŒط¹ â”€â”€â”€
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
+// ═══════════════════════════════════════════
+// ─── تست سریع ───
+// ═══════════════════════════════════════════
 export function testSigAlert() {
   const current = sigDirFromCandles() || 'up';
   const opposite = current === 'up' ? 'dn' : current === 'dn' ? 'up' : 'up';
 
-  // â­گ ظپط¹ط§ظ„ ع©ط±ط¯ظ† ط­ط§ظ„طھ طھط³طھ (ط¨ط¯ظˆظ† ع†ع© ط¨ط±ع¯ط´طھ + ط¨ط¯ظˆظ† ظ¾ظˆظ„غŒظ†ع¯)
+  // ⭐ فعال کردن حالت تست (بدون چک برگشت + بدون پولینگ)
   SIGWATCH.testMode = true;
   SIGWATCH.lastDir = current;
   SIGWATCH.pendingDir = opposite;
 
   startSigCountdown(current, opposite);
-  console.log('ًں§ھ Test Signal Alert started (testMode = true, no cancel check)');
+  console.log('🧪 Test Signal Alert started (testMode = true, no cancel check)');
 }
 
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// â”€â”€â”€ طھط²ط±غŒظ‚ ط¨ظ‡ window â”€â”€â”€
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
+// ═══════════════════════════════════════════
+// ─── تزریق به window ───
+// ═══════════════════════════════════════════
 Object.assign(window, {
   startSignalWatch,
   stopSignalWatch,
   testSigAlert
 });
 
-========== js\bots\strong-signal-bot.js ==========
+
+================================================================================
+FILE: js\bots\strong-signal-bot.js
+SIZE: 3468
+SHA256: C4D495778C42630B7D139457283021766CB4361B81B3D162DF4C569CA8D748E8
+================================================================================
 /**
- * strong-signal-bot.js â€” ظˆظ‚طھغŒ ط³غŒع¯ظ†ط§ظ„ ظ‚ظˆغŒ ط§ط³طھ ط±ظˆغŒ ع†ط§ط±طھ ظ‡ط´ط¯ط§ط± ظ…غŒâ€Œط¯ظ‡ط¯
+ * strong-signal-bot.js — وقتی سیگنال قوی است روی چارت هشدار می‌دهد
  */
 import { S } from '../core/state.js';
 import { toast } from '../core/utils.js';
@@ -721,14 +11285,14 @@ function banner(msg, bull) {
     ? 'linear-gradient(90deg,#0d5c4a,#1b8a7f)'
     : 'linear-gradient(90deg,#7a1f1f,#c62828)';
   el.style.color = '#fff';
-  el.textContent = msg + '  آ·  ع©ظ„غŒع© = ط¨ط§ط² ع©ط±ط¯ظ† ع†ط§ط±طھ';
+  el.textContent = msg + '  ·  کلیک = باز کردن چارت';
   el.style.display = 'block';
   clearTimeout(el._t);
   el._t = setTimeout(function () { el.style.display = 'none'; }, 12000);
 }
 
 /**
- * ط§ط² labSignal / unified ظپط±ط§ط®ظˆط§ظ†غŒ ط´ظˆط¯
+ * از labSignal / unified فراخوانی شود
  */
 export function onLabSignalUpdate(sig) {
   if (!StrongBot.enabled || !sig) return;
@@ -747,15 +11311,15 @@ export function onLabSignalUpdate(sig) {
   StrongBot.lastAt = now;
 
   const conf = sig.confidence != null ? sig.confidence : (b && b.confidence) || 70;
-  const pat = (b && b.pattern) ? (' آ· ' + b.pattern) : '';
+  const pat = (b && b.pattern) ? (' · ' + b.pattern) : '';
   const msg = bull
-    ? ('ًںڑ€ ط³غŒع¯ظ†ط§ظ„ ظ‚ظˆغŒ طµط¹ظˆط¯غŒ آ· ع©غŒظپغŒطھ ' + conf + '%' + pat + ' آ· ط¨ظ‡ ع†ط§ط±طھ ظ†ع¯ط§ظ‡ ع©ظ†')
-    : ('ًں”» ط³غŒع¯ظ†ط§ظ„ ظ‚ظˆغŒ ظ†ط²ظˆظ„غŒ آ· ع©غŒظپغŒطھ ' + conf + '%' + pat + ' آ· ط¨ظ‡ ع†ط§ط±طھ ظ†ع¯ط§ظ‡ ع©ظ†');
+    ? ('🚀 سیگنال قوی صعودی · کیفیت ' + conf + '%' + pat + ' · به چارت نگاه کن')
+    : ('🔻 سیگنال قوی نزولی · کیفیت ' + conf + '%' + pat + ' · به چارت نگاه کن');
 
   banner(msg, bull);
   try { toast(msg, bull ? 'ok' : 'err'); } catch (e) {}
 
-  // ظ…ط§ط±ع©ط± ط±ظˆغŒ ع†ط§ط±طھ ط§طµظ„غŒ ط§ع¯ط± ظ…ظ…ع©ظ† ط¨ط§ط´ط¯
+  // مارکر روی چارت اصلی اگر ممکن باشد
   try {
     if (S.series && S.candles && S.candles.length) {
       const t = S.candles[S.candles.length - 1].time;
@@ -765,7 +11329,7 @@ export function onLabSignalUpdate(sig) {
         position: bull ? 'belowBar' : 'aboveBar',
         color: bull ? '#26a69a' : '#ef5350',
         shape: bull ? 'arrowUp' : 'arrowDown',
-        text: bull ? ('طµط¹ظˆط¯ ' + conf + '%') : ('ظ†ط²ظˆظ„ ' + conf + '%')
+        text: bull ? ('صعود ' + conf + '%') : ('نزول ' + conf + '%')
       });
       if (markers.length > 8) markers.splice(0, markers.length - 8);
       S._strongMarkers = markers;
@@ -781,10370 +11345,1036 @@ if (typeof window !== 'undefined') {
 
 export default { onLabSignalUpdate, StrongBot };
 
-========== js\chart\prediction.js ==========
+
+
+================================================================================
+FILE: js\bots\vol-radar.js
+SIZE: 9935
+SHA256: A829ACB2586627CB6458FB0D969032B9AED7CBCA321AF3E009116DC3D3D70B93
+================================================================================
 /**
- * js/chart/prediction.js
- * Tabdeal Pro Terminal â€” ظ…ظˆطھظˆط± ظ¾غŒط´â€Œط¨غŒظ†غŒ ع†ظ†ط¯ط¹ط§ظ…ظ„غŒ
+ * js/bots/vol-radar.js
+ * Tabdeal Pro Terminal — رادار نوسان بازار
  */
 
 import { S } from '../core/state.js';
-import { TF_SEC } from '../config/constants.js';
-import { atr, rsi, macdCalc, bollinger, ema } from './indicators.js';
-import { fmt } from '../core/utils.js';
-
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// ظ‡ط³طھظ‡ ط§ظ…طھغŒط§ط²ط¯ظ‡غŒ ط³غŒع¯ظ†ط§ظ„
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-export function coreSignalScore(data) {
-  if (!data || data.length < 40) {
-    return { dir: 0, score: 0, atr: 0, rsi: 50, agree: 0, detail: {} };
-  }
-  const n = data.length;
-  const last = data[n - 1];
-  const closes = data.map(c => c.close);
-
-  function emaArr(arr, p) {
-    const k = 2 / (p + 1);
-    const o = [];
-    let e = null;
-    for (let i = 0; i < arr.length; i++) {
-      if (e === null) {
-        if (i < p - 1) { o.push(null); continue; }
-        let s = 0;
-        for (let j = i - p + 1; j <= i; j++) s += arr[j];
-        e = s / p;
-      } else e = arr[i] * k + e * (1 - k);
-      o.push(e);
-    }
-    return o;
-  }
-
-  function linReg(arr, win) {
-    const m = Math.min(win, arr.length);
-    const s = arr.slice(-m);
-    let sx = 0, sy = 0, sxy = 0, sx2 = 0;
-    for (let i = 0; i < m; i++) { sx += i; sy += s[i]; sxy += i * s[i]; sx2 += i * i; }
-    const den = m * sx2 - sx * sx || 1;
-    return { slope: (m * sxy - sx * sy) / den };
-  }
-
-  const atrArr = atr(data, 14);
-  const lastAtr = atrArr.length ? atrArr[atrArr.length - 1].value : last.close * 0.008;
-  const rsiArr = rsi(data, 14);
-  const lastRsi = rsiArr.length ? rsiArr[rsiArr.length - 1].value : 50;
-  const macd = macdCalc(data);
-  const lastMacd = macd.line.length ? macd.line[macd.line.length - 1].value : 0;
-  const lastSig  = macd.signal.length ? macd.signal[macd.signal.length - 1].value : 0;
-
-  const e8  = emaArr(closes, 8);
-  const e21 = emaArr(closes, 21);
-  const e55 = emaArr(closes, 55);
-  const le8  = e8[n - 1], le21 = e21[n - 1], le55 = e55[n - 1];
-
-  const bb = bollinger(data, 20, 2);
-  const bbMid = bb.mid.length ? bb.mid[bb.mid.length - 1].value : last.close;
-  const bbUp  = bb.up.length  ? bb.up[bb.up.length - 1].value  : last.close * 1.01;
-  const bbLo  = bb.lo.length  ? bb.lo[bb.lo.length - 1].value  : last.close * 0.99;
-
-  const ret = (k) => {
-    const i = n - 1 - k;
-    if (i < 0) return 0;
-    return (last.close - data[i].close) / data[i].close;
-  };
-  const mom1 = ret(1), mom3 = ret(3), mom8 = ret(8);
-  const lr = linReg(closes, 20);
-  const slopePct = lr.slope / (last.close || 1);
-
-  // AR(1)
-  const rets = [];
-  for (let i = 1; i < n; i++) rets.push((closes[i] - closes[i - 1]) / (closes[i - 1] || 1));
-  const rs = rets.slice(-30);
-  let mr = 0;
-  rs.forEach(r => mr += r);
-  mr /= (rs.length || 1);
-  let num = 0, den = 0;
-  for (let i = 1; i < rs.length; i++) {
-    num += (rs[i - 1] - mr) * (rs[i] - mr);
-    den += (rs[i - 1] - mr) * (rs[i - 1] - mr);
-  }
-  const ar1 = den ? Math.max(-0.8, Math.min(0.8, num / den)) : 0;
-  const arPred = mr + ar1 * ((rets[rets.length - 1] || 0) - mr);
-
-  let score = 0, wSum = 0;
-  function add(w, v) { score += w * v; wSum += w; }
-  add(1.6, slopePct > 0.0001 ? 1 : slopePct < -0.0001 ? -1 : 0);
-  add(1.4, arPred > 0.00025 ? 1 : arPred < -0.00025 ? -1 : 0);
-  add(1.3, mom3 > 0.001 ? 1 : mom3 < -0.001 ? -1 : 0);
-  add(1.1, mom8 > 0.003 ? 1 : mom8 < -0.003 ? -1 : 0);
-  add(1.4, le8 > le21 ? 1 : -1);
-  add(1.1, le21 > le55 ? 1 : -1);
-  add(1.0, last.close > le21 ? 1 : -1);
-  add(1.1, lastMacd > lastSig ? 1 : -1);
-  add(0.9, lastRsi > 55 ? 1 : lastRsi < 45 ? -1 : 0);
-  add(0.8, last.close > bbMid ? 1 : -1);
-  if (last.close > bbUp || lastRsi > 78) add(1.2, -1);
-  if (last.close < bbLo || lastRsi < 22) add(1.2, 1);
-
-  let dirScore = wSum ? score / wSum : 0;
-  const h1 = mom1 > 0 ? 1 : mom1 < 0 ? -1 : 0;
-  const h3 = mom3 > 0 ? 1 : mom3 < 0 ? -1 : 0;
-  const h8 = mom8 > 0 ? 1 : mom8 < 0 ? -1 : 0;
-  const agree = ((h1 === h3 ? 1 : 0) + (h3 === h8 ? 1 : 0) + (h1 === h8 ? 1 : 0)) / 3;
-  if (agree < 0.34) dirScore *= 0.5;
-  else if (agree >= 1) dirScore *= 1.05;
-  if (Math.abs(dirScore) < 0.12) dirScore *= 0.4;
-
-  return {
-    dir: dirScore > 0.15 ? 1 : dirScore < -0.15 ? -1 : 0,
-    score: dirScore,
-    atr: lastAtr,
-    rsi: lastRsi,
-    agree,
-    detail: { slopePct, arPred, mom3, mom8, le8, le21, lastMacd, lastSig, bbMid }
-  };
-}
-
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// ظ¾غŒط´â€Œط¨غŒظ†غŒ ظ¾غŒط´ط±ظپطھظ‡
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-export function predictCandlesAdvanced(data, ahead, opts) {
-  opts = opts || {};
-  if (!data || data.length < 50) {
-    return { forecast: [], dir: 'neutral', acc: 50, target: 0, band: [], metrics: {} };
-  }
-  const last = data[data.length - 1];
-  const st = TF_SEC[S.tf] || 900;
-  ahead = Math.max(1, Math.min(24, ahead || 8));
-  const n = data.length;
-
-  const core = coreSignalScore(data);
-  let dirScore = core.score;
-
-  if (opts.forceDir != null) {
-    const fd = Number(opts.forceDir);
-    if (fd > 0.05) dirScore = Math.max(0.2, Math.abs(dirScore) * 0.35 + Math.min(1, fd) * 0.65);
-    else if (fd < -0.05) dirScore = -Math.max(0.2, Math.abs(dirScore) * 0.35 + Math.min(1, -fd) * 0.65);
-    else dirScore *= 0.25;
-  }
-  if (opts.forceScore != null) dirScore = Number(opts.forceScore);
-
-  // ع©ط§ظ„غŒط¨ط±ط§ط³غŒظˆظ† ط§ط² طھط³طھط± (ط§ع¯ط± ظ…ظˆط¬ظˆط¯ ط¨ط§ط´ط¯)
-  try {
-    const cal = (typeof window !== 'undefined' && (window.__predCal || (window.S && window.S.predCal))) || null;
-    if (cal) {
-      if (cal.dirBias) dirScore += Number(cal.dirBias) * 8; // طھظ‚ظˆغŒطھ ط§ط«ط± bias ط±ظˆغŒ ط¬ظ‡طھ
-      // ط§ع¯ط± ط¯ظ‚طھ طھط§ط±غŒط®غŒ ط¶ط¹غŒظپ ط¨ظˆط¯ظ‡طŒ strength ط±ط§ ع©ظ…غŒ ظ…ط­ط§ظپط¸ظ‡â€Œع©ط§ط± ع©ظ†
-      if (cal.samples >= 40 && cal._lastDirAcc != null && cal._lastDirAcc < 0.53) {
-        dirScore *= 0.85;
-      }
-    }
-  } catch (eCal) {}
-  const dir = dirScore > 0.12 ? 'up' : dirScore < -0.12 ? 'dn' : 'neutral';
-  let strength = Math.min(1, Math.abs(dirScore));
-  try {
-    const cal = (typeof window !== 'undefined' && (window.__predCal || (window.S && window.S.predCal))) || null;
-    if (cal && cal.rangeScale != null) {
-      // rangeScale ط±ظˆغŒ ATR ظ…ط¤ط«ط± ظ…غŒâ€Œط´ظˆط¯ ظ¾ط§غŒغŒظ†â€Œطھط±
-    }
-  } catch (e2) {}
-  const lastAtr = core.atr || last.close * 0.008;
-
-  // calibration from recent conditional moves
-  const sampleRets = [];
-  for (let i = 40; i < n - 1; i++) {
-    const w = data.slice(0, i + 1);
-    const sc = coreSignalScore(w);
-    if (Math.abs(sc.score) < 0.12) continue;
-    const actual = (data[i + 1].close - data[i].close) / (data[i].close || 1);
-    if (sc.score > 0 && actual > 0) sampleRets.push(actual);
-    if (sc.score < 0 && actual < 0) sampleRets.push(Math.abs(actual));
-  }
-  sampleRets.sort((a, b) => a - b);
-  const medMove = sampleRets.length
-    ? sampleRets[Math.floor(sampleRets.length * 0.5)]
-    : lastAtr / last.close * 0.35;
-
-  const stepRet = medMove * strength * 0.55;
-  const sign = dir === 'up' ? 1 : dir === 'dn' ? -1 : 0;
-
-  // templates from history
-  const rawTemplates = [];
-  for (let i = Math.max(1, n - 100); i < n; i++) {
-    const c = data[i];
-    const tr = c.high - c.low;
-    if (tr <= 0) continue;
-    rawTemplates.push({
-      bull: c.close >= c.open,
-      tr,
-      body: Math.abs(c.close - c.open),
-      up: c.high - Math.max(c.open, c.close),
-      dn: Math.min(c.open, c.close) - c.low
-    });
-  }
-  const trs = rawTemplates.map(t => t.tr).sort((a, b) => a - b);
-  let medTR0 = trs.length ? trs[Math.floor(trs.length / 2)] : lastAtr;
-  try {
-    const calR = (typeof window !== 'undefined' && (
-      (typeof window.getPredCalibration === 'function' ? window.getPredCalibration() : null)
-      || window.__predCal || (window.S && window.S.predCal)
-    )) || null;
-    if (calR && calR.rangeScale != null && isFinite(+calR.rangeScale)) {
-      medTR0 = medTR0 * Math.max(0.55, Math.min(1.45, +calR.rangeScale));
-    }
-  } catch (eR) {}
-
-  // ظ†ط³ط¨طھ wick ط§ط² ط±عکغŒظ… ط§ط®غŒط± (غ²غ°â€“غ´غ° ع©ظ†ط¯ظ„) + طھظ‚ط§ط±ظ† طھط±ظ†ط¯
-  let wickUpMed = 0.35, wickDnMed = 0.35;
-  try {
-    const win = Math.min(40, Math.max(20, n - 1));
-    const ups = [], dns = [];
-    let upMoves = 0, dnMoves = 0;
-    for (let i = Math.max(1, n - win); i < n; i++) {
-      const bar = data[i];
-      const bodyTop = Math.max(bar.open, bar.close);
-      const bodyBot = Math.min(bar.open, bar.close);
-      const rng = Math.max(1e-12, bar.high - bar.low);
-      ups.push((bar.high - bodyTop) / rng);
-      dns.push((bodyBot - bar.low) / rng);
-      if (bar.close >= bar.open) upMoves++; else dnMoves++;
-    }
-    if (ups.length) {
-      ups.sort(function (a, b) { return a - b; });
-      dns.sort(function (a, b) { return a - b; });
-      wickUpMed = ups[Math.floor(ups.length * 0.5)];
-      wickDnMed = dns[Math.floor(dns.length * 0.5)];
-      // ط¯ط± طھط±ظ†ط¯ طµط¹ظˆط¯غŒ: wick ظ¾ط§غŒغŒظ† ظ…ط¹ظ…ظˆظ„ط§ظ‹ ع©ظˆطھط§ظ‡â€Œطھط±ط› ظ†ط²ظˆظ„غŒ ط¨ط§ظ„ط¹ع©ط³
-      const bullish = upMoves > dnMoves * 1.15;
-      const bearish = dnMoves > upMoves * 1.15;
-      if (bullish) { wickDnMed *= 0.85; wickUpMed *= 1.05; }
-      if (bearish) { wickUpMed *= 0.85; wickDnMed *= 1.05; }
-      wickUpMed = Math.max(0.08, Math.min(0.55, wickUpMed));
-      wickDnMed = Math.max(0.08, Math.min(0.55, wickDnMed));
-    }
-  } catch (eW) {}
-
-  let seed = ((last.time || 1) ^ (Math.floor(last.close * 100))) >>> 0;
-  function rnd() {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296;
-  }
-
-  // ط­ط¬ظ… ظ…غŒط§ظ†ظ‡ ط¨ط±ط§غŒ ظ¾غŒط´â€Œط¨غŒظ†غŒ volume
-  let medVol0 = 0;
-  try {
-    const vols = [];
-    for (let i = Math.max(1, n - 40); i < n; i++) {
-      const v = data[i].volume != null ? +data[i].volume : (data[i].v != null ? +data[i].v : null);
-      if (v != null && v > 0 && isFinite(v)) vols.push(v);
-    }
-    if (vols.length) {
-      vols.sort((a, b) => a - b);
-      medVol0 = vols[Math.floor(vols.length / 2)];
-    }
-    const calV = (typeof window !== 'undefined' && (window.__predCal || (window.S && window.S.predCal))) || null;
-    if (calV && calV.volScale != null && isFinite(+calV.volScale)) {
-      medVol0 = medVol0 * Math.max(0.4, Math.min(2.2, +calV.volScale));
-    }
-  } catch (eVol) {}
-
-  const forecast = [];
-  const band = [];
-  let price = last.close;
-  const pAlign = sign === 0 ? 0.5 : (0.58 + 0.28 * strength);
-
-  for (let i = 1; i <= ahead; i++) {
-    const wantBull = sign === 0
-      ? (rnd() > 0.5)
-      : (rnd() < (sign > 0 ? pAlign : (1 - pAlign)));
-    let pool = rawTemplates.filter(t => t.bull === wantBull);
-    if (pool.length < 2) pool = rawTemplates;
-    const tpl = pool[Math.floor(rnd() * pool.length)];
-
-    let tr = tpl.tr;
-    if (tr > medTR0 * 2.5) tr = medTR0 * 1.4;
-    if (tr < medTR0 * 0.35) tr = medTR0 * 0.7;
-
-    const bodyRatio = tpl.body / tpl.tr;
-    const upRatio   = tpl.up / tpl.tr;
-    const dnRatio   = tpl.dn / tpl.tr;
-    const body = tr * bodyRatio;
-    const up   = tr * Math.max(0.08, Math.min(0.70, (typeof wickUpMed === "number" ? wickUpMed * 0.70 + upRatio * 0.30 : upRatio)));
-    const dn   = tr * Math.max(0.08, Math.min(0.70, (typeof wickDnMed === "number" ? wickDnMed * 0.70 + dnRatio * 0.30 : dnRatio)));
-
-    const o = price;
-    let c = wantBull ? (o + body) : (o - body);
-
-    if (sign !== 0) {
-      const bias = sign * medTR0 * 0.08 * strength * Math.exp(-0.04 * (i - 1));
-      c += bias;
-      if (wantBull && c < o) c = o + body * 0.6;
-      if (!wantBull && c > o) c = o - body * 0.6;
-    }
-
-    let h = Math.max(o, c) + up;
-    let l = Math.min(o, c) - dn;
-    try {
-      const calHL = (typeof window !== 'undefined' && (
-        (typeof window.getPredCalibration === 'function' ? window.getPredCalibration() : null)
-        || window.__predCal || (window.S && window.S.predCal)
-      )) || null;
-      if (calHL) {
-        const mid0 = (h + l) / 2;
-        const up0 = h - Math.max(o, c);
-        const dn0 = Math.min(o, c) - l;
-        const hs = Math.max(0.55, Math.min(1.5, +(calHL.highScale || 1)));
-        const ls = Math.max(0.55, Math.min(1.5, +(calHL.lowScale || 1)));
-        h = Math.max(o, c) + up0 * hs;
-        l = Math.min(o, c) - dn0 * ls;
-      }
-    } catch (eHL) {}
-    // FRVP bias: ط§ع¯ط± ط®ط§ط±ط¬ ط§ط² Value Area ط§ط³طھطŒ ع©ظ…غŒ ط¨ظ‡ ط³ظ…طھ POC ط¨ع©ط´
-    try {
-      const vp = (typeof window !== 'undefined' && window.S && window.S._frvp) ? window.S._frvp : null;
-      if (vp && vp.poc > 0 && isFinite(vp.poc)) {
-        const poc = +vp.poc;
-        const vah = +vp.vah || poc;
-        const val = +vp.val || poc;
-        if (c > vah) c = c * 0.88 + Math.min(c, vah + (c - vah) * 0.35) * 0.12;
-        else if (c < val) c = c * 0.88 + Math.max(c, val - (val - c) * 0.35) * 0.12;
-        // ط¬ط°ط¨ ط¶ط¹غŒظپ ط¨ظ‡ POC
-        c = c * 0.97 + poc * 0.03;
-        // ط¬ظ‡طھ ع©ظ„غŒ ط§ع¯ط± ط¨ط§غŒط§ط³ ط®ط±غŒط¯/ظپط±ظˆط´ ظ‚ظˆغŒ
-        if (vp.buySellRatio > 1.15) c = c * 0.995 + Math.max(c, o) * 0.005;
-        if (vp.buySellRatio < 0.87) c = c * 0.995 + Math.min(c, o) * 0.005;
-      }
-    } catch (eFrvp) {}
-    h = Math.max(h, o, c);
-    l = Math.min(l, o, c);
-
-    if (h - l < medTR0 * 0.4) {
-      const mid = (h + l) / 2;
-      h = mid + medTR0 * 0.25;
-      l = mid - medTR0 * 0.25;
-      h = Math.max(h, o, c);
-      l = Math.min(l, o, c);
-    }
-
-    const t = last.time + i * st;
-    // ط­ط¬ظ… ظ¾غŒط´â€Œط¨غŒظ†غŒ: ظ…غŒط§ظ†ظ‡ أ— ط¶ط±غŒط¨ ط¨ط± ط§ط³ط§ط³ ظ‚ط¯ط±طھ ط­ط±ع©طھ ظˆ ظپط§طµظ„ظ‡ ط§ظپظ‚
-    let volPred = medVol0 > 0 ? medVol0 * (0.75 + 0.5 * strength) * Math.exp(-0.03 * (i - 1)) : null;
-    if (volPred != null) {
-      const trRatio = medTR0 > 0 ? (h - l) / medTR0 : 1;
-      volPred *= Math.max(0.5, Math.min(1.8, trRatio));
-    }
-    forecast.push({
-      time: t,
-      open:  +o.toFixed(8),
-      high:  +h.toFixed(8),
-      low:   +l.toFixed(8),
-      close: +c.toFixed(8),
-      volume: volPred != null ? +volPred.toFixed(4) : undefined
-    });
-    band.push({ time: t, up: h + medTR0 * 0.15, dn: l - medTR0 * 0.15 });
-    price = c;
-  }
-
-  // Walk-forward accuracy (honest)
-  let hits = 0, total = 0;
-  const btStart = Math.max(45, n - 90);
-  for (let i = btStart; i < n - 1; i++) {
-    const sc = coreSignalScore(data.slice(0, i + 1));
-    if (Math.abs(sc.score) < 0.14) continue;
-    const predUp = sc.score > 0;
-    const actual = data[i + 1].close > data[i].close;
-    total++;
-    if (predUp === actual) hits++;
-  }
-  const dirAcc = total ? Math.round((hits / total) * 100) : 50;
-
-  let highHits = 0, lowHits = 0, hl = 0;
-  for (let i = btStart; i < n - 1; i++) {
-    const a = atr(data.slice(0, i + 1), 14);
-    const la = a.length ? a[a.length - 1].value : data[i].close * 0.01;
-    hl++;
-    if (data[i + 1].high <= data[i].close + la * 0.9) highHits++;
-    if (data[i + 1].low  >= data[i].close - la * 0.9) lowHits++;
-  }
-  const highAcc = hl ? Math.round(highHits / hl * 100) : 50;
-  const lowAcc  = hl ? Math.round(lowHits  / hl * 100) : 50;
-  let acc = Math.round(dirAcc * 0.55 + highAcc * 0.225 + lowAcc * 0.225);
-  acc = Math.max(42, Math.min(dirAcc >= 55 ? 72 : 68, acc));
-
-  return {
-    forecast, band, dir, acc,
-    target: forecast.length ? forecast[forecast.length - 1].close : last.close,
-    metrics: {
-      dirAcc, highAcc, lowAcc, samples: total,
-      atr: lastAtr, rsi: core.rsi,
-      dirScore: +dirScore.toFixed(3),
-      strength: +strength.toFixed(3),
-      agree: +core.agree.toFixed(2),
-      medMove: +medMove.toFixed(6),
-      stepRet: +stepRet.toFixed(6),
-      method: 'signal-first-aligned-v4'
-    }
-  };
-}
-
-// â”€â”€â”€ Wrapper ط¨ط±ط§غŒ ط³ط§ط²ع¯ط§ط±غŒ â”€â”€â”€
-export function predictCandles(data, ahead) {
-  const r = predictCandlesAdvanced(data, ahead || 12);
-  return {
-    forecast: r.forecast || [],
-    dir: r.dir,
-    acc: r.acc,
-    slope: r.metrics && r.metrics.dirScore,
-    n: (r.forecast || []).length,
-    note: r.metrics && r.metrics.method
-  };
-}
-if (typeof window !== 'undefined') {
-  window.predictCandlesAdvanced = predictCandlesAdvanced;
-}
-
-
-/**
- * ظ…ظ†ط¨ط¹ ظˆط§ط­ط¯ ظ¾غŒط´â€Œط¨غŒظ†غŒ ط¨ط±ط§غŒ Lab + ظپظˆع©ظˆط³ + طھط³طھط±
- */
-export function getSharedForecast(data, ahead, opts) {
-  opts = opts || {};
-  const n = Math.max(1, Math.min(24, ahead || 12));
-  try {
-    const r = predictCandlesAdvanced(data, n, opts);
-    const fc = (r && Array.isArray(r.forecast)) ? r.forecast : [];
-    return {
-      forecast: fc.map(function (c) {
-        return {
-          time: Math.floor(+c.time),
-          open: +c.open,
-          high: Math.max(+c.high, +c.open, +c.close),
-          low: Math.min(+c.low, +c.open, +c.close),
-          close: +c.close,
-          volume: c.volume != null ? +c.volume : undefined
-        };
-      }),
-      dir: r && r.dir,
-      metrics: r && r.metrics
-    };
-  } catch (e) {
-    return { forecast: [], dir: 'neutral', metrics: {} };
-  }
-}
-
-if (typeof window !== 'undefined') {
-  window.getSharedForecast = getSharedForecast;
-}
-
-========== js\lab\advanced-veto-engine.js ==========
-/**
- * js/lab/advanced-veto-engine.js
- * ظ„ط§غŒظ‡ ظˆطھظˆ ظ¾غŒط´ط±ظپطھظ‡ â€” ط­ط§ظ„طھ HARD ط¨ط±ط§غŒ ظ…ط­ط§ظپط¸طھ ع©ط§ظ…ظ„
- * window.VETO_SOFT = false (HARD) | true ط¨ط±ط§غŒ ط­ط§ظ„طھ ظ†ط±ظ…
- */
-import { S } from '../core/state.js';
-
-const API_URL = 'http://127.0.0.1:5001';
-const TIMEOUT_MS = 12000;
-
-function softMode() {
-  try {
-    // ظ¾غŒط´â€Œظپط±ط¶ SOFT طھط§ ط³غŒع¯ظ†ط§ظ„â€Œظ‡ط§ ظ‚ط§ط·غŒ ظˆ conf ط³ظ‚ظˆط· ظ†ع©ظ†ط¯
-    // ط¨ط±ط§غŒ HARD: window.VETO_SOFT = false
-    if (typeof window !== 'undefined' && window.VETO_SOFT === false) return false;
-  } catch (e) {}
-  return true;
-}
-
-export async function fetchAdvancedMetrics() {
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
-    const url = `${API_URL}/advanced-metrics?symbol=${S.symbol || 'BTCUSDT'}`;
-    const response = await fetch(url, { signal: controller.signal });
-    clearTimeout(timeoutId);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return await response.json();
-  } catch (e) {
-    // ط³ط±ظˆط± ط®ط§ظ…ظˆط´ = ط¨ط¯ظˆظ† ظˆطھظˆ (ط³غŒع¯ظ†ط§ظ„ Lab ط³ط§ظ„ظ… ط¨ظ…ط§ظ†ط¯)
-    return { ok: false };
-  }
-}
-
-function isBuySignal(sig) {
-  return sig === 'BUY' || sig === 'STRONG_BUY';
-}
-function isSellSignal(sig) {
-  return sig === 'SELL' || sig === 'STRONG_SELL';
-}
-
-export function applyVetoRules(signal, metrics) {
-  if (!metrics || !metrics.ok) return signal;
-
-  const soft = softMode();
-  let modified = { ...signal };
-  let vetoReason = [];
-  const { regime, correlation_eth, ob_imbalance } = metrics;
-  const currentSig = modified.signal || modified.state || 'HOLD';
-  const conf0 = +(modified.confidence || 50);
-
-  // غ±) HMM â€” ط¯ط± HARDطŒ ظ‡ط± طھط¹ط§ط±ط¶غŒ ط±ط§ HOLD ع©ظ†
-  if (isBuySignal(currentSig) && regime === 'trending_bearish') {
-    if (soft) {
-      modified.confidence = Math.max(20, conf0 - 18);
-      vetoReason.push('HMM soft: bearish regime آ· confâ†“');
-    } else {
-      modified.signal = 'HOLD';
-      modified.state = 'NO_TRADE';
-      vetoReason.push('HMM: ط¨ط§ط²ط§ط± ظ†ط²ظˆظ„غŒ ط§ط³طھ');
-    }
-  } else if (isSellSignal(currentSig) && regime === 'trending_bullish') {
-    if (soft) {
-      modified.confidence = Math.max(20, conf0 - 18);
-      vetoReason.push('HMM soft: bullish regime آ· confâ†“');
-    } else {
-      modified.signal = 'HOLD';
-      modified.state = 'NO_TRADE';
-      vetoReason.push('HMM: ط¨ط§ط²ط§ط± طµط¹ظˆط¯غŒ ط§ط³طھ');
-    }
-  } else if (regime === 'choppy_range' && (isBuySignal(currentSig) || isSellSignal(currentSig))) {
-    // ًں†• ط¯ط± HARDطŒ ط±ظ†ط¬ ظ‡ظ… HOLD ظ…غŒâ€Œع©ظ†ط¯
-    if (soft) {
-      modified.confidence = Math.max(25, (modified.confidence || conf0) - 10);
-      vetoReason.push('HMM soft: range آ· confâ†“');
-    } else {
-      modified.signal = 'HOLD';
-      modified.state = 'NO_TRADE';
-      vetoReason.push('HMM: ط¨ط§ط²ط§ط± ط±ظ†ط¬ ط§ط³طھ');
-    }
-  }
-
-  // غ²) ظ‡ظ…ط¨ط³طھع¯غŒ ETH
-  if (typeof correlation_eth === 'number' && correlation_eth < -0.5 && isBuySignal(currentSig)) {
-    if (soft) {
-      modified.confidence = Math.max(0, (modified.confidence || 0) - 12);
-      vetoReason.push('ETH corr soft');
-    } else {
-      modified.confidence = Math.max(0, (modified.confidence || 0) - 15);
-      vetoReason.push('ETH corr: ظ‡ظ…ط¨ط³طھع¯غŒ ظ…ظ†ظپغŒ ط´ط¯غŒط¯');
-    }
-  }
-
-  // غ³) ط§ظˆط±ط¯ط±ط¨ظˆع© â€” ط¯ط± HARDطŒ طھط¹ط§ط±ط¶ ط´ط¯غŒط¯ ط±ط§ HOLD ع©ظ†
-  const ob = +(ob_imbalance || 0);
-  if (isBuySignal(currentSig) && ob < -0.65) {
-    if (soft) {
-      modified.confidence = Math.max(15, (modified.confidence || 0) - 20);
-      vetoReason.push('OB soft: ظپط´ط§ط± ظپط±ظˆط´');
-    } else {
-      modified.signal = 'HOLD';
-      modified.state = 'NO_TRADE';
-      vetoReason.push('ط§ظˆط±ط¯ط±ط¨ظˆع©: ظپط´ط§ط± ظپط±ظˆط´ ط´ط¯غŒط¯');
-    }
-  } else if (isSellSignal(currentSig) && ob > 0.65) {
-    if (soft) {
-      modified.confidence = Math.max(15, (modified.confidence || 0) - 20);
-      vetoReason.push('OB soft: ظپط´ط§ط± ط®ط±غŒط¯');
-    } else {
-      modified.signal = 'HOLD';
-      modified.state = 'NO_TRADE';
-      vetoReason.push('ط§ظˆط±ط¯ط±ط¨ظˆع©: ظپط´ط§ط± ط®ط±غŒط¯ ط´ط¯غŒط¯');
-    }
-  }
-
-  if (vetoReason.length) {
-    modified.vetoed = modified.signal === 'HOLD' || modified.state === 'NO_TRADE';
-    modified.vetoSoft = soft;
-    modified.vetoReasons = vetoReason;
-    modified.reason = (modified.reason || '') + ' | Veto: ' + vetoReason.join(' + ');
-    console.log('[VETO] Applied آ· soft=' + soft + ' آ· reasons:', vetoReason);
-  }
-  return modified;
-}
-
-if (typeof window !== 'undefined') {
-  window.fetchAdvancedMetrics = fetchAdvancedMetrics;
-  window.applyVetoRules = applyVetoRules;
-  window.VETO_SOFT = false;  // ًں†• SOFT mode default
-  console.log('[VETO] Advanced Veto Engine loaded آ· SOFT mode default');
-}
-
-========== js\lab\bayesian-veto-engine.js ==========
-/**
- * js/lab/bayesian-veto-engine.js
- * ظˆطھظˆغŒ ط¨غŒط²غŒ ظ†ط±ظ… â€” طھط؛غŒغŒط± ط±عکغŒظ… ط¯غŒع¯ط± ظ‡ظ…غŒط´ظ‡ HOLD ظ†ظ…غŒâ€Œع©ظ†ط¯
- */
-import { S } from '../core/state.js';
-
-const API_URL = 'http://127.0.0.1:5001';
-const TIMEOUT_MS = 12000;
-
-function softMode() {
-  try {
-    if (typeof window !== 'undefined' && window.VETO_SOFT === false) return false;
-  } catch (e) {}
-  return true;
-}
-
-export async function fetchBayesianRegime() {
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
-    const response = await fetch(`${API_URL}/bayesian-regime?symbol=${S.symbol || 'BTCUSDT'}`, {
-      signal: controller.signal
-    });
-    clearTimeout(timeoutId);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return await response.json();
-  } catch (e) {
-    return { ok: false };
-  }
-}
-
-export function applyBayesianVeto(signal, regimeData) {
-  if (!regimeData || !regimeData.ok) return signal;
-
-  const soft = softMode();
-  let modified = { ...signal };
-  let vetoReasons = [];
-  const { regime, uncertainty, change_probability } = regimeData;
-  const cp = +(change_probability || 0);
-  const unc = +(uncertainty || 0);
-  const conf0 = +(modified.confidence || 50);
-
-  // طھط؛غŒغŒط± ط±عکغŒظ… ظ…ط­طھظ…ظ„: ظپظ‚ط· confâ†“ ظ…ع¯ط± ط­ط§ظ„طھ ط³ط®طھ ظˆ cp ط®غŒظ„غŒ ط¨ط§ظ„ط§
-  if (cp > 0.75) {
-    if (soft) {
-      modified.confidence = Math.max(20, conf0 - 15);
-      vetoReasons.push('طھط؛غŒغŒط± ط±عکغŒظ… ظ…ط­طھظ…ظ„ آ· confâ†“');
-    } else if (cp > 0.85) {
-      modified.signal = 'HOLD';
-      vetoReasons.push(`ط§ط­طھظ…ط§ظ„ طھط؛غŒغŒط± ط±عکغŒظ… ط¨ط§ظ„ط§ (${(cp * 100).toFixed(0)}%)`);
-    }
-  }
-
-  if (regime === 'bearish' && (modified.signal === 'BUY' || modified.signal === 'STRONG_BUY')) {
-    if (soft) modified.confidence = Math.max(22, (modified.confidence || conf0) - 12);
-    else modified.signal = 'HOLD';
-    vetoReasons.push(soft ? 'ط±عکغŒظ… ظ†ط²ظˆظ„غŒ soft' : 'ط±عکغŒظ… ظ†ط²ظˆظ„غŒ - ط®ط±غŒط¯ ظ„ط؛ظˆ');
-  }
-  if (regime === 'bullish' && (modified.signal === 'SELL' || modified.signal === 'STRONG_SELL')) {
-    if (soft) modified.confidence = Math.max(22, (modified.confidence || conf0) - 12);
-    else modified.signal = 'HOLD';
-    vetoReasons.push(soft ? 'ط±عکغŒظ… طµط¹ظˆط¯غŒ soft' : 'ط±عکغŒظ… طµط¹ظˆط¯غŒ - ظپط±ظˆط´ ظ„ط؛ظˆ');
-  }
-
-  if (unc > 0.55 && modified.signal !== 'HOLD') {
-    modified.confidence = Math.max(0, (modified.confidence || 0) - 8);
-    vetoReasons.push('ط¹ط¯ظ… ظ‚ط·ط¹غŒطھ');
-  }
-
-  if (vetoReasons.length) {
-    modified.bayesianVetoed = !soft && modified.signal === 'HOLD';
-    modified.bayesianVetoReasons = vetoReasons;
-    modified.reason = (modified.reason || '') + ' | Bayesian: ' + vetoReasons.join(' + ');
-  }
-  return modified;
-}
-
-if (typeof window !== 'undefined') {
-  window.fetchBayesianRegime = fetchBayesianRegime;
-  window.applyBayesianVeto = applyBayesianVeto;
-  console.log('[BAYES] Bayesian Veto Engine loaded آ· SOFT');
-}
-
-========== js\lab\bookt-engine.js ==========
-/**
- * bookt-engine.js â€” ظ…ظˆطھظˆط± ط¯ظ‚طھâ€Œظ…ط­ظˆط± ط§ط² طھط¬ط±ط¨ظ‡ ظˆط§ظ‚ط¹غŒ ط±ط¨ط§طھ
- * ط§طµظ„: ع©غŒظپغŒطھ > طھط¹ط¯ط§ط¯ | ط³غŒع¯ظ†ط§ظ„ ط²ظˆط¯ ظپظ‚ط· ظˆظ‚طھغŒ ط´ظˆط§ظ‡ط¯ طھط§ط±غŒط®غŒ ظ‚ظˆغŒ ط§ط³طھ
- */
-// ResearchWorker ط§ط®طھغŒط§ط±غŒ â€” ط¬ظ„ظˆع¯غŒط±غŒ ط§ط² import ط¯ط§غŒط±ظ‡â€Œط§غŒ
-
-function atr(data, n) {
-  n = Math.min(n || 14, data.length - 1);
-  if (n < 1) return 0;
-  let s = 0;
-  for (let i = data.length - n; i < data.length; i++) {
-    const c = data[i], p = data[i - 1] || c;
-    s += Math.max(c.high - c.low, Math.abs(c.high - p.close), Math.abs(c.low - p.close));
-  }
-  return s / n;
-}
-
-function ema(vals, p) {
-  if (!vals.length) return [];
-  const k = 2 / (p + 1);
-  const out = [vals[0]];
-  for (let i = 1; i < vals.length; i++) out.push(vals[i] * k + out[i - 1] * (1 - k));
-  return out;
-}
-
-function rsi(closes, p) {
-  p = p || 14;
-  if (closes.length < p + 1) return 50;
-  let g = 0, l = 0;
-  for (let i = closes.length - p; i < closes.length; i++) {
-    const d = closes[i] - closes[i - 1];
-    if (d >= 0) g += d; else l -= d;
-  }
-  if (l < 1e-12) return 100;
-  return 100 - 100 / (1 + g / l);
-}
-
-function macdHist(closes) {
-  if (closes.length < 35) return 0;
-  const e12 = ema(closes, 12);
-  const e26 = ema(closes, 26);
-  const macd = e12.map((v, i) => v - e26[i]);
-  const sig = ema(macd, 9);
-  return macd[macd.length - 1] - sig[sig.length - 1];
-}
-
-function body(x) { return Math.abs(x.close - x.open); }
-function range(x) { return Math.max(1e-12, x.high - x.low); }
-function isBull(x) { return x.close > x.open; }
-function isBear(x) { return x.close < x.open; }
-
-/**
- * طھط´ط®غŒطµ ط§ظ„ع¯ظˆ â€” ع©ط§ظ…ظ„ + ط¯ط± ط­ط§ظ„ ط´ع©ظ„â€Œع¯غŒط±غŒ (ط¨ط±ط§غŒ ط³غŒع¯ظ†ط§ظ„ ط²ظˆط¯طھط± ط¨ط§ ظ‡ظ…ط§ظ† ط¯ظ‚طھ)
- * early=true غŒط¹ظ†غŒ ع©ظ†ط¯ظ„ ط¢ط®ط± ظ‡ظ†ظˆط² ط¨ط³طھظ‡ ظ†ط´ط¯ظ‡ ظˆظ„غŒ ط³ط§ط®طھط§ط± غ¸غ°ظھ ط´ع©ظ„ ع¯ط±ظپطھظ‡
- */
-export function detectPattern(data, opts) {
-  opts = opts || {};
-  if (!data || data.length < 3) return { name: '', strength: 0, early: false };
-  const a = data[data.length - 3];
-  const b = data[data.length - 2];
-  const c = data[data.length - 1];
-
-  // Engulfing ع©ط§ظ…ظ„
-  if (isBear(c) && isBull(b) && c.open >= b.close && c.close <= b.open && body(c) > body(b) * 0.95)
-    return { name: 'BearEngulf', strength: 0.9, early: false };
-  if (isBull(c) && isBear(b) && c.open <= b.close && c.close >= b.open && body(c) > body(b) * 0.95)
-    return { name: 'BullEngulf', strength: 0.9, early: false };
-
-  // Engulfing ط²ظˆط¯ (ط¨ط¯ظ†ظ‡ ط§ط² ظ†طµظپ ع¯ط°ط´طھظ‡)
-  if (isBull(b) && c.open >= b.close * 0.999 && c.close < b.open && body(c) > body(b) * 0.55)
-    return { name: 'BearEngulf', strength: 0.65, early: true };
-  if (isBear(b) && c.open <= b.close * 1.001 && c.close > b.open && body(c) > body(b) * 0.55)
-    return { name: 'BullEngulf', strength: 0.65, early: true };
-
-  // Morning / Evening Star ع©ط§ظ…ظ„
-  if (isBear(a) && body(b) / range(b) < 0.35 && isBull(c) && c.close > (a.open + a.close) / 2)
-    return { name: 'MorningStar', strength: 0.95, early: false };
-  if (isBull(a) && body(b) / range(b) < 0.35 && isBear(c) && c.close < (a.open + a.close) / 2)
-    return { name: 'EveningStar', strength: 0.95, early: false };
-
-  // Star ط²ظˆط¯: ط¨ط¹ط¯ ط§ط² ع©ظ†ط¯ظ„ ظ…غŒط§ظ†غŒ ع©ظˆع†ع©طŒ ع©ظ†ط¯ظ„ ط³ظˆظ… ظ‡ظ…â€Œط¬ظ‡طھ ط´ط±ظˆط¹ ط´ط¯ظ‡
-  if (isBear(a) && body(b) / range(b) < 0.35 && isBull(c) && c.close > b.close)
-    return { name: 'MorningStar', strength: 0.7, early: true };
-  if (isBull(a) && body(b) / range(b) < 0.35 && isBear(c) && c.close < b.close)
-    return { name: 'EveningStar', strength: 0.7, early: true };
-
-  // Hammer / ShootingStar
-  const upper = c.high - Math.max(c.open, c.close);
-  const lower = Math.min(c.open, c.close) - c.low;
-  if (lower > body(c) * 2.0 && upper < body(c) * 0.45 && body(c) / range(c) > 0.08)
-    return { name: 'Hammer', strength: 0.75, early: false };
-  if (upper > body(c) * 2.0 && lower < body(c) * 0.45 && body(c) / range(c) > 0.08)
-    return { name: 'ShootingStar', strength: 0.75, early: false };
-
-  if (body(c) / range(c) < 0.22)
-    return { name: 'HighWave', strength: 0.4, early: false };
-
-  return { name: '', strength: 0, early: false };
-}
-
-export function detectRegime(data) {
-  if (!data || data.length < 40) return 'range';
-  const closes = data.map(d => d.close);
-  const last = closes[closes.length - 1];
-  const past = closes[closes.length - 30];
-  const drift = Math.abs(last - past) / past;
-  const a = atr(data, 14);
-  const aLong = atr(data, 40);
-  if (a > aLong * 1.45) return 'high_vol';
-  if (drift > 0.028) return 'trend';
-  return 'range';
-}
-
-/** طھط¬ط±ط¨ظ‡ bookt ط§ط² Worker غŒط§ ع©ط´ ط³ط±ط§ط³ط±غŒ */
-function getBooktExperience() {
-  try {
-    if (typeof window !== 'undefined') {
-      if (window.ResearchWorker && window.ResearchWorker.bookt) return window.ResearchWorker.bookt;
-      if (window.__booktExp) return window.__booktExp;
-    }
-  } catch (e) {}
-  return null;
-}
-
-/** ظˆط²ظ† طھط§ط±غŒط®غŒ ط§ظ„ع¯ظˆ ط§ط² bookt-experience (ظ†ظ‡ ط­ط¯ط³) */
-function patternHistoricalEdge(patName) {
-  const exp = getBooktExperience();
-  const fallback = {
-    EveningStar: { bias: -1, edge: 0.60, n: 20 },   // 12/20 trade shortish
-    MorningStar: { bias: +1, edge: 0.58, n: 19 },
-    BearEngulf: { bias: -1, edge: 0.29, n: 7 },
-    BullEngulf: { bias: +1, edge: 0.40, n: 5 },
-    Hammer: { bias: +1, edge: 0.50, n: 4 },
-    ShootingStar: { bias: -1, edge: 0.40, n: 1 },
-    HighWave: { bias: 0, edge: 0.25, n: 475 }
-  };
-  if (exp && exp.patterns && exp.patterns[patName]) {
-    const p = exp.patterns[patName];
-    const bias = p.hint === 'bullish_bias' ? 1 : p.hint === 'bearish_bias' ? -1 : (p.long_bias || 0);
-    const trade = 1 - (p.avoid_pct || 0.5);
-    return { bias: Math.sign(bias) || Math.sign(p.long_bias || 0), edge: Math.max(0.2, trade), n: p.n || 0, long_bias: p.long_bias || 0 };
-  }
-  return fallback[patName] || { bias: 0, edge: 0.3, n: 0 };
-}
-
-/**
- * ط§ظ…طھغŒط§ط² ع†ظ†ط¯ط¹ط§ظ…ظ„غŒ â€” ظ‡ظ…â€Œطھط±ط§ط² ط¨ط§ طھظˆط²غŒط¹ ظˆط§ظ‚ط¹غŒ bookt
- * طھط£غŒغŒط¯ ط­ط¬ظ… + ط´طھط§ط¨ ط¨ط±ط§غŒ ط¯ظ‚طھ ط¨ط§ظ„ط§طھط±
- */
-export function booktScore(data) {
-  if (!data || data.length < 30) {
-    return { score: 0, components: {}, pattern: '', patternMeta: null, regime: 'range', confirms: 0 };
-  }
-  const closes = data.map(d => d.close);
-  const vols = data.map(d => +(d.volume || 0));
-  const last = data[data.length - 1];
-  const a = atr(data, 14) || last.close * 0.005;
-  const patMeta = detectPattern(data);
-  const pattern = patMeta.name || '';
-  const regime = detectRegime(data);
-
-  let score = 0;
-  const components = {};
-  let confirms = 0; // طھط¹ط¯ط§ط¯ طھط£غŒغŒط¯ ظ…ط³طھظ‚ظ„
-
-  // 1) Momentum ع†ظ†ط¯ ط§ظپظ‚ (ظ‡ظ…â€Œط±ط§ط³طھط§غŒغŒ = ط¯ظ‚طھ)
-  const mom3 = (closes[closes.length - 1] - closes[closes.length - 4]) / a;
-  const mom8 = (closes[closes.length - 1] - closes[closes.length - 9]) / a;
-  const mom15 = (closes[closes.length - 1] - closes[closes.length - 16]) / a;
-  let momS = 0;
-  if (Math.sign(mom3) === Math.sign(mom8) && Math.sign(mom8) === Math.sign(mom15) && Math.abs(mom8) > 0.15) {
-    momS = Math.max(-1.3, Math.min(1.3, mom8 * 0.5 + mom3 * 0.25));
-    confirms++;
-  } else {
-    momS = Math.max(-0.7, Math.min(0.7, mom8 * 0.35));
-  }
-  score += momS;
-  components.mom = +momS.toFixed(3);
-
-  // 2) RSI â€” ط¯ط± range ط¨ط§ط²ع¯ط´طھ ط¨ظ‡ ظ…غŒط§ظ†ع¯غŒظ†ط› ط¯ط± trend ط¯ظ†ط¨ط§ظ„â€Œع©ظ†ظ†ط¯ظ‡ (ط§ط² طھط¬ط±ط¨ظ‡ regime)
-  const r = rsi(closes, 14);
-  let rsiS = 0;
-  if (regime === 'range' || regime === 'high_vol') {
-    if (r < 28) { rsiS = 1.0; confirms++; }
-    else if (r > 72) { rsiS = -1.0; confirms++; }
-    else if (r < 38) rsiS = 0.4;
-    else if (r > 62) rsiS = -0.4;
-  } else {
-    if (r > 58 && mom8 > 0) { rsiS = 0.55; confirms++; }
-    else if (r < 42 && mom8 < 0) { rsiS = -0.55; confirms++; }
-  }
-  score += rsiS;
-  components.rsi = +rsiS.toFixed(3);
-
-  // 3) MACD hist + ط´طھط§ط¨ (ط²ظˆط¯طھط± ط§ط² ع©ط±ط§ط³ ع©ط§ظ…ظ„)
-  const mh = macdHist(closes);
-  const closes2 = closes.slice(0, -1);
-  const mhPrev = closes2.length >= 35 ? macdHist(closes2) : 0;
-  const accel = mh - mhPrev;
-  let mhS = Math.max(-0.95, Math.min(0.95, (mh / a) * 7));
-  if (Math.sign(mh) === Math.sign(accel) && Math.abs(accel) > a * 0.02) {
-    mhS *= 1.25;
-    confirms++;
-  }
-  score += mhS;
-  components.macd = +mhS.toFixed(3);
-
-  // 4) ط§ظ„ع¯ظˆ ط¨ط§ ظˆط²ظ† طھط§ط±غŒط®غŒ ظˆط§ظ‚ط¹غŒ bookt
-  let patS = 0;
-  if (pattern) {
-    const hist = patternHistoricalEdge(pattern);
-    const base = hist.bias * (0.7 + hist.edge * 0.9) * (patMeta.strength || 0.7);
-    // ظپظ‚ط· ط§ظ„ع¯ظˆظ‡ط§غŒغŒ ط¨ط§ ط³ط§ط¨ظ‚ظ‡ ظ…ط¹ط§ظ…ظ„ظ‡ ظˆط§ظ‚ط¹غŒ ط¯ط± ط¯ط§ط¯ظ‡
-    if (hist.n >= 4 && hist.edge >= 0.35) {
-      patS = base * (patMeta.early ? 0.85 : 1.0);
-      if (hist.edge >= 0.55) confirms++;
-    } else if (hist.n >= 4) {
-      patS = base * 0.45; // ط¶ط¹غŒظپâ€Œطھط± â€” ط¯ظ‚طھ ظ…ظ‡ظ… ط§ط³طھ
-    }
-    if (hist.long_bias) patS += hist.long_bias * 0.5;
-  }
-  score += patS;
-  components.pattern = +patS.toFixed(3);
-
-  // 5) ط­ط¬ظ…: طھط£غŒغŒط¯ ط­ط±ع©طھ (ط¨ط¯ظˆظ† ط­ط¬ظ… = ط¯ظ‚طھ ظ¾ط§غŒغŒظ†)
-  const volSma = vols.slice(-20).reduce((s, v) => s + v, 0) / 20 || 1;
-  const volRatio = vols[vols.length - 1] / volSma;
-  let volS = 0;
-  if (volRatio > 1.25 && Math.abs(mom3) > 0.1) {
-    volS = 0.35 * Math.sign(mom3 || score || 1);
-    confirms++;
-  } else if (volRatio < 0.7) {
-    volS = -0.15 * Math.sign(score || 1); // ط­ط±ع©طھ ع©ظ…â€Œط­ط¬ظ… ظ…ط´ع©ظˆع©
-  }
-  score += volS;
-  components.vol = +volS.toFixed(3);
-
-  // 6) ط±عکغŒظ…
-  let regS = 0;
-  if (regime === 'range') regS = -0.12 * Math.sign(score || 1);
-  if (regime === 'trend') regS = 0.28 * Math.sign(momS || score || 1);
-  if (regime === 'high_vol') regS = -0.18;
-  score += regS;
-  components.regime = +regS.toFixed(3);
-
-  // 7) CLV
-  const clv = ((last.close - last.low) - (last.high - last.close)) / range(last);
-  score += clv * 0.3;
-  components.clv = +(clv * 0.3).toFixed(3);
-
-  // 8) ظ‡ظ…â€Œط±ط§ط³طھط§غŒغŒ EMA
-  const e8 = ema(closes.slice(-60), 8);
-  const e21 = ema(closes.slice(-80), 21);
-  const align = (e8[e8.length - 1] > e21[e21.length - 1]) ? 0.35 : -0.35;
-  if (Math.sign(align) === Math.sign(mom8)) confirms++;
-  score += align * (Math.sign(align) === Math.sign(mom8) ? 1.1 : 0.5);
-  components.ema = +align.toFixed(3);
-
-  return {
-    score: +score.toFixed(4),
-    components,
-    pattern,
-    patternMeta: patMeta,
-    regime,
-    rsi: +r.toFixed(1),
-    atr: a,
-    confirms,
-    volRatio: +volRatio.toFixed(2)
-  };
-}
-
-/**
- * طھطµظ…غŒظ… ط¯ظ‚طھâ€Œظ…ط­ظˆط± â€” ط¢ط³طھط§ظ†ظ‡â€Œظ‡ط§ ط§ط² طھظˆط²غŒط¹ ظˆط§ظ‚ط¹غŒ STRONG ط¯ط± CSV (|score|>=2)
- * ط³غŒع¯ظ†ط§ظ„ ط²ظˆط¯ ظپظ‚ط· ط¨ط§ confirms>=2 ظˆ ط§ظ„ع¯ظˆغŒ ط¨ط§ edge طھط§ط±غŒط®غŒ
- */
-export function booktDecide(data, opts) {
-  let _polTrend = 0;
-  try {
-    const p = (window.getResearchPolicy && window.getResearchPolicy()) || window.__rwPolicy || {};
-    _polTrend = p.trendBias || 0;
-  } catch (e) {}
-
-  opts = opts || {};
-  const tf = String(opts.tf || (typeof window !== 'undefined' && window.S && window.S.tf) || '15m');
-  const raw = booktScore(data);
-  let score = raw.score;
-  const confirms = raw.confirms || 0;
-
-  const a = raw.atr || 1;
-  const last = data[data.length - 1];
-  const pred_dir = Math.max(-0.012, Math.min(0.012, (score / 3.5) * (a / last.close)));
-  const pred_range = Math.max(0.004, Math.min(0.014, (a / last.close) * (1.05 + Math.min(0.3, confirms * 0.05))));
-
-  // ط¢ط³طھط§ظ†ظ‡â€Œظ‡ط§: ظ¾غŒط´â€Œظپط±ط¶ ط§ط² CSVط› ط§ع¯ط± ع©ط§ظ„غŒط¨ط±ط§ط³غŒظˆظ† BTC ط°ط®غŒط±ظ‡ ط´ط¯ظ‡ ط¬ط§غŒع¯ط²غŒظ† ظ…غŒâ€Œط´ظˆط¯
-  const cal = (typeof window !== 'undefined' && window.__booktThresholds) || {};
-  const thStrong = cal.thStrong != null ? cal.thStrong : 2.0;
-  const thNormal = cal.thNormal != null ? cal.thNormal : 1.25;
-  const earlyOk = raw.patternMeta && raw.patternMeta.early && raw.patternMeta.strength >= 0.65 && confirms >= 2;
-
-  let decision = 'AVOID';
-  let signal = 0;
-  let size = 0;
-  let reason = 'weak';
-
-  if (score >= thStrong && confirms >= 1) {
-    decision = 'STRONG_LONG'; signal = 1;
-    size = Math.min(1.5, 0.9 + (score - thStrong) * 0.2 + confirms * 0.05);
-    reason = 'strong+confirm';
-  } else if (score <= -thStrong && confirms >= 1) {
-    decision = 'STRONG_SHORT'; signal = -1;
-    size = -Math.min(1.5, 0.9 + (Math.abs(score) - thStrong) * 0.2 + confirms * 0.05);
-    reason = 'strong+confirm';
-  } else if (score >= thNormal && confirms >= 2) {
-    decision = 'LONG'; signal = 0.5;
-    size = Math.min(0.8, 0.5 + (score - thNormal) * 0.25);
-    reason = 'confluence';
-  } else if (score <= -thNormal && confirms >= 2) {
-    decision = 'SHORT'; signal = -0.5;
-    size = -Math.min(0.8, 0.5 + (Math.abs(score) - thNormal) * 0.25);
-    reason = 'confluence';
-  } else if (earlyOk && Math.abs(score) >= 1.0) {
-    // ط³غŒع¯ظ†ط§ظ„ ط²ظˆط¯طھط± â€” ظپظ‚ط· ط¨ط§ ط§ظ„ع¯ظˆغŒ طھط§ط±غŒط®غŒ ظ‚ظˆغŒ
-    const hist = patternHistoricalEdge(raw.pattern);
-    if (hist.edge >= 0.50 && hist.n >= 10) {
-      if (hist.bias > 0 && score > 0) {
-        decision = 'LONG'; signal = 0.5; size = 0.45; reason = 'early_pattern';
-      } else if (hist.bias < 0 && score < 0) {
-        decision = 'SHORT'; signal = -0.5; size = -0.45; reason = 'early_pattern';
-      }
-    }
-  }
-
-  // HighWave ط¨ط¯ظˆظ† طھط£غŒغŒط¯ ظ‚ظˆغŒ â†’ AVOID (ط§ط² طھط¬ط±ط¨ظ‡ ~غ·غ³ظھ avoid)
-  if (raw.pattern === 'HighWave' && confirms < 3 && Math.abs(score) < 2.4) {
-    decision = 'AVOID'; signal = 0; size = 0; reason = 'highwave_noise';
-  }
-
-  // range ط¨ط¯ظˆظ† طھط£غŒغŒط¯ ع©ط§ظپغŒ
-  if (raw.regime === 'range' && decision !== 'AVOID' && confirms < 2 && Math.abs(score) < 2.0) {
-    decision = 'AVOID'; signal = 0; size = 0; reason = 'range_no_confirm';
-  }
-
-  let labSignal = 'HOLD';
-  if (decision === 'STRONG_LONG' || decision === 'LONG') labSignal = 'BUY';
-  if (decision === 'STRONG_SHORT' || decision === 'SHORT') labSignal = 'SELL';
-
-  const conf = decision === 'AVOID'
-    ? Math.round(38 + Math.min(18, Math.abs(score) * 6))
-    : Math.round(58 + Math.min(32, Math.abs(score) * 8 + confirms * 4));
-
-  return {
-    ok: true,
-    decision,
-    score,
-    signal,
-    size: +size.toFixed(4),
-    pred_dir: +pred_dir.toFixed(6),
-    pred_range: +pred_range.toFixed(6),
-    pattern: raw.pattern,
-    patternMeta: raw.patternMeta,
-    regime: raw.regime,
-    components: raw.components,
-    confirms,
-    reason,
-    rsi: raw.rsi,
-    labSignal,
-    confidence: conf,
-    dir: signal,
-    source: 'bookt',
-    tf
-  };
-}
-
-export function engBookt(data, horizon, opts) {
-  opts = opts || {};
-  const tf = opts.tf || (typeof window !== 'undefined' && window.S && window.S.tf) || '15m';
-  const d = booktDecide(data, { tf });
-  const dir = d.signal;
-  const prob = d.decision === 'AVOID' ? 0.5
-    : (d.signal > 0 ? 0.5 + Math.min(0.38, Math.abs(d.score) * 0.09 + d.confirms * 0.02)
-                    : 0.5 - Math.min(0.38, Math.abs(d.score) * 0.09 + d.confirms * 0.02));
-
-  const forecast = [];
-  if (data && data.length && horizon) {
-    let px = data[data.length - 1].close;
-    const step = d.pred_dir * px;
-    const rng = d.pred_range * px;
-    const lastT = data[data.length - 1].time || Math.floor(Date.now() / 1000);
-    for (let i = 1; i <= horizon; i++) {
-      const o = px;
-      const c = px + step * (1 - (i - 1) * 0.07);
-      forecast.push({
-        time: lastT + i * 60,
-        open: o,
-        high: Math.max(o, c) + rng * 0.3,
-        low: Math.min(o, c) - rng * 0.3,
-        close: c
-      });
-      px = c;
-    }
-  }
-
-  return {
-    name: 'Bookt',
-    dir,
-    prob,
-    valid: d.decision !== 'AVOID',
-    decision: d.decision,
-    score: d.score,
-    size: d.size,
-    pattern: d.pattern,
-    regime: d.regime,
-    confidence: d.confidence,
-    confirms: d.confirms,
-    reason: d.reason,
-    forecast,
-    detail: d
-  };
-}
-
-export function booktToLabSignal(decision) {
-  if (!decision || !decision.ok) return null;
-  const map = {
-    STRONG_LONG: { signal: 'BUY', strength: 'strong' },
-    LONG: { signal: 'BUY', strength: 'normal' },
-    STRONG_SHORT: { signal: 'SELL', strength: 'strong' },
-    SHORT: { signal: 'SELL', strength: 'normal' },
-    AVOID: { signal: 'HOLD', strength: 'none' }
-  };
-  const m = map[decision.decision] || map.AVOID;
-  return {
-    signal: m.signal,
-    reason: 'bookt ' + decision.decision + ' آ· ' + (decision.reason || '') +
-      ' آ· score=' + decision.score.toFixed(2) +
-      ' آ· confrms=' + decision.confirms +
-      (decision.pattern ? ' آ· ' + decision.pattern : ''),
-    prob: decision.signal > 0 ? 0.5 + Math.min(0.38, Math.abs(decision.score) * 0.09)
-      : decision.signal < 0 ? 0.5 - Math.min(0.38, Math.abs(decision.score) * 0.09) : 0.5,
-    agree: decision.decision.indexOf('STRONG') >= 0 ? 0.88 : (decision.decision === 'AVOID' ? 0.35 : 0.7),
-    confidence: decision.confidence,
-    bookt: decision
-  };
-}
-
-if (typeof window !== 'undefined') {
-  window.booktDecide = booktDecide;
-  window.engBookt = engBookt;
-  window.detectPattern = detectPattern;
-  window.detectRegime = detectRegime;
-}
-
-export default { booktDecide, engBookt, detectPattern, detectRegime, booktToLabSignal, booktScore };
-
-try { window.getBooktExperience = getBooktExperience; } catch (e) {}
-
-========== js\lab\brain-bridge.js ==========
-/**
- * brain-bridge.js
- * ظ¾ظ„ ط§طھطµط§ظ„ Lab/JS ط¨ظ‡ Brain ظ¾ط§غŒطھظˆظ† (:8791)
- * ط³غŒع¯ظ†ط§ظ„ ط³ط±ظˆط± ط±ط§ ط¨ط§ Meta/Strict ط³ظ…طھ ع©ظ„ط§غŒظ†طھ ظ‡ظ… ظ‡ظ…ط§ظ‡ظ†ع¯ ظ…غŒâ€Œع©ظ†ط¯.
- */
-
-const BRAIN_URL = 'http://127.0.0.1:8791';
-const TIMEOUT_MS = 12000;
-
-async function brainFetch(path, params = {}, timeoutMs) {
-  const q = new URLSearchParams();
-  Object.entries(params).forEach(([k, v]) => {
-    if (v != null && v !== '') q.set(k, String(v));
-  });
-  try {
-    if (typeof window !== 'undefined' && window.isStrictOn && window.isStrictOn()) {
-      q.set('strict', '1');
-    }
-  } catch (e) {}
-
-  const url = BRAIN_URL + path + (q.toString() ? '?' + q.toString() : '');
-  const ctrl = new AbortController();
-  const ms = timeoutMs != null ? timeoutMs : TIMEOUT_MS;
-  const t = setTimeout(() => ctrl.abort(), ms);
-  try {
-    const r = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    return await r.json();
-  } finally {
-    clearTimeout(t);
-  }
-}
-
-/** ط¨ع©â€Œطھط³طھ ط³ظ†ع¯غŒظ† ط±ظˆغŒ ظ¾ط§غŒطھظˆظ† (ظˆغŒظ†ط¯ظˆط²) */
-export async function fetchBrainBtScan(symbol, limit = 500) {
-  return brainFetch('/bt-scan', { symbol: symbol || 'BTCUSDT', limit: limit }, 120000);
-}
-
-/** عکظ†طھغŒع© ط§ط³طھط±ط§طھعکغŒ ط±ظˆغŒ ظ¾ط§غŒطھظˆظ† */
-export async function fetchBrainStratEvo(symbol, generations = 8, pop = 12) {
-  return brainFetch('/strat-evo', {
-    symbol: symbol || 'BTCUSDT',
-    generations: generations,
-    pop: pop
-  }, 180000);
-}
-
-/**
- * ط¯ط±غŒط§ظپطھ ط³غŒع¯ظ†ط§ظ„ ط§ط² Brain + ط§ط¹ظ…ط§ظ„ ظ„ط§غŒظ‡ ع©ظ„ط§غŒظ†طھ Strict ط¯ط± طµظˆط±طھ ظ†غŒط§ط²
- */
-export async function fetchBrainSignal(symbol, tf, limit = 800) {
-  const data = await brainFetch('/signal', { symbol, tf, limit });
-  return postFilterBrainSignal(data);
-}
-
-export async function fetchBrainAnalyze(symbol, tf, limit = 800) {
-  const data = await brainFetch('/analyze', { symbol, tf, limit });
-  return postFilterBrainSignal(data);
-}
-
-export async function fetchBrainLabAnalyze(symbol, tf, limit = 500) {
-  const data = await brainFetch('/lab-analyze', { symbol, tf, limit });
-  return postFilterBrainSignal(data);
-}
-
-/**
- * ط§ع¯ط± ط³ط±ظˆط± gate ع©ط±ط¯ظ‡ ع©ظ‡ طھظ…ط§ظ…ط› ط§ع¯ط± ظ†ظ‡ ظˆ Strict ع©ظ„ط§غŒظ†طھ ط±ظˆط´ظ† ط§ط³طھطŒ ط¯ظˆط¨ط§ط±ظ‡ ظپغŒظ„طھط± ع©ظ†
- */
-export function postFilterBrainSignal(data) {
-  if (!data || typeof data !== 'object') return data;
-  const sig = data.signal || {};
-  const gate = data.meta_gate || sig.gate || {};
-
-  // ط³ط±ظˆط± ظ‚ط¨ظ„ط§ظ‹ ظ…ط³ط¯ظˆط¯ ع©ط±ط¯ظ‡
-  if (gate.blocked || sig.side === 'NO_TRADE') {
-    return data;
-  }
-
-  // ظ„ط§غŒظ‡ ع©ظ„ط§غŒظ†طھ Strict (ظ‡ظ…â€Œطھط±ط§ط² UI)
-  try {
-    if (typeof window !== 'undefined' && window.isStrictOn && window.isStrictOn() && window.applyStrictFilter) {
-      const wf = data.walkforward || {};
-      const res = window.applyStrictFilter({
-        side: sig.side || 'NO_TRADE',
-        confidence: sig.conf || 0,
-        agree: 0.65, // Brain ensemble ط¬ط¯ط§ع¯ط§ظ†ظ‡ agree ط¯ظ‚غŒظ‚ ظ†ط¯ط§ط±ط¯
-        dir: sig.score || 0,
-        metaTradable: sig.tradable !== false && !gate.blocked,
-        booktDecision: '',
-        oosAcc: wf.acc,
-        oosN: wf.trades || wf.n || 0,
-        reason: sig.reason || ''
-      });
-      if (!res.allow) {
-        data = Object.assign({}, data, {
-          signal: Object.assign({}, sig, {
-            side: 'NO_TRADE',
-            tradable: false,
-            conf: res.confidence,
-            reason: (sig.reason || '') + ' آ· ' + res.reason,
-            gate: { blocked: true, strict: true, source: 'client-strict', reasons: [res.reason] }
-          }),
-          meta_gate: { blocked: true, strict: true, source: 'client-strict' }
-        });
-      }
-    }
-  } catch (e) {
-    console.warn('[BRAIN-BRIDGE] postFilter', e);
-  }
-  return data;
-}
-
-export async function brainHealth() {
-  try {
-    const d = await brainFetch('/health');
-    return !!(d && (d.ok || d.status === 'ok' || d.status === 'running'));
-  } catch (e) {
-    return false;
-  }
-}
-
-if (typeof window !== 'undefined') {
-  window.fetchBrainSignal = fetchBrainSignal;
-  window.fetchBrainAnalyze = fetchBrainAnalyze;
-  window.fetchBrainLabAnalyze = fetchBrainLabAnalyze;
-  window.fetchBrainBtScan = fetchBrainBtScan;
-  window.fetchBrainStratEvo = fetchBrainStratEvo;
-  window.brainHealth = brainHealth;
-  window.postFilterBrainSignal = postFilterBrainSignal;
-}
-
-========== js\lab\fundamental-veto-engine.js ==========
-/**
- * js/lab/fundamental-veto-engine.js
- * ظ…ط§ط´غŒظ† ط¯ط§ط¯ظ‡â€Œظ‡ط§غŒ ط¨ظ†غŒط§ط¯غŒ ظˆ ط§ط­ط³ط§ط³ط§طھ (On-Chain + NLP)
- * â€” ط®ط·ط§غŒ abort ط¯غŒع¯ط± ط§ط³ظ¾ظ… ع©ظ†ط³ظˆظ„ ظ†ظ…غŒâ€Œع©ظ†ط¯
- */
-import { S } from '../core/state.js';
-
-const API_URL = 'http://127.0.0.1:5001';
-const TIMEOUT_MS = 8000;
-let _lastFailAt = 0;
-let _failCount = 0;
-let _inflight = null;
-
-export async function fetchFundamentalData() {
-  // ط§ع¯ط± ط¯ط±ط®ظˆط§ط³طھ ظ‚ط¨ظ„غŒ ط²ظ†ط¯ظ‡ ط§ط³طھطŒ ظ‡ظ…ط§ظ† ط±ط§ ط¨ط±ع¯ط±ط¯ط§ظ† (ط¬ظ„ظˆع¯غŒط±غŒ ط§ط² abort ظ¾ط´طھâ€Œط³ط±ظ‡ظ…)
-  if (_inflight) return _inflight;
-
-  _inflight = (async function () {
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(function () {
-        try { controller.abort('timeout'); } catch (e) { controller.abort(); }
-      }, TIMEOUT_MS);
-
-      const response = await fetch(API_URL + '/fundamental-data', {
-        signal: controller.signal,
-        cache: 'no-store'
-      });
-      clearTimeout(timeoutId);
-
-      if (!response.ok) throw new Error('HTTP ' + response.status);
-      _failCount = 0;
-      const json = await response.json();
-      try { window.__fundLastOk = Date.now(); window.__fundLastError = null; } catch (e) {}
-      return json;
-    } catch (e) {
-      const msg = String((e && e.message) || e || '');
-      const isAbort = (e && e.name === 'AbortError') || /abort/i.test(msg);
-      _failCount++;
-      try {
-        window.__fundLastError = isAbort ? 'timeout/abort' : msg;
-        window.__fundFailCount = _failCount;
-      } catch (e2) {}
-
-      // ظپظ‚ط· ظ‡ط± غ³غ°ط«ط§ظ†غŒظ‡ غŒع©â€Œط¨ط§ط± ظ„ط§ع¯ â€” ظ†ظ‡ ظ‡ط± labRun
-      const now = Date.now();
-      if (now - _lastFailAt > 30000) {
-        _lastFailAt = now;
-        if (isAbort) {
-          console.warn('[FUND] ط¯ط±ط®ظˆط§ط³طھ ظ‚ط·ط¹/طھط§غŒظ…â€Œط§ظˆطھ (ط³ط±ظˆط± 5001 غŒط§ VPN) â€” ظˆطھظˆغŒ ط¨ظ†غŒط§ط¯غŒ ط؛غŒط±ظپط¹ط§ظ„ ظ…ظˆظ‚طھ');
-        } else {
-          console.warn('[FUND] Failed to fetch:', msg);
-        }
-      }
-      return { ok: false, soft: true, reason: isAbort ? 'abort' : msg };
-    } finally {
-      _inflight = null;
-    }
-  })();
-
-  return _inflight;
-}
-
-/**
- * ط§ط¹ظ…ط§ظ„ ظ‚ظˆط§ظ†غŒظ† ظˆطھظˆغŒ ط¨ظ†غŒط§ط¯غŒ ط±ظˆغŒ ط³غŒع¯ظ†ط§ظ„
- */
-export function applyFundamentalVeto(signal, data) {
-  if (!data || !data.ok) return signal;
-
-  let modified = Object.assign({}, signal);
-  let vetoReasons = [];
-
-  const onchain = data.onchain || {};
-  const sentiment = data.sentiment || {};
-
-  if (onchain.ok) {
-    const fng = onchain.fear_greed || 50;
-    if (modified.signal === 'BUY' && fng > 80) {
-      modified.signal = 'HOLD';
-      vetoReasons.push('FNG ط¨ط§ظ„ط§ (ط·ظ…ط¹ ط´ط¯غŒط¯) - ط®ط±غŒط¯ ظ„ط؛ظˆ ط´ط¯');
-    } else if (modified.signal === 'SELL' && fng < 20) {
-      modified.signal = 'HOLD';
-      vetoReasons.push('FNG ظ¾ط§غŒغŒظ† (طھط±ط³ ط´ط¯غŒط¯) - ظپط±ظˆط´ ظ„ط؛ظˆ ط´ط¯');
-    }
-  }
-
-  if (sentiment.ok) {
-    const sentScore = sentiment.sentiment_score || 0;
-    if (modified.signal === 'BUY' && sentScore < -0.5) {
-      modified.confidence = Math.max(0, (modified.confidence || 0) - 15);
-      vetoReasons.push('ط§ط®ط¨ط§ط± ظ…ظ†ظپغŒ ط´ط¯غŒط¯ - ط§ط·ظ…غŒظ†ط§ظ† ع©ط§ظ‡ط´ غŒط§ظپطھ');
-    } else if (modified.signal === 'SELL' && sentScore > 0.5) {
-      modified.confidence = Math.max(0, (modified.confidence || 0) - 15);
-      vetoReasons.push('ط§ط®ط¨ط§ط± ظ…ط«ط¨طھ ط´ط¯غŒط¯ - ط§ط·ظ…غŒظ†ط§ظ† ع©ط§ظ‡ط´ غŒط§ظپطھ');
-    }
-  }
-
-  if (vetoReasons.length > 0) {
-    modified.fundamentalVetoed = true;
-    modified.fundamentalVetoReasons = vetoReasons;
-    console.log('[FUND] Applied آ· soft reasons:', vetoReasons);
-  }
-  return modified;
-}
-
-if (typeof window !== 'undefined') {
-  window.fetchFundamentalData = fetchFundamentalData;
-  window.applyFundamentalVeto = applyFundamentalVeto;
-}
-
-console.log('[FUND] Fundamental Veto Engine loaded');
-
-========== js\lab\kronos-engine.js ==========
-/**
- * js/lab/kronos-engine.js
- * ظ…ظˆطھظˆط± Kronos â€” ظ¾ظ„ ط§ط±طھط¨ط§ط·غŒ ط¨ط§ ط³ط±ظˆغŒط³ ظ¾ط§غŒطھظˆظ†
- */
-import { S } from '../core/state.js';
-
-const KRONOS_URL = 'http://127.0.0.1:5001';
-const TIMEOUT_MS = 30000;
-
-const cache = { lastRequest: null, lastResult: null, lastTime: 0 };
-const CACHE_TTL_MS = 30000;
-
-export async function engKronos(data) {
-  if (!data || data.length < 50) {
-    return { name: 'Kronos', valid: false, dir: 0, prob: 0.5, detail: 'ط¯ط§ط¯ظ‡ ظ†ط§ع©ط§ظپغŒ' };
-  }
-
-  const dataHash = buildHash(data);
-  if (cache.lastResult && cache.lastRequest === dataHash && Date.now() - cache.lastTime < CACHE_TTL_MS) {
-    return cache.lastResult;
-  }
-
-  const candles = data.slice(-400).map((c) => ({
-    time: Math.floor(c.time),
-    open: +c.open, high: +c.high, low: +c.low, close: +c.close,
-    volume: +(c.volume || 0),
-  }));
-
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
-
-    const response = await fetch(`${KRONOS_URL}/predict`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ candles, horizon: 8 }),
-      signal: controller.signal,
-    });
-
-    clearTimeout(timeoutId);
-
-    if (!response.ok) {
-      const errText = await response.text();
-      throw new Error(`HTTP ${response.status}: ${errText}`);
-    }
-
-    const result = await response.json();
-    if (!result.ok || !result.forecast || !result.forecast.length) {
-      throw new Error('ظ¾غŒط´â€Œط¨غŒظ†غŒ ط®ط§ظ„غŒ');
-    }
-
-    const lastPrice = +(S.last || candles[candles.length - 1].close);
-    const lastPredicted = +result.forecast[result.forecast.length - 1].close;
-    const change = (lastPredicted - lastPrice) / lastPrice;
-
-    let dir = Math.max(-1, Math.min(1, change * 100));
-    const strength = Math.min(1, Math.abs(dir));
-    const prob = Math.max(0.35, Math.min(0.80, 0.5 + dir * 0.25 + strength * 0.05));
-
-    const forecast = result.forecast.map((f, i) => ({
-      time: result.timestamps[i] || candles[candles.length - 1].time + (i + 1) * 900,
-      open: +f.open, high: +f.high, low: +f.low, close: +f.close,
-    }));
-
-    const engineResult = {
-      name: 'Kronos', valid: true, dir, prob,
-      detail: `Kronos آ· ${result.forecast.length} ع©ظ†ط¯ظ„ آ· طھط؛غŒغŒط± ${(change * 100).toFixed(2)}%`,
-      forecast, acc: null, source: 'kronos-small',
-    };
-
-    cache.lastRequest = dataHash;
-    cache.lastResult = engineResult;
-    cache.lastTime = Date.now();
-
-    console.log(`[KRONOS] âœ… Prediction OK آ· dir=${dir.toFixed(2)} آ· change=${(change * 100).toFixed(2)}%`);
-    return engineResult;
-  } catch (e) {
-    if (e.name === 'AbortError') {
-      return { name: 'Kronos', valid: false, dir: 0, prob: 0.5, detail: 'Timeout' };
-    }
-    console.log('[KRONOS]', e.message);
-    return { name: 'Kronos', valid: false, dir: 0, prob: 0.5, detail: `ط®ط·ط§: ${e.message.slice(0, 50)}` };
-  }
-}
-
-function buildHash(data) {
-  if (!data || !data.length) return 'empty';
-  const last = data[data.length - 1];
-  return `${data.length}|${last.time}|${last.close.toFixed(2)}`;
-}
-
-export async function checkKronosHealth() {
-  try {
-    const r = await fetch(`${KRONOS_URL}/health`, { signal: AbortSignal.timeout(3000) });
-    if (!r.ok) return { ok: false };
-    return await r.json();
-  } catch (e) {
-    return { ok: false, error: e.message };
-  }
-}
-
-if (typeof window !== 'undefined') {
-  window.engKronos = engKronos;
-  window.checkKronosHealth = checkKronosHealth;
-  console.log('[KRONOS] engine module loaded');
-}
-
-========== js\lab\lab-engines.js ==========
-/**
- * js/lab/lab-engines.js
- * Tabdeal Pro Terminal â€” ظ…ظˆطھظˆط±ظ‡ط§غŒ ظ¾غŒط´ط±ظپطھظ‡ Lab (ظ†ط³ط®ظ‡ 5.6 ط¯ظ‚غŒظ‚)
- * غ· Kalman  |  غ¸ HMM Regime  |  غ¹ Wavelet  |  غ±غ° GA-Params
- */
-
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// â”€â”€â”€ ظ…ظˆطھظˆط± غ·: Kalman Filter (ط±ظˆغŒ log-price) â”€â”€â”€
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-export function engKalman(data) {
-  if (!data || data.length < 40) {
-    return { name: 'Kalman', valid: false, dir: 0, prob: 0.5, detail: 'ط¯ط§ط¯ظ‡ ظ†ط§ع©ط§ظپغŒ' };
-  }
-  const closes = data.map(c => c.close);
-  const n = closes.length;
-  const logs = closes.map(c => Math.log(Math.max(c, 1e-12)));
-  const Q = 1e-5, R = 4e-4;
-  let x = logs[0], P = 1.0;
-  const smoothed = [], velocity = [];
-  for (let i = 0; i < n; i++) {
-    const xPred = x;
-    const PPred = P + Q;
-    const K = PPred / (PPred + R);
-    x = xPred + K * (logs[i] - xPred);
-    P = (1 - K) * PPred;
-    smoothed.push(x);
-    if (i > 0) velocity.push(x - smoothed[i - 1]);
-  }
-  const recentVel = velocity.slice(-12);
-  if (!recentVel.length) {
-    return { name: 'Kalman', valid: false, dir: 0, prob: 0.5, detail: 'velocity ط®ط§ظ„غŒ' };
-  }
-  const avgVel = recentVel.reduce((a, b) => a + b, 0) / recentVel.length;
-  const velStd = Math.sqrt(recentVel.reduce((s, v) => s + (v - avgVel) ** 2, 0) / recentVel.length) || 1e-12;
-  const last = smoothed[n - 1];
-  const last12 = smoothed[Math.max(0, n - 12)];
-  const slopePct = last - last12;
-  const consistency = Math.min(1.5, Math.abs(avgVel) / velStd);
-  let dirScore = 0;
-  if (Math.abs(slopePct) > 0.001) {
-    dirScore = Math.sign(slopePct) * Math.min(1, Math.abs(slopePct) / 0.012) * Math.min(1, consistency);
-  }
-  const priceGap = logs[n - 1] - last;
-  if (priceGap > 0.008) dirScore -= 0.25;
-  if (priceGap < -0.008) dirScore += 0.25;
-  dirScore = Math.max(-1, Math.min(1, dirScore));
-  const prob = Math.max(0.35, Math.min(0.78, 0.5 + dirScore * 0.3));
-  return {
-    name: 'Kalman', valid: true, dir: dirScore, prob,
-    detail: 'slope=' + (slopePct * 100).toFixed(3) + '% آ· cons=' + consistency.toFixed(2) + ' آ· gap=' + (priceGap * 100).toFixed(2) + '%'
-  };
-}
-
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// â”€â”€â”€ ظ…ظˆطھظˆط± غ¸: HMM Regime â”€â”€â”€
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-export function engHMM(data) {
-  if (!data || data.length < 80) {
-    return { name: 'HMM Regime', valid: false, dir: 0, prob: 0.5, detail: 'ط¯ط§ط¯ظ‡ ظ†ط§ع©ط§ظپغŒ' };
-  }
-  const closes = data.map(c => c.close);
-  const n = closes.length;
-  const returns = [];
-  for (let i = 1; i < n; i++) {
-    returns.push((closes[i] - closes[i - 1]) / (closes[i - 1] || 1));
-  }
-  function windowStats(arr) {
-    if (!arr.length) return { mean: 0, std: 1e-9, sharpe: 0 };
-    const mean = arr.reduce((a, b) => a + b, 0) / arr.length;
-    const std = Math.sqrt(arr.reduce((s, r) => s + (r - mean) ** 2, 0) / arr.length) || 1e-9;
-    return { mean, std, sharpe: mean / std };
-  }
-  const w8  = windowStats(returns.slice(-8));
-  const w20 = windowStats(returns.slice(-20));
-  const w40 = windowStats(returns.slice(-40));
-  const wPrev = windowStats(returns.slice(-60, -20));
-  const sharpe = 0.45 * w8.sharpe + 0.35 * w20.sharpe + 0.20 * w40.sharpe;
-  let regime, regimeDir, confidence;
-  if (sharpe > 0.55) { regime = 'bull_strong'; regimeDir = 0.85; confidence = Math.min(1, sharpe / 1.1); }
-  else if (sharpe > 0.18) { regime = 'bull_weak'; regimeDir = 0.4; confidence = Math.min(1, sharpe / 0.55); }
-  else if (sharpe < -0.55) { regime = 'bear_strong'; regimeDir = -0.85; confidence = Math.min(1, -sharpe / 1.1); }
-  else if (sharpe < -0.18) { regime = 'bear_weak'; regimeDir = -0.4; confidence = Math.min(1, -sharpe / 0.55); }
-  else { regime = 'range'; regimeDir = 0; confidence = 0.45; }
-  const prevSharpe = wPrev.sharpe;
-  const flipped = (prevSharpe > 0.2 && sharpe < -0.15) || (prevSharpe < -0.2 && sharpe > 0.15);
-  if (flipped) { confidence *= 0.55; regime += '_flip'; }
-  if (w20.std > 0.025) confidence *= 0.75;
-  const dirScore = Math.max(-1, Math.min(1, regimeDir * confidence * 0.85));
-  return {
-    name: 'HMM Regime', valid: true, dir: dirScore,
-    prob: Math.max(0.35, Math.min(0.78, 0.5 + dirScore * 0.32)),
-    detail: regime + ' آ· sh=' + sharpe.toFixed(2) + (flipped ? ' آ· ع†ط±ط®ط´' : '') + ' آ· conf=' + confidence.toFixed(2)
-  };
-}
-
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// â”€â”€â”€ ظ…ظˆطھظˆط± غ¹: Wavelet Denoise â”€â”€â”€
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-export function engWavelet(data) {
-  if (!data || data.length < 64) {
-    return { name: 'Wavelet', valid: false, dir: 0, prob: 0.5, detail: 'ط¯ط§ط¯ظ‡ ظ†ط§ع©ط§ظپغŒ' };
-  }
-  const closes = data.map(c => c.close);
-  const base = closes[0] || 1;
-  const norm = closes.map(c => c / base);
-  function haarForward(arr) {
-    const approx = [], details = [];
-    const m = arr.length - (arr.length % 2);
-    for (let i = 0; i < m; i += 2) {
-      approx.push((arr[i] + arr[i + 1]) / Math.SQRT2);
-      details.push((arr[i] - arr[i + 1]) / Math.SQRT2);
-    }
-    return { approx, details };
-  }
-  function softThresh(details, q) {
-    const abs = details.map(Math.abs).sort((a, b) => a - b);
-    const thr = abs[Math.floor(abs.length * q)] || 0;
-    return details.map(d => {
-      if (Math.abs(d) <= thr) return 0;
-      return Math.sign(d) * (Math.abs(d) - thr);
-    });
-  }
-  function haarInverse(approx, details) {
-    const out = [];
-    const m = Math.min(approx.length, details.length);
-    for (let i = 0; i < m; i++) {
-      out.push((approx[i] + details[i]) / Math.SQRT2);
-      out.push((approx[i] - details[i]) / Math.SQRT2);
-    }
-    return out;
-  }
-  const l1 = haarForward(norm);
-  const d1c = softThresh(l1.details, 0.7);
-  const l2 = haarForward(l1.approx);
-  const d2c = softThresh(l2.details, 0.7);
-  const approx2 = l2.approx;
-  const recApprox1 = haarInverse(approx2, d2c);
-  const len = Math.min(recApprox1.length, d1c.length);
-  const denoised = haarInverse(recApprox1.slice(0, len), d1c.slice(0, len));
-  if (denoised.length < 24) {
-    return { name: 'Wavelet', valid: false, dir: 0, prob: 0.5, detail: 'ط³ط§ط®طھط§ط± ظ†ط§ظ‚طµ' };
-  }
-  const k = denoised.length;
-  const smoothLast = denoised[k - 1];
-  const smooth12 = denoised[Math.max(0, k - 12)];
-  const slopePct = (smoothLast - smooth12) / (Math.abs(smooth12) || 1);
-  const energyDet = d1c.reduce((s, d) => s + d * d, 0) + d2c.reduce((s, d) => s + d * d, 0);
-  const energyApp = approx2.reduce((s, a) => s + a * a, 0);
-  const noiseRatio = energyDet / (energyApp || 1);
-  let dirScore = Math.max(-1, Math.min(1, slopePct / 0.01));
-  if (noiseRatio > 0.45) dirScore *= 0.55;
-  else if (noiseRatio < 0.15) dirScore *= 1.1;
-  dirScore = Math.max(-1, Math.min(1, dirScore));
-  return {
-    name: 'Wavelet', valid: true, dir: dirScore,
-    prob: Math.max(0.35, Math.min(0.78, 0.5 + dirScore * 0.28)),
-    detail: 'noise=' + noiseRatio.toFixed(2) + ' آ· slope=' + (slopePct * 100).toFixed(3) + '%'
-  };
-}
-
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// â”€â”€â”€ ظ…ظˆطھظˆط± غ±غ°: GA / Grid Search â”€â”€â”€
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-export function engGAOptimized(data) {
-  if (!data || data.length < 120) {
-    return { name: 'GA-Params', valid: false, dir: 0, prob: 0.5, detail: 'ط¯ط§ط¯ظ‡ ظ†ط§ع©ط§ظپغŒ' };
-  }
-  const closes = data.map(c => c.close);
-  const n = closes.length;
-  const configs = [
-    { emaFast: 5,  emaSlow: 20, rsiP: 10 },
-    { emaFast: 8,  emaSlow: 21, rsiP: 14 },
-    { emaFast: 12, emaSlow: 26, rsiP: 14 },
-    { emaFast: 9,  emaSlow: 30, rsiP: 7  },
-    { emaFast: 10, emaSlow: 40, rsiP: 21 },
-    { emaFast: 6,  emaSlow: 18, rsiP: 12 },
-    { emaFast: 13, emaSlow: 34, rsiP: 14 }
-  ];
-  let bestAcc = -1, bestTotal = 0, bestConfig = null, bestDir = 0;
-  const trainStart = Math.max(50, n - 100);
-  const trainEnd = n - 15;
-  configs.forEach(cfg => {
-    let hits = 0, total = 0;
-    for (let i = trainStart; i < trainEnd; i++) {
-      const sig = computeSimpleSignal(closes.slice(0, i + 1), cfg);
-      if (Math.abs(sig) < 0.18) continue;
-      const predUp = sig > 0;
-      const actual = closes[i + 1] > closes[i];
-      total++;
-      if (predUp === actual) hits++;
-    }
-    const acc = total >= 8 ? hits / total : 0;
-    if (acc > bestAcc || (acc === bestAcc && total > bestTotal)) {
-      bestAcc = acc; bestTotal = total; bestConfig = cfg;
-      bestDir = computeSimpleSignal(closes, cfg);
-    }
-  });
-  if (!bestConfig || bestTotal < 8) {
-    return { name: 'GA-Params', valid: false, dir: 0, prob: 0.5, detail: 'ظ†ظ…ظˆظ†ظ‡ ظ†ط§ع©ط§ظپغŒ' };
-  }
-  const confMul = Math.max(0.4, Math.min(1.2, (bestAcc - 0.45) / 0.25));
-  const dir = Math.max(-1, Math.min(1, bestDir * confMul));
-  const prob = Math.max(0.35, Math.min(0.78, 0.5 + dir * 0.3));
-  return {
-    name: 'GA-Params', valid: true, dir, prob,
-    detail: 'EMA' + bestConfig.emaFast + '/' + bestConfig.emaSlow + ' RSI' + bestConfig.rsiP +
-            ' آ· WF=' + Math.round(bestAcc * 100) + '% (n=' + bestTotal + ')'
-  };
-}
-
-function computeSimpleSignal(closes, cfg) {
-  const n = closes.length;
-  if (n < cfg.emaSlow + cfg.rsiP + 5) return 0;
-  const kF = 2 / (cfg.emaFast + 1);
-  const kS = 2 / (cfg.emaSlow + 1);
-  let eF = closes[0], eS = closes[0];
-  for (let i = 1; i < n; i++) {
-    eF = closes[i] * kF + eF * (1 - kF);
-    eS = closes[i] * kS + eS * (1 - kS);
-  }
-  const p = cfg.rsiP;
-  let ag = 0, al = 0;
-  for (let i = 1; i <= p; i++) {
-    const ch = closes[i] - closes[i - 1];
-    if (ch > 0) ag += ch; else al -= ch;
-  }
-  ag /= p; al /= p;
-  for (let i = p + 1; i < n; i++) {
-    const ch = closes[i] - closes[i - 1];
-    const g = ch > 0 ? ch : 0;
-    const l = ch < 0 ? -ch : 0;
-    ag = (ag * (p - 1) + g) / p;
-    al = (al * (p - 1) + l) / p;
-  }
-  const rs = al === 0 ? 100 : ag / al;
-  const rsi = 100 - 100 / (1 + rs);
-  let score = 0;
-  const spread = (eF - eS) / (closes[n - 1] || 1);
-  score += Math.max(-0.55, Math.min(0.55, spread / 0.008));
-  if (rsi > 70) score -= 0.25;
-  else if (rsi < 30) score += 0.25;
-  else score += (rsi - 50) / 100;
-  score += closes[n - 1] > eS ? 0.2 : -0.2;
-  return Math.max(-1, Math.min(1, score));
-}
-
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-export const newEngines = [
-  engKalman,
-  engHMM,
-  engWavelet,
-  engGAOptimized
-];
-
-========== js\lab\lab-engines-v6.js ==========
-/**
- * js/lab/lab-engines-v6.js
- * ظ…ظˆطھظˆط±ظ‡ط§غŒ ط­ط±ظپظ‡â€Œط§غŒ v6 â€” ط¯ظ‚طھ ط³غŒع¯ظ†ط§ظ„ ظˆ ظ¾غŒط´â€Œط¨غŒظ†غŒ
- * غ±غ± CVD / Order Flow
- * غ±غ² VWAP Session
- * غ±غ³ Support/Resistance Magnet
- * غ±غ´ MTF Confluence
- * غ±غµ Pattern Similarity Forecast
- * غ±غ¶ Whale Detector
- * غ±غ· Bollinger Bands  ًں†•
- * غ±غ¸ Fibonacci Retracement  ًں†•
- */
-
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// helpers
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-function atrSeries(data, period = 14) {
-  const out = [];
-  let sum = 0;
-  for (let i = 0; i < data.length; i++) {
-    const tr = i === 0
-      ? data[i].high - data[i].low
-      : Math.max(
-          data[i].high - data[i].low,
-          Math.abs(data[i].high - data[i - 1].close),
-          Math.abs(data[i].low - data[i - 1].close)
-        );
-    if (i < period) {
-      sum += tr;
-      out.push(null);
-      if (i === period - 1) out[i] = sum / period;
-    } else {
-      out.push((out[i - 1] * (period - 1) + tr) / period);
-    }
-  }
-  return out;
-}
-
-function ema(arr, n) {
-  const k = 2 / (n + 1);
-  const o = [];
-  let e = null;
-  for (let i = 0; i < arr.length; i++) {
-    if (e == null) {
-      if (i < n - 1) { o.push(null); continue; }
-      let s = 0;
-      for (let j = i - n + 1; j <= i; j++) s += arr[j];
-      e = s / n;
-    } else e = arr[i] * k + e * (1 - k);
-    o.push(e);
-  }
-  return o;
-}
-
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// غ±غ±) CVD â€” Cumulative Volume Delta
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-export function engCVD(data) {
-  if (!data || data.length < 40) {
-    return { name: 'CVD/Flow', valid: false, dir: 0, prob: 0.5, detail: 'ط¯ط§ط¯ظ‡ ظ†ط§ع©ط§ظپغŒ' };
-  }
-  const hasVol = data.slice(-30).some(c => (c.volume || 0) > 0);
-  if (!hasVol) {
-    return { name: 'CVD/Flow', valid: false, dir: 0, prob: 0.5, detail: 'ط­ط¬ظ… ظ…ظˆط¬ظˆط¯ ظ†غŒط³طھ' };
-  }
-  const deltas = data.map(c => {
-    const body = c.close - c.open;
-    const range = Math.max(c.high - c.low, 1e-12);
-    const bodyRatio = body / range;
-    return (c.volume || 0) * bodyRatio;
-  });
-  const cvd = [];
-  let acc = 0;
-  for (let i = 0; i < deltas.length; i++) { acc += deltas[i]; cvd.push(acc); }
-  const n = cvd.length;
-  const win = 20;
-  const slope = (cvd[n - 1] - cvd[n - 1 - win]) / win;
-  const absVol = data.slice(-win).reduce((s, c) => s + (c.volume || 0), 0) / win || 1;
-  const normSlope = slope / absVol;
-  const priceSlope = (data[n - 1].close - data[n - 1 - win].close) / data[n - 1 - win].close;
-  let divergence = 0;
-  if (priceSlope > 0.002 && normSlope < -0.05) divergence = -0.35;
-  if (priceSlope < -0.002 && normSlope > 0.05) divergence = 0.35;
-  let dir = Math.max(-1, Math.min(1, normSlope * 4 + divergence));
-  const last = data[n - 1];
-  const avgV = absVol;
-  if ((last.volume || 0) > avgV * 1.5) {
-    const lastDelta = deltas[n - 1] / avgV;
-    dir = Math.max(-1, Math.min(1, dir * 0.6 + Math.sign(lastDelta) * Math.min(0.5, Math.abs(lastDelta) * 0.3)));
-  }
-  return {
-    name: 'CVD/Flow', valid: true, dir,
-    prob: Math.max(0.35, Math.min(0.78, 0.5 + dir * 0.3)),
-    detail: 'خ”cvd=' + normSlope.toFixed(3) +
-            (divergence ? (divergence > 0 ? ' آ· ظˆط§ع¯ط±ط§غŒغŒ طµط¹ظˆط¯غŒ' : ' آ· ظˆط§ع¯ط±ط§غŒغŒ ظ†ط²ظˆظ„غŒ') : '')
-  };
-}
-
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// غ±غ²) VWAP + ط§ظ†ط­ط±ط§ظپ ظ…ط¹غŒط§ط±
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-export function engVWAP(data) {
-  if (!data || data.length < 30) {
-    return { name: 'VWAP', valid: false, dir: 0, prob: 0.5, detail: 'ط¯ط§ط¯ظ‡ ظ†ط§ع©ط§ظپغŒ' };
-  }
-  let sumPV = 0, sumV = 0;
-  const typical = [];
-  for (let i = 0; i < data.length; i++) {
-    const tp = (data[i].high + data[i].low + data[i].close) / 3;
-    const v = data[i].volume || 1;
-    sumPV += tp * v;
-    sumV += v;
-    typical.push({ tp, vwap: sumV ? sumPV / sumV : tp });
-  }
-  const vwap = typical[typical.length - 1].vwap;
-  const price = data[data.length - 1].close;
-  let varSum = 0, wSum = 0;
-  for (let i = 0; i < data.length; i++) {
-    const v = data[i].volume || 1;
-    const d = typical[i].tp - typical[i].vwap;
-    varSum += v * d * d;
-    wSum += v;
-  }
-  const std = Math.sqrt(varSum / (wSum || 1)) || price * 0.001;
-  const z = (price - vwap) / std;
-  let dir = 0;
-  if (z > 2.0) dir = -0.55;
-  else if (z > 1.0) dir = -0.2;
-  else if (z < -2.0) dir = 0.55;
-  else if (z < -1.0) dir = 0.2;
-  else dir = Math.max(-0.35, Math.min(0.35, -z * 0.15 + (price > vwap ? 0.15 : -0.15)));
-  const vwap5 = typical[Math.max(0, typical.length - 6)].vwap;
-  const vwapSlope = (vwap - vwap5) / vwap5;
-  if (vwapSlope > 0.001) dir = Math.min(1, dir + 0.15);
-  if (vwapSlope < -0.001) dir = Math.max(-1, dir - 0.15);
-  return {
-    name: 'VWAP', valid: true,
-    dir: Math.max(-1, Math.min(1, dir)),
-    prob: Math.max(0.35, Math.min(0.78, 0.5 + dir * 0.28)),
-    detail: 'z=' + z.toFixed(2) + ' آ· دƒ=' + (std / price * 100).toFixed(2) + '%'
-  };
-}
-
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// غ±غ³) Support / Resistance Magnet
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-export function engSRLevels(data) {
-  if (!data || data.length < 50) {
-    return { name: 'S/R Levels', valid: false, dir: 0, prob: 0.5, detail: 'ط¯ط§ط¯ظ‡ ظ†ط§ع©ط§ظپغŒ' };
-  }
-  const n = data.length;
-  const price = data[n - 1].close;
-  const atr = atrSeries(data, 14);
-  const lastAtr = atr[n - 1] || price * 0.01;
-  const swing = 3;
-  const levels = [];
-  for (let i = swing; i < n - swing; i++) {
-    let isH = true, isL = true;
-    for (let j = i - swing; j <= i + swing; j++) {
-      if (j === i) continue;
-      if (data[j].high >= data[i].high) isH = false;
-      if (data[j].low <= data[i].low) isL = false;
-    }
-    if (isH) levels.push({ price: data[i].high, type: 'R', i });
-    if (isL) levels.push({ price: data[i].low, type: 'S', i });
-  }
-  levels.sort((a, b) => a.price - b.price);
-  const clusters = [];
-  for (const lv of levels) {
-    const last = clusters[clusters.length - 1];
-    if (last && Math.abs(last.price - lv.price) < lastAtr * 0.5) {
-      last.price = (last.price * last.n + lv.price) / (last.n + 1);
-      last.n++;
-      last.type = lv.type;
-    } else {
-      clusters.push({ price: lv.price, type: lv.type, n: 1 });
-    }
-  }
-  let nearestS = null, nearestR = null;
-  for (const c of clusters) {
-    if (c.price < price && (!nearestS || c.price > nearestS.price)) nearestS = c;
-    if (c.price > price && (!nearestR || c.price < nearestR.price)) nearestR = c;
-  }
-  let dir = 0;
-  let detail = 'ط®ظ†ط«غŒ';
-  const distS = nearestS ? (price - nearestS.price) / lastAtr : 99;
-  const distR = nearestR ? (nearestR.price - price) / lastAtr : 99;
-  if (distS < 0.8 && distS < distR) {
-    dir = 0.45 + Math.max(0, 0.3 - distS * 0.3);
-    detail = 'ظ†ط²ط¯غŒع© ط­ظ…ط§غŒطھ آ· d=' + distS.toFixed(2) + 'ATR';
-  } else if (distR < 0.8 && distR < distS) {
-    dir = -(0.45 + Math.max(0, 0.3 - distR * 0.3));
-    detail = 'ظ†ط²ط¯غŒع© ظ…ظ‚ط§ظˆظ…طھ آ· d=' + distR.toFixed(2) + 'ATR';
-  } else if (distS < distR) {
-    dir = 0.15; detail = 'ظپط¶ط§غŒ طھط§ R ط¨غŒط´طھط±';
-  } else if (distR < distS) {
-    dir = -0.15; detail = 'ظپط¶ط§غŒ طھط§ S ط¨غŒط´طھط±';
-  }
-  if (nearestR && data[n - 1].close > nearestR.price && data[n - 2].close <= nearestR.price) {
-    dir = 0.7; detail = 'ط´ع©ط³طھ ظ…ظ‚ط§ظˆظ…طھ';
-  }
-  if (nearestS && data[n - 1].close < nearestS.price && data[n - 2].close >= nearestS.price) {
-    dir = -0.7; detail = 'ط´ع©ط³طھ ط­ظ…ط§غŒطھ';
-  }
-  return {
-    name: 'S/R Levels', valid: true,
-    dir: Math.max(-1, Math.min(1, dir)),
-    prob: Math.max(0.35, Math.min(0.78, 0.5 + dir * 0.3)),
-    detail, meta: { nearestS, nearestR, atr: lastAtr }
-  };
-}
-
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// غ±غ´) MTF Confluence
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-export function engMTF(data) {
-  if (!data || data.length < 90) {
-    return { name: 'MTF Confluence', valid: false, dir: 0, prob: 0.5, detail: 'ط¯ط§ط¯ظ‡ ظ†ط§ع©ط§ظپغŒ' };
-  }
-  function trendScore(slice) {
-    if (!slice || slice.length < 20) return 0;
-    const closes = slice.map(c => c.close);
-    const e8 = ema(closes, 8);
-    const e21 = ema(closes, 21);
-    const i = closes.length - 1;
-    if (e8[i] == null || e21[i] == null) return 0;
-    let s = 0;
-    s += e8[i] > e21[i] ? 0.4 : -0.4;
-    s += closes[i] > e21[i] ? 0.3 : -0.3;
-    const ret = (closes[i] - closes[i - 10]) / closes[i - 10];
-    s += Math.max(-0.3, Math.min(0.3, ret / 0.02));
-    return Math.max(-1, Math.min(1, s));
-  }
-  function downsample(arr, factor) {
-    const o = [];
-    for (let i = 0; i < arr.length; i += factor) {
-      const chunk = arr.slice(i, i + factor);
-      if (!chunk.length) continue;
-      o.push({
-        open: chunk[0].open,
-        high: Math.max(...chunk.map(c => c.high)),
-        low: Math.min(...chunk.map(c => c.low)),
-        close: chunk[chunk.length - 1].close,
-        volume: chunk.reduce((s, c) => s + (c.volume || 0), 0)
-      });
-    }
-    return o;
-  }
-  const t1 = trendScore(data);
-  const t2 = trendScore(downsample(data, 3));
-  const t3 = trendScore(downsample(data, 6));
-  const dir = Math.max(-1, Math.min(1, t1 * 0.25 + t2 * 0.35 + t3 * 0.40));
-  const agree =
-    (Math.sign(t1) === Math.sign(dir) || Math.abs(t1) < 0.1 ? 1 : 0) +
-    (Math.sign(t2) === Math.sign(dir) || Math.abs(t2) < 0.1 ? 1 : 0) +
-    (Math.sign(t3) === Math.sign(dir) || Math.abs(t3) < 0.1 ? 1 : 0);
-  return {
-    name: 'MTF Confluence', valid: true, dir,
-    prob: Math.max(0.35, Math.min(0.8, 0.5 + dir * 0.28 + (agree - 1.5) * 0.05)),
-    detail: 'tf1=' + t1.toFixed(2) + ' tf3=' + t2.toFixed(2) + ' tf6=' + t3.toFixed(2) +
-            ' آ· طھظˆط§ظپظ‚ ' + agree + '/3'
-  };
-}
-
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// غ±غµ) Pattern Similarity
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-export function engPatternSim(data, horizon = 8) {
-  if (!data || data.length < 80) {
-    return { name: 'PatternSim', valid: false, dir: 0, prob: 0.5, detail: 'ط¯ط§ط¯ظ‡ ظ†ط§ع©ط§ظپغŒ', forecast: [] };
-  }
-  const n = data.length;
-  const lookback = 16;
-  const closes = data.map(c => c.close);
-  function patternAt(endIdx) {
-    const start = endIdx - lookback + 1;
-    if (start < 0) return null;
-    const slice = closes.slice(start, endIdx + 1);
-    const base = slice[0] || 1;
-    return slice.map(c => (c - base) / base);
-  }
-  const current = patternAt(n - 1);
-  if (!current) {
-    return { name: 'PatternSim', valid: false, dir: 0, prob: 0.5, detail: 'ط§ظ„ع¯ظˆ ظ†ط§ظ‚طµ', forecast: [] };
-  }
-  const matches = [];
-  for (let i = lookback; i < n - horizon - 2; i++) {
-    const pat = patternAt(i);
-    if (!pat) continue;
-    let dist = 0;
-    for (let k = 0; k < lookback; k++) {
-      const d = pat[k] - current[k];
-      dist += d * d;
-    }
-    dist = Math.sqrt(dist);
-    const futureRet = (closes[i + horizon] - closes[i]) / closes[i];
-    matches.push({ dist, futureRet, i });
-  }
-  matches.sort((a, b) => a.dist - b.dist);
-  const top = matches.slice(0, Math.min(12, matches.length));
-  if (!top.length) {
-    return { name: 'PatternSim', valid: false, dir: 0, prob: 0.5, detail: 'ط¨ط¯ظˆظ† طھط·ط¨غŒظ‚', forecast: [] };
-  }
-  let wSum = 0, retSum = 0;
-  top.forEach(m => {
-    const w = 1 / (m.dist + 1e-6);
-    wSum += w;
-    retSum += w * m.futureRet;
-  });
-  const expRet = retSum / wSum;
-  const dir = Math.max(-1, Math.min(1, expRet / 0.015));
-  const last = data[n - 1];
-  const st = (data[1] && data[0]) ? Math.max(60, data[1].time - data[0].time) : 900;
-  const forecast = [];
-  let px = last.close;
-  for (let h = 1; h <= horizon; h++) {
-    let pathSum = 0, pathW = 0;
-    top.forEach(m => {
-      const idx = m.i + h;
-      if (idx < n) {
-        const r = (closes[idx] - closes[m.i]) / closes[m.i];
-        const w = 1 / (m.dist + 1e-6);
-        pathSum += w * r;
-        pathW += w;
-      }
-    });
-    const r = pathW ? pathSum / pathW : expRet * (h / horizon);
-    const c = last.close * (1 + r);
-    const atrVal = Math.abs(c - px) * 0.35 + last.close * 0.0008;
-    const o = px;
-    const hi = Math.max(o, c) + atrVal * 0.35;
-    const lo = Math.min(o, c) - atrVal * 0.35;
-    forecast.push({
-      time: last.time + h * st,
-      open: +o.toFixed(8),
-      high: +hi.toFixed(8),
-      low: +lo.toFixed(8),
-      close: +c.toFixed(8)
-    });
-    px = c;
-  }
-  const upHits = top.filter(m => m.futureRet > 0).length;
-  const acc = upHits / top.length;
-  const confAcc = dir > 0 ? acc : (1 - acc);
-  return {
-    name: 'PatternSim', valid: true, dir,
-    prob: Math.max(0.38, Math.min(0.78, 0.5 + dir * 0.25 + (confAcc - 0.5) * 0.2)),
-    detail: 'matches=' + top.length + ' آ· E[r]=' + (expRet * 100).toFixed(2) +
-            '% آ· hit=' + Math.round(confAcc * 100) + '%',
-    forecast
-  };
-}
-
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// غ±غ¶) Whale Detector
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-export function engWhale(data) {
-  if (!data || data.length < 40) {
-    return { name: 'ظ†ظ‡ظ†ع¯ / Whale', valid: false, dir: 0, prob: 0.5, detail: 'ط¯ط§ط¯ظ‡ ظ†ط§ع©ط§ظپغŒ' };
-  }
-  const n = data.length;
-  const look = Math.min(60, n);
-  const base = data.slice(n - look);
-  const vols = base.map(c => Math.max(0, c.volume || 0));
-  const sorted = vols.slice().sort((a, b) => a - b);
-  const medVol = sorted[Math.floor(sorted.length / 2)] || 1;
-  const meanVol = vols.reduce((a, b) => a + b, 0) / vols.length || 1;
-  let varSum = 0;
-  for (let i = 0; i < vols.length; i++) {
-    const d = vols[i] - meanVol;
-    varSum += d * d;
-  }
-  const stdVol = Math.sqrt(varSum / vols.length) || meanVol * 0.3;
-  let atrSum = 0, atrN = 0;
-  for (let i = Math.max(1, n - 20); i < n; i++) {
-    atrSum += Math.max(
-      data[i].high - data[i].low,
-      Math.abs(data[i].high - data[i - 1].close),
-      Math.abs(data[i].low - data[i - 1].close)
-    );
-    atrN++;
-  }
-  const atr = atrN ? atrSum / atrN : data[n - 1].close * 0.005;
-  function splitVol(c) {
-    const range = Math.max(c.high - c.low, 1e-12);
-    const v = c.volume || 0;
-    const buyFrac = Math.max(0.05, Math.min(0.95, (c.close - c.low) / range));
-    return { buy: v * buyFrac, sell: v * (1 - buyFrac), range, body: c.close - c.open };
-  }
-  let score = 0;
-  let confBoost = 0;
-  const events = [];
-  const lookback = Math.min(8, n - 1);
-  for (let k = 0; k < lookback; k++) {
-    const i = n - 1 - k;
-    if (i < 1) continue;
-    const c = data[i];
-    const v = c.volume || 0;
-    if (v <= 0) continue;
-    const rvol = v / medVol;
-    const z = (v - meanVol) / stdVol;
-    const ageDecay = Math.exp(-0.22 * k);
-    if (z < 1.45 && rvol < 1.85) continue;
-    const { buy, sell, range, body } = splitVol(c);
-    const bodyAbs = Math.abs(body);
-    const bodyRatio = bodyAbs / Math.max(range, 1e-12);
-    const atrRatio = range / Math.max(atr, 1e-12);
-    const spikeStr = Math.min(1.4, Math.max(0, (z - 1.5) / 3) * 0.6 + Math.max(0, (rvol - 2) / 4) * 0.5);
-    if (bodyRatio >= 0.45 && atrRatio >= 0.85) {
-      const dirSign = body >= 0 ? 1 : -1;
-      const w = spikeStr * (0.7 + bodyRatio * 0.5) * ageDecay;
-      score += dirSign * w * 0.55;
-      confBoost += w * 0.15;
-      if (k <= 2) {
-        events.push((dirSign > 0 ? 'ًںں¢ ط¶ط±ط¨ظ‡' : 'ًں”´ ط¶ط±ط¨ظ‡') + ' RVOLأ—' + rvol.toFixed(1) + ' z=' + z.toFixed(1));
-      }
-    } else if (bodyRatio <= 0.28 && atrRatio >= 0.6) {
-      const mid = (c.high + c.low) / 2;
-      const absorbDir = c.close >= mid ? 1 : -1;
-      const w = spikeStr * 0.7 * ageDecay;
-      score += absorbDir * w * 0.4;
-      confBoost += w * 0.1;
-      if (k <= 2) {
-        events.push((absorbDir > 0 ? 'ًںں¢ ط¬ط°ط¨' : 'ًں”´ ط¬ط°ط¨') + ' RVOLأ—' + rvol.toFixed(1));
-      }
-    } else {
-      const delta = buy - sell;
-      const dirSign = delta >= 0 ? 1 : -1;
-      const w = spikeStr * 0.45 * ageDecay;
-      score += dirSign * w * 0.35;
-      if (k === 0 && rvol >= 3) {
-        events.push((dirSign > 0 ? 'ًںں¢' : 'ًں”´') + ' volأ—' + rvol.toFixed(1));
-      }
-    }
-  }
-  let deltaSum = 0, volSum = 0;
-  for (let i = n - lookback; i < n; i++) {
-    if (i < 0) continue;
-    const s = splitVol(data[i]);
-    deltaSum += s.buy - s.sell;
-    volSum += (data[i].volume || 0);
-  }
-  if (volSum > 0) {
-    const deltaNorm = deltaSum / volSum;
-    if (Math.abs(deltaNorm) > 0.18) {
-      score += Math.max(-1, Math.min(1, deltaNorm * 1.4)) * 0.25;
-      if (Math.abs(deltaNorm) > 0.28) {
-        events.push((deltaNorm > 0 ? 'خ”ط®ط±غŒط¯' : 'خ”ظپط±ظˆط´') + ' ' + (deltaNorm * 100).toFixed(0) + '%');
-      }
-    }
-  }
-  const last = data[n - 1];
-  const lastRvol = (last.volume || 0) / medVol;
-  let localHi = last.high, localLo = last.low;
-  for (let i = n - 15; i < n; i++) {
-    if (i < 0) continue;
-    if (data[i].high > localHi) localHi = data[i].high;
-    if (data[i].low < localLo) localLo = data[i].low;
-  }
-  if (lastRvol >= 2.5) {
-    const nearHigh = last.high >= localHi * 0.998;
-    const nearLow = last.low <= localLo * 1.002;
-    if (nearHigh && last.close < last.open) {
-      score -= 0.35;
-      events.push('âڑ، climax ظپط±ظˆط´ ط³ظ‚ظپ');
-      confBoost += 0.12;
-    } else if (nearLow && last.close > last.open) {
-      score += 0.35;
-      events.push('âڑ، climax ط®ط±غŒط¯ ع©ظپ');
-      confBoost += 0.12;
-    }
-  }
-  let runBuy = 0, runSell = 0;
-  for (let i = n - 1; i >= n - 6 && i >= 0; i--) {
-    const s = splitVol(data[i]);
-    if ((data[i].volume || 0) < medVol * 0.85) break;
-    if (s.buy > s.sell * 1.08) {
-      if (runSell > 0) break;
-      runBuy++;
-    } else if (s.sell > s.buy * 1.08) {
-      if (runBuy > 0) break;
-      runSell++;
-    } else break;
-  }
-  if (runBuy >= 3) {
-    score += Math.min(0.4, runBuy * 0.1);
-    events.push('ط§ظ†ط¨ط§ط´طھأ—' + runBuy);
-  }
-  if (runSell >= 3) {
-    score -= Math.min(0.4, runSell * 0.1);
-    events.push('طھظˆط²غŒط¹أ—' + runSell);
-  }
-  const lastRange = last.high - last.low;
-  if (lastRange > atr * 1.8 && lastRvol >= 1.6) {
-    const shockDir = last.close >= last.open ? 1 : -1;
-    const mag = Math.min(0.45, (lastRange / atr - 1.5) * 0.2 + (lastRvol - 1.5) * 0.08);
-    score += shockDir * mag;
-    events.push('âڑ، ط´ظˆع© ' + (shockDir > 0 ? 'طµط¹ظˆط¯غŒ' : 'ظ†ط²ظˆظ„غŒ') + ' أ—' + (lastRange / atr).toFixed(1) + 'ATR');
-    confBoost += 0.1;
-  }
-  try {
-    const Sref = (typeof window !== 'undefined' && window.S) ? window.S : null;
-    if (Sref && typeof Sref.obImbalance === 'number' &&
-        Sref.obUpdatedAt && (Date.now() - Sref.obUpdatedAt) < 15000) {
-      const imb = Sref.obImbalance;
-      if (Math.abs(imb) >= 0.22) {
-        score += Math.max(-1, Math.min(1, imb * 1.2)) * 0.3;
-        events.push((imb > 0 ? 'ًں“ک bidâ†‘' : 'ًں“• askâ†‘') + ' ' + (Math.abs(imb) * 100).toFixed(0) + '%');
-        confBoost += 0.08;
-      }
-    }
-  } catch (e) {}
-  score = Math.max(-1, Math.min(1, score));
-  const active = Math.abs(score) >= 0.16 || events.length >= 1;
-  const absScore = Math.abs(score);
-  const prob = active
-    ? Math.max(0.48, Math.min(0.85, 0.5 + absScore * 0.32 + confBoost * 0.25))
-    : 0.5;
-  const sideLabel = score > 0.12 ? 'ط®ط±غŒط¯/طµط¹ظˆط¯غŒ' : score < -0.12 ? 'ظپط±ظˆط´/ظ†ط²ظˆظ„غŒ' : 'ط®ظ†ط«غŒ';
-  const pctLabel = Math.round(Math.min(99, Math.abs(score) * 100));
-  const head = active ? (sideLabel + ' ' + pctLabel + '%') : 'ط¢ط±ط§ظ…';
-  return {
-    name: 'ظ†ظ‡ظ†ع¯ / Whale', valid: active,
-    dir: active ? score : 0, prob,
-    detail: active
-      ? (head + (events.length ? ' آ· ' + events.slice(0, 3).join(' آ· ') : ''))
-      : ('ط¢ط±ط§ظ… آ· medVol=' + (medVol >= 1 ? medVol.toFixed(0) : medVol.toFixed(3))),
-    whale: active, whaleScore: score, events,
-    metrics: { medVol, meanVol, lastRvol: +lastRvol.toFixed(2), atr: +atr.toFixed(4) }
-  };
-}
-
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// غ±غ·) ًں†• Bollinger Bands
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-export function engBollinger(data) {
-  if (!data || data.length < 30) {
-    return { name: 'Bollinger', valid: false, dir: 0, prob: 0.5, detail: 'ط¯ط§ط¯ظ‡ ظ†ط§ع©ط§ظپغŒ' };
-  }
-  const period = 20, mult = 2.0;
-  const closes = data.map(c => c.close);
-  const n = closes.length;
-  const sma = [], std = [];
-  for (let i = 0; i < n; i++) {
-    if (i < period - 1) { sma.push(null); std.push(null); continue; }
-    let sum = 0;
-    for (let j = i - period + 1; j <= i; j++) sum += closes[j];
-    const mean = sum / period;
-    sma.push(mean);
-    let sumSq = 0;
-    for (let j = i - period + 1; j <= i; j++) sumSq += (closes[j] - mean) ** 2;
-    std.push(Math.sqrt(sumSq / period));
-  }
-  const i = n - 1;
-  if (sma[i] == null || std[i] == null) {
-    return { name: 'Bollinger', valid: false, dir: 0, prob: 0.5, detail: 'SMA/Std طµظپط±' };
-  }
-  const upper = sma[i] + mult * std[i];
-  const lower = sma[i] - mult * std[i];
-  const price = closes[i];
-  const bbPos = (price - lower) / (upper - lower || 1e-9);
-  const bandwidth = (upper - lower) / (sma[i] || 1);
-  let dir = 0, prob = 0.5, detail = '';
-  if (bbPos > 0.95) { dir = -0.45; prob = 0.62; detail = 'ط¨ط§ظ†ط¯ ط¨ط§ظ„ط§ آ· ط§ط­طھظ…ط§ظ„ ط¨ط±ع¯ط´طھ'; }
-  else if (bbPos < 0.05) { dir = 0.45; prob = 0.62; detail = 'ط¨ط§ظ†ط¯ ظ¾ط§غŒغŒظ† آ· ط§ط­طھظ…ط§ظ„ ط¨ط±ع¯ط´طھ'; }
-  else if (bbPos > 0.75) { dir = -0.20; prob = 0.55; detail = 'ظ†ط²ط¯غŒع© ط¨ط§ظ„ط§'; }
-  else if (bbPos < 0.25) { dir = 0.20; prob = 0.55; detail = 'ظ†ط²ط¯غŒع© ظ¾ط§غŒغŒظ†'; }
-  else { dir = 0; prob = 0.5; detail = 'ط¯ط§ط®ظ„ ط¨ط§ظ†ط¯ آ· ط®ظ†ط«غŒ'; }
-  if (bandwidth < 0.02 && Math.abs(dir) < 0.1) detail += ' آ· Squeeze';
-  return {
-    name: 'Bollinger', valid: true,
-    dir: Math.max(-1, Math.min(1, dir)),
-    prob: Math.max(0.35, Math.min(0.75, prob)),
-    detail: detail + ' آ· BB%=' + bbPos.toFixed(2) + ' آ· BW=' + (bandwidth * 100).toFixed(1) + '%',
-    bbPos, upper, lower, bandwidth
-  };
-}
-
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// غ±غ¸) ًں†• Fibonacci Retracement
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-export function engFibonacci(data) {
-  if (!data || data.length < 60) {
-    return { name: 'Fibonacci', valid: false, dir: 0, prob: 0.5, detail: 'ط¯ط§ط¯ظ‡ ظ†ط§ع©ط§ظپغŒ' };
-  }
-  const n = data.length, swing = 5;
-  let lastHigh = null, lastLow = null;
-  for (let i = n - 1; i >= Math.max(0, n - 120); i--) {
-    let isH = true, isL = true;
-    for (let j = i - swing; j <= Math.min(n - 1, i + swing); j++) {
-      if (j === i) continue;
-      if (data[j].high >= data[i].high) isH = false;
-      if (data[j].low <= data[i].low) isL = false;
-    }
-    if (isH && !lastHigh) lastHigh = { i, price: data[i].high };
-    if (isL && !lastLow) lastLow = { i, price: data[i].low };
-    if (lastHigh && lastLow) break;
-  }
-  if (!lastHigh || !lastLow) {
-    return { name: 'Fibonacci', valid: false, dir: 0, prob: 0.5, detail: 'swing غŒط§ظپطھ ظ†ط´ط¯' };
-  }
-  const price = data[n - 1].close;
-  const isUpTrend = lastHigh.i > lastLow.i;
-  const diff = Math.abs(lastHigh.price - lastLow.price);
-  if (diff < 1e-9) {
-    return { name: 'Fibonacci', valid: false, dir: 0, prob: 0.5, detail: 'swing طµظپط±' };
-  }
-  const levels = {};
-  const fibLevels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
-  fibLevels.forEach(lvl => {
-    levels[lvl] = isUpTrend
-      ? lastHigh.price - diff * lvl
-      : lastLow.price + diff * lvl;
-  });
-  let dir = 0, prob = 0.5, detail = '';
-  const fibPos = isUpTrend
-    ? (lastHigh.price - price) / diff
-    : (price - lastLow.price) / diff;
-  if (fibPos > 0.2 && fibPos < 0.4) {
-    dir = isUpTrend ? 0.65 : -0.65; prob = 0.68; detail = 'ط§طµظ„ط§ط­ 0.382 آ· ظˆط±ظˆط¯ ظ¾ظˆظ„ط¨ع©';
-  } else if (fibPos >= 0.4 && fibPos < 0.55) {
-    dir = isUpTrend ? 0.55 : -0.55; prob = 0.62; detail = 'ط§طµظ„ط§ط­ 0.5 آ· ظ…غŒط§ظ†â€Œط±ط§ظ‡';
-  } else if (fibPos >= 0.55 && fibPos < 0.68) {
-    dir = isUpTrend ? 0.70 : -0.70; prob = 0.72; detail = 'ط§طµظ„ط§ط­ 0.618 آ· ط·ظ„ط§غŒغŒ';
-  } else if (fibPos >= 0.68 && fibPos < 0.82) {
-    dir = isUpTrend ? 0.40 : -0.40; prob = 0.58; detail = 'ط§طµظ„ط§ط­ 0.786 آ· ط¢ط®ط±غŒظ† ظپط±طµطھ';
-  } else if (fibPos < 0.1) {
-    dir = isUpTrend ? 0.25 : -0.25; prob = 0.55; detail = 'ظ†ط²ط¯غŒع© High آ· ط§ط¯ط§ظ…ظ‡ ط±ظˆظ†ط¯';
-  } else {
-    dir = 0; prob = 0.5; detail = 'ط®ط§ط±ط¬ ط§ط² ط³ط·ظˆط­ ظپغŒط¨ظˆظ†ط§ع†غŒ';
-  }
-  return {
-    name: 'Fibonacci', valid: true,
-    dir: Math.max(-1, Math.min(1, dir)),
-    prob: Math.max(0.35, Math.min(0.78, prob)),
-    detail: detail + ' آ· fib=' + fibPos.toFixed(2) + ' آ· ' + (isUpTrend ? 'طµط¹ظˆط¯غŒ' : 'ظ†ط²ظˆظ„غŒ'),
-    fibPos, levels, isUpTrend
-  };
-}
-
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-// ًں“¦ Export ظ†ظ‡ط§غŒغŒ
-// â•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گâ•گ
-export const enginesV6 = [
-  engCVD,
-  engVWAP,
-  engSRLevels,
-  engMTF,
-  engPatternSim,
-  engWhale,
-  engBollinger,   // ًں†•
-  engFibonacci    // ًں†•
-];
-
-========== js\lab\lab-forecast-v6.js ==========
-/**
- * js/lab/lab-forecast-v6.js
- * ظ¾غŒط´â€Œط¨غŒظ†غŒ ظˆط§ظ‚ط¹â€Œع¯ط±ط§غŒط§ظ†ظ‡ + ط¨ط§ظ†ط¯ ط§ط·ظ…غŒظ†ط§ظ† + ظˆط²ظ†â€Œط¯ظ‡غŒ walk-forward
- */
-
-/**
- * Walk-forward ع©ظˆطھط§ظ‡ ط¨ط±ط§غŒ ظ‡ط± ظ…ظˆطھظˆط± â†’ ظˆط²ظ† ظ¾ظˆغŒط§
- * acc ظ†ط²ط¯غŒع© 0.5 = ظˆط²ظ† ظ¾ط§غŒظ‡طŒ ط¨ط§ظ„ط§طھط± = ظˆط²ظ† ط¨غŒط´طھط±
- */
-export function computeEngineWeights(data, engineFns, opts = {}) {
-  const weights = {};
-  if (!data || data.length < 80) return weights;
-
-  const horizon = opts.horizon || 1; // ط¬ظ‡طھ ع©ظ†ط¯ظ„ ط¨ط¹ط¯غŒ
-  const start = Math.max(50, data.length - 60);
-  const minSamples = 8;
-
-  for (const item of engineFns) {
-    const name = item.name;
-    const fn = item.fn;
-    let hits = 0, total = 0;
-
-    for (let i = start; i < data.length - horizon; i++) {
-      try {
-        const win = data.slice(0, i + 1);
-        const r = fn.length > 1 ? fn(win, 8) : fn(win);
-        if (!r || !r.valid || Math.abs(r.dir) < 0.12) continue;
-        const predUp = r.dir > 0;
-        const actual = data[i + horizon].close > data[i].close;
-        total++;
-        if (predUp === actual) hits++;
-      } catch (e) { /* skip */ }
-    }
-
-    if (total >= minSamples) {
-      const acc = hits / total;
-      // ظˆط²ظ†: 0.5 â†’ 0.7 طŒ 0.65 â†’ 1.4 طŒ 0.4 â†’ 0.45
-      const w = Math.max(0.4, Math.min(1.6, 0.5 + (acc - 0.5) * 3.5));
-      weights[name] = { acc, samples: total, weight: w };
-    } else {
-      weights[name] = { acc: 0.5, samples: total, weight: 1.0 };
-    }
-  }
-
-  return weights;
-}
-
-/**
- * ط³ط§ط®طھ ط¨ط§ظ†ط¯ ط§ط·ظ…غŒظ†ط§ظ† upper/lower ط§ط² forecast ظ…ط±ع©ط²غŒ
- * ط¹ط±ط¶ ط¨ط§ظ†ط¯ ط¨ط§ ATR ظˆ ط¹ط¯ظ…â€Œظ‚ط·ط¹غŒطھ (1 - confidence) ط±ط´ط¯ ظ…غŒâ€Œع©ظ†ط¯
- */
-export function buildConfidenceBands(forecast, data, confidenceScore) {
-  if (!forecast || !forecast.length || !data || !data.length) {
-    return { upper: [], lower: [], mid: forecast || [] };
-  }
-
-  // ATR ط§ط®غŒط±
-  let atrSum = 0;
-  const n = data.length;
-  const atrN = Math.min(14, n - 1);
-  for (let i = n - atrN; i < n; i++) {
-    if (i < 1) continue;
-    atrSum += Math.max(
-      data[i].high - data[i].low,
-      Math.abs(data[i].high - data[i - 1].close),
-      Math.abs(data[i].low - data[i - 1].close)
-    );
-  }
-  const atr = atrSum / atrN || data[n - 1].close * 0.008;
-
-  // conf 0..100 â†’ uncertainty 0.35..1.2
-  const conf = Math.max(0, Math.min(100, confidenceScore || 50));
-  const uncertainty = 0.35 + (1 - conf / 100) * 0.85;
-
-  const upper = [];
-  const lower = [];
-  const mid = [];
-
-  for (let i = 0; i < forecast.length; i++) {
-    const f = forecast[i];
-    // ط¨ط§ظ†ط¯ ط¨ط§ ط§ظپظ‚ ط¨ط§ط² ظ…غŒâ€Œط´ظˆط¯ (âˆڑt)
-    const expand = Math.sqrt(i + 1) * uncertainty;
-    const half = atr * 0.55 * expand;
-
-    const midClose = f.close;
-    upper.push({
-      time: f.time,
-      value: +(midClose + half).toFixed(8)
-    });
-    lower.push({
-      time: f.time,
-      value: +(midClose - half).toFixed(8)
-    });
-    mid.push({ ...f });
-  }
-
-  return { upper, lower, mid, atr, uncertainty };
-}
-
-/**
- * ظ¾غŒط´â€Œط¨غŒظ†غŒ ع†ظ†ط¯ظ…ط³غŒط±ظ‡ ظˆط§ظ‚ط¹â€Œع¯ط±ط§غŒط§ظ†ظ‡
- * - ظ…ط³غŒط± ظ…ط±ع©ط²غŒ ط§ط² Lab forecast
- * - غ³ ظ…ط³غŒط± ع©ظ…ع©غŒ ط¨ط§ ظ†ظˆغŒط² ع©ظ†طھط±ظ„â€Œط´ط¯ظ‡ â†’ ظ…غŒط§ظ†ع¯غŒظ†
- * - ط¬ط°ط¨ ط¨ظ‡ S/R ط§ع¯ط± ظ†ط²ط¯غŒع© ط¨ط§ط´ط¯
- * - decay drift ط¨ط§ ط§ظپظ‚
- */
-export function refineForecastRealistic(baseForecast, data, opts = {}) {
-  // Order Flow soft bias on path direction
-  try {
-    const of = opts.ofFeatures || (typeof window !== 'undefined' && window.S && window.S.ofFeatures);
-    if (of && typeof of.ofBias === 'number' && Math.abs(of.ofBias) > 0.05) {
-      const d0 = Number(opts.dir) || 0;
-      opts = Object.assign({}, opts, {
-        dir: Math.max(-1, Math.min(1, d0 * 0.75 + of.ofBias * 0.25))
-      });
-    } else if (of && of.ofSignal === 'BUY') {
-      opts = Object.assign({}, opts, { dir: Math.max(Number(opts.dir) || 0, 0.15) });
-    } else if (of && of.ofSignal === 'SELL') {
-      opts = Object.assign({}, opts, { dir: Math.min(Number(opts.dir) || 0, -0.15) });
-    }
-  } catch (_e) {}
-
-  if (!baseForecast || !baseForecast.length || !data || data.length < 20) {
-    return baseForecast || [];
-  }
-
-  const last = data[data.length - 1];
-  const dir = opts.dir || 0;
-  const strength = Math.min(1, Math.abs(dir));
-  const conf = opts.confidence || 50;
-
-  // ATR + ط±عکغŒظ… ظ†ظˆط³ط§ظ† (ط¨ط±ط§غŒ ظ†ظˆط³ط§ظ†ط§طھ ط¨ط²ط±ع¯)
-  let atrSum = 0;
-  for (let i = Math.max(1, data.length - 14); i < data.length; i++) {
-    atrSum += Math.max(
-      data[i].high - data[i].low,
-      Math.abs(data[i].high - data[i - 1].close),
-      Math.abs(data[i].low - data[i - 1].close)
-    );
-  }
-  const atr = atrSum / 14 || last.close * 0.008;
-
-  // ATR ع©ظˆطھط§ظ‡ vs ط¨ظ„ظ†ط¯ â†’ ط±عکغŒظ… ظ¾ط±ظ†ظˆط³ط§ظ†
-  let atrShort = 0, atrLong = 0, ns = 0, nl = 0;
-  for (let i = Math.max(1, data.length - 5); i < data.length; i++) {
-    atrShort += Math.max(data[i].high - data[i].low, 1e-12); ns++;
-  }
-  for (let i = Math.max(1, data.length - 30); i < data.length; i++) {
-    atrLong += Math.max(data[i].high - data[i].low, 1e-12); nl++;
-  }
-  atrShort = ns ? atrShort / ns : atr;
-  atrLong = nl ? atrLong / nl : atr;
-  const volExpand = atrLong > 0 ? atrShort / atrLong : 1; // >1.3 = ط§ظ†ط¨ط³ط§ط· ظ†ظˆط³ط§ظ†
-  const highVol = volExpand >= 1.25 || atr > last.close * 0.012;
-  // ط§ط³ظ¾ط§غŒع© ط­ط¬ظ… ط§ط®غŒط±
-  const vols = data.slice(-20).map(c => c.volume || 0);
-  const avgV = vols.reduce((a, b) => a + b, 0) / (vols.length || 1) || 1;
-  const lastVolRatio = (last.volume || 0) / avgV;
-  const whaleVol = lastVolRatio >= 2.2;
-
-  // ظ†ط²ط¯غŒع©â€Œطھط±غŒظ† S/R ط³ط§ط¯ظ‡ ط§ط² swing
-  let support = null, resist = null;
-  const swing = 3;
-  for (let i = swing; i < data.length - 1; i++) {
-    let isL = true, isH = true;
-    for (let j = i - swing; j <= Math.min(data.length - 1, i + swing); j++) {
-      if (j === i) continue;
-      if (data[j].low <= data[i].low) isL = false;
-      if (data[j].high >= data[i].high) isH = false;
-    }
-    if (isL && data[i].low < last.close) support = data[i].low;
-    if (isH && data[i].high > last.close) resist = resist == null ? data[i].high : Math.min(resist, data[i].high);
-  }
-
-  // ظ…غŒط§ظ†ع¯غŒظ† ع†ظ†ط¯ ظ…ط³غŒط±: base + ع©ظ…غŒ ظ†ظˆغŒط²
-  const paths = 5;
-  const pathCloses = baseForecast.map(() => []);
-
-  let seed = ((last.time || 1) ^ Math.floor(last.close * 100) ^ Math.floor(conf)) >>> 0;
-  const rnd = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-
-  for (let p = 0; p < paths; p++) {
-    let px = last.close;
-    for (let i = 0; i < baseForecast.length; i++) {
-      const target = baseForecast[i].close;
-      const decay = Math.exp(-0.04 * i);
-      // pull ط¨ظ‡ ظ…ط³غŒط± ظ¾ط§غŒظ‡ + ظ†ظˆغŒط² ع©ظˆع†ع© ظ…طھظ†ط§ط³ط¨ ط¨ط§ (1-conf)
-      const noiseScale = (1 - conf / 100) * 0.35 + 0.08;
-      const noise = (rnd() - 0.5) * 2 * atr * noiseScale * decay;
-      let c = px * 0.25 + target * 0.75 + noise;
-
-      // ط¢ظ‡ظ†â€Œط±ط¨ط§غŒ S/R
-      if (support && Math.abs(c - support) < atr * 0.8 && c < px) {
-        c = c * 0.7 + support * 0.3; // ط¨ط±ع¯ط´طھ ط§ط² ط­ظ…ط§غŒطھ
-      }
-      if (resist && Math.abs(c - resist) < atr * 0.8 && c > px) {
-        c = c * 0.7 + resist * 0.3;
-      }
-
-      // ظ…ط­ط¯ظˆط¯غŒطھ ط­ط±ع©طھ غŒع© ع©ظ†ط¯ظ„ â€” ط¯ط± ط±عکغŒظ… ظ¾ط±ظ†ظˆط³ط§ظ† / ظ†ظ‡ظ†ع¯ ط¨ط§ط²طھط±
-      const volBoost = highVol ? 1.55 : 1;
-      const whaleBoost = whaleVol ? 1.35 : 1;
-      const maxStep = atr * (0.9 + strength * 0.55) * volBoost * whaleBoost;
-      if (c > px + maxStep) c = px + maxStep;
-      if (c < px - maxStep) c = px - maxStep;
-
-      pathCloses[i].push(c);
-      px = c;
-    }
-  }
-
-  // â”€â”€ ظ‚ط§ظ„ط¨â€Œظ‡ط§غŒ ظ‡ظ†ط¯ط³غŒ ط§ط² ع©ظ†ط¯ظ„â€Œظ‡ط§غŒ طھط§ط±غŒط®غŒ (ط¨ط¯ظ†ظ‡ + ط³ط§غŒظ‡ ط¨ط§ظ„ط§/ظ¾ط§غŒغŒظ†) â”€â”€
-  const templates = [];
-  const look = Math.min(60, data.length);
-  for (let i = data.length - look; i < data.length; i++) {
-    const c = data[i];
-    const tr = Math.max(c.high - c.low, atr * 0.15);
-    if (tr <= 0) continue;
-    const body = Math.abs(c.close - c.open);
-    templates.push({
-      bull: c.close >= c.open,
-      bodyRatio: Math.max(0.12, Math.min(0.85, body / tr)),
-      upRatio: Math.max(0.02, (c.high - Math.max(c.open, c.close)) / tr),
-      dnRatio: Math.max(0.02, (Math.min(c.open, c.close) - c.low) / tr),
-      tr
-    });
-  }
-  if (!templates.length) {
-    templates.push({ bull: true, bodyRatio: 0.45, upRatio: 0.25, dnRatio: 0.25, tr: atr });
-  }
-
-  const trsSorted = templates.map(t => t.tr).sort((a, b) => a - b);
-  const pct = (p) => {
-    if (!trsSorted.length) return atr;
-    const idx = Math.min(trsSorted.length - 1, Math.max(0, Math.floor(p * (trsSorted.length - 1))));
-    return trsSorted[idx] || atr;
-  };
-  const medTR = pct(0.5);
-  const p30TR = pct(0.30);  // ع©ظپ ط·ط¨غŒط¹غŒ ط¯ط§ظ…ظ†ظ‡
-  const p70TR = pct(0.70);  // ط¯ط§ظ…ظ†ظ‡ ظ…ط¹ظ…ظˆظ„ ط¨ط§ظ„ط§
-  const p90TR = pct(0.90);  // ط¯ط§ظ…ظ†ظ‡ ط¨ط²ط±ع¯ طھط§ط±غŒط®غŒ
-
-  // ط¯ط§ظ…ظ†ظ‡ ط§ط®غŒط± (غµ ع©ظ†ط¯ظ„) â€” ط§ع¯ط± ط´ظˆع© طھط§ط²ظ‡ ط±ط® ط¯ط§ط¯ظ‡طŒ ظ¾غŒط´â€Œط¨غŒظ†غŒ ظ‡ظ… ط¨ط²ط±ع¯ ط¨ط§ط´ط¯
-  let recentTR = 0;
-  for (let i = Math.max(0, data.length - 5); i < data.length; i++) {
-    recentTR = Math.max(recentTR, data[i].high - data[i].low);
-  }
-  if (recentTR < atr) recentTR = atr;
-
-  // ط³ط§ط®طھ ع©ظ†ط¯ظ„ ظ†ظ‡ط§غŒغŒ â€” OHLC ع©ط§ظ…ظ„ ظˆ ط·ط¨غŒط¹غŒ ظ…ط«ظ„ طھط§ط±غŒط®غŒ
-  const out = [];
-  let prev = last.close;
-  for (let i = 0; i < baseForecast.length; i++) {
-    const arr = pathCloses[i].slice().sort((a, b) => a - b);
-    const mid = arr[Math.floor(arr.length / 2)];
-    const o = prev;
-    let c = mid;
-    const isBull = c >= o;
-
-    // ط§ظ†طھط®ط§ط¨ ظ‚ط§ظ„ط¨ ظ‡ظ…â€Œط¬ظ‡طھ ط§ط² طھط§ط±غŒط®
-    let pool = templates.filter(t => t.bull === isBull);
-    if (pool.length < 2) pool = templates;
-    const tpl = pool[Math.floor(rnd() * pool.length)];
-
-    // â”€â”€ ط¯ط§ظ…ظ†ظ‡ ظˆط§ظ‚ط¹غŒ: طھط±ع©غŒط¨ ظ…غŒط§ظ†ظ‡ طھط§ط±غŒط®غŒ + ATR + ط´ظˆع© ط§ط®غŒط± â”€â”€
-    const regimeScale = highVol ? (1.2 + Math.min(0.85, (volExpand - 1) * 0.9)) : 1;
-    const whaleScale = whaleVol ? 1.3 : 1;
-    // ظ†ظ…ظˆظ†ظ‡â€Œع¯غŒط±غŒ ط§ط² طھظˆط²غŒط¹ ظˆط§ظ‚ط¹غŒ TR (ظ†ظ‡ ظپظ‚ط· ظ…غŒط§ظ†ظ‡)
-    const sampleTR = p30TR + rnd() * (p70TR - p30TR + 1e-12);
-    let tr = sampleTR * (0.95 + rnd() * 0.35) * regimeScale * whaleScale;
-    // ط§ع¯ط± ط­ط±ع©طھ close ط¨ط²ط±ع¯ ط§ط³طھطŒ ط¯ط§ظ…ظ†ظ‡ ط±ط§ ط­ط¯ط§ظ‚ظ„ ط¨ظ‡ ط§ظ†ط¯ط§ط²ظ‡ ط­ط±ع©طھ ع©ظ†
-    const move = Math.abs(c - o);
-    if (move > tr * 0.7) tr = Math.max(tr, move / Math.max(0.28, tpl.bodyRatio * 0.9));
-    // ط¨ط¹ط¯ ط§ط² ط´ظˆع© ط§ط®غŒط±: ط¯ط§ظ…ظ†ظ‡â€Œظ‡ط§ ظ†ط²ط¯غŒع© ط¨ظ‡ recentTR
-    if (recentTR > medTR * 1.4) {
-      tr = Math.max(tr, recentTR * (0.55 + rnd() * 0.45));
-    }
-    // ط¨ط¹ط¶غŒ ع©ظ†ط¯ظ„â€Œظ‡ط§ (â‰ˆغ²غµظھ) ط¯ط§ظ…ظ†ظ‡ p90 ط¯ط§ط±ظ†ط¯ â€” ظ…ط«ظ„ ط¨ط§ط²ط§ط± ظˆط§ظ‚ط¹غŒ
-    if (rnd() < 0.25) tr = Math.max(tr, p90TR * (0.85 + rnd() * 0.4));
-    if (highVol && rnd() < 0.4) tr *= 1.35 + rnd() * 0.55;
-
-    // ط¨ط¯ظ†ظ‡ ط§ط² ظ†ط³ط¨طھ طھط§ط±غŒط®غŒ â€” ط­ط¯ط§ظ‚ظ„ ظ‚ط§ط¨ظ„â€Œط¯غŒط¯ظ†
-    const bodyRatio = Math.max(0.22, Math.min(0.78, tpl.bodyRatio));
-    let bodySize = Math.max(move, tr * bodyRatio * (0.75 + rnd() * 0.35));
-    // ط¯ط± ط±ظˆظ†ط¯ ظ‚ظˆغŒ ط¨ط¯ظ†ظ‡ ط¨ط²ط±ع¯â€Œطھط±
-    if (strength > 0.35) bodySize = Math.max(bodySize, tr * 0.45);
-    if (isBull) c = o + bodySize * (0.75 + rnd() * 0.3);
-    else c = o - bodySize * (0.75 + rnd() * 0.3);
-
-    // ط³ط§غŒظ‡â€Œظ‡ط§ â€” ط­ط¯ط§ظ‚ظ„ ظˆط§ظ‚ط¹غŒ (ظ†ظ‡ ط®غŒظ„غŒ ع©ظˆع†ع©)
-    let upWick = tr * Math.max(0.12, tpl.upRatio) * (0.85 + rnd() * 0.55);
-    let dnWick = tr * Math.max(0.12, tpl.dnRatio) * (0.85 + rnd() * 0.55);
-    // ط±ظˆظ†ط¯ ظ‚ظˆغŒ: ط³ط§غŒظ‡ ظ…ط®ط§ظ„ظپ ع©ظ…غŒ ع©ظˆع†ع©â€Œطھط± (ظ†ظ‡ ظ†طµظپ)
-    if (strength > 0.45 && isBull && dir > 0) dnWick *= 0.72;
-    if (strength > 0.45 && !isBull && dir < 0) upWick *= 0.72;
-    // طھط¶ظ…غŒظ†: ظ…ط¬ظ…ظˆط¹ ط³ط§غŒظ‡â€Œظ‡ط§ + ط¨ط¯ظ†ظ‡ â‰ˆ tr
-    const bodyNow = Math.abs(c - o);
-    const wickBudget = Math.max(tr - bodyNow, tr * 0.25);
-    if (upWick + dnWick < wickBudget * 0.7) {
-      const scale = (wickBudget * 0.85) / Math.max(upWick + dnWick, 1e-12);
-      upWick *= scale;
-      dnWick *= scale;
-    }
-
-    let h = Math.max(o, c) + upWick;
-    let l = Math.min(o, c) - dnWick;
-
-    // ط­ط¯ط§ظ‚ظ„ ط¯ط§ظ…ظ†ظ‡ = p30 طھط§ط±غŒط®غŒ (ظ†ظ‡ ط®غŒظ„غŒ ع©ظˆع†ع©)
-    const minRange = Math.max(p30TR * 0.9, atr * 0.55, medTR * 0.5);
-    if (h - l < minRange) {
-      const midP = (h + l) / 2;
-      h = midP + minRange / 2;
-      l = midP - minRange / 2;
-      h = Math.max(h, o, c);
-      l = Math.min(l, o, c);
-    }
-
-    // ط³ظ‚ظپ ظ…ظ†ط·ظ‚غŒ â‰ˆ 3.5 أ— ATR (ط§ط¬ط§ط²ظ‡ ظ†ظˆط³ط§ظ† ط¨ط²ط±ع¯)
-    const maxRange = Math.max(medTR * 3.5, recentTR * 1.6, atr * 3);
-    if (h - l > maxRange) {
-      const midP = (h + l) / 2;
-      h = midP + maxRange / 2;
-      l = midP - maxRange / 2;
-      h = Math.max(h, o, c);
-      l = Math.min(l, o, c);
-    }
-
-    out.push({
-      time: baseForecast[i].time,
-      open: +o.toFixed(8),
-      high: +h.toFixed(8),
-      low: +l.toFixed(8),
-      close: +c.toFixed(8)
-    });
-    prev = c;
-  }
-
-  return out;
-}
-
-/**
- * ط¬ظ…ط¹â€Œط¨ظ†ط¯غŒ ظ…طھظ†غŒ ط¨ط±ط§غŒ UI
- */
-export function buildSignalSummary(unified, engineWeights) {
-  const conf = Math.round(Number(unified.confidence) || 0);
-  const dir = Number(unified.dir) || 0;
-  const sig = unified.signal || 'HOLD';
-  const agree = Math.round((Number(unified.agreement) || 0) * 100);
-
-  const dirTxt = dir > 0.12 ? 'طµط¹ظˆط¯غŒ' : dir < -0.12 ? 'ظ†ط²ظˆظ„غŒ' : 'ط®ظ†ط«غŒ';
-  const confPct = conf; // ظ‡ظ…غŒط´ظ‡ طµط­غŒط­
-
-  let topEng = [];
-  if (engineWeights) {
-    topEng = Object.entries(engineWeights)
-      .filter(([, v]) => v.samples >= 8)
-      .sort((a, b) => b[1].acc - a[1].acc)
-      .slice(0, 3)
-      .map(([name, v]) => name + ' ' + Math.round(v.acc * 100) + '%');
-  }
-
-  const lines = [
-    'ط³غŒع¯ظ†ط§ظ„: ' + sig + ' آ· ط¬ظ‡طھ: ' + dirTxt + ' (dir=' + dir.toFixed(2) + ')',
-    'ط§ط·ظ…غŒظ†ط§ظ†: ' + confPct + '/100 آ· طھظˆط§ظپظ‚ ظ…ظˆطھظˆط±ظ‡ط§: ' + agree + '%',
-    'ظ‡ط¯ظپ: ' + (unified.target ? Number(unified.target).toFixed(2) : 'â€”') +
-      ' آ· ظ‚غŒظ…طھ: ' + (unified.currentPrice ? Number(unified.currentPrice).toFixed(2) : 'â€”')
-  ];
-  if (topEng.length) lines.push('ط¨ظ‡طھط±غŒظ† OOS ظ…ظˆطھظˆط±: ' + topEng.join(' آ· '));
-  if (unified.reason) lines.push(unified.reason);
-
-  return {
-    confPct: confPct,
-    dirTxt,
-    signal: sig,
-    agree: agree,
-    text: lines.join('\n'),
-    html: lines.map(function (l) { return '<div style="margin:2px 0">' + l + '</div>'; }).join('')
-  };
-}
-
-========== js\lab\liquidation-engine.js ==========
-/**
- * js/lab/liquidation-engine.js
- */
-import { S } from '../core/state.js';
-
-const LIQ_URL = 'http://127.0.0.1:5001';
-const TIMEOUT_MS = 10000;
-const CACHE_TTL_MS = 60000;
-
-const cache = { lastResult: null, lastTime: 0 };
-
-export async function fetchLiquidationZones(price, threshold = 1.0) {
-  if (cache.lastResult && Date.now() - cache.lastTime < CACHE_TTL_MS) {
-    return cache.lastResult;
-  }
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
-    const url = `${LIQ_URL}/liquidation-zones?price=${price}&threshold=${threshold}`;
-    const response = await fetch(url, { signal: controller.signal });
-    clearTimeout(timeoutId);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const result = await response.json();
-    cache.lastResult = result;
-    cache.lastTime = Date.now();
-    return result;
-  } catch (e) {
-    if (e.name === 'AbortError') { /* silent timeout */ }
-    else console.log('[LIQ]', e.message);
-    return { ok: false, error: e.message, zones: [] };
-  }
-}
-
-export async function engLiquidation(data, currentPrice) {
-  if (!data || data.length < 50) {
-    return { name: 'Liquidation', valid: false, dir: 0, prob: 0.5, detail: 'ط¯ط§ط¯ظ‡ ظ†ط§ع©ط§ظپغŒ' };
-  }
-  const price = currentPrice || S.last || data[data.length - 1].close;
-  if (!(price > 0)) {
-    return { name: 'Liquidation', valid: false, dir: 0, prob: 0.5, detail: 'ظ‚غŒظ…طھ ظ†ط§ظ…ط¹طھط¨ط±' };
-  }
-
-  const result = await fetchLiquidationZones(price, 1.0);
-  if (!result.ok || !result.proximity_zones || result.proximity_zones.length === 0) {
-    return { name: 'Liquidation', valid: false, dir: 0, prob: 0.5, detail: 'ظ†ط§ط­غŒظ‡ ظ†ط²ط¯غŒع© ظ†غŒط³طھ' };
-  }
-
-  let longLiq = 0, shortLiq = 0, above = 0, below = 0;
-  let longStr = 0, shortStr = 0;
-
-  for (const z of result.proximity_zones) {
-    if (z.side === 'LONG') {
-        longLiq += z.usd;
-        longStr += z.strength || 0;
-    } else if (z.side === 'SHORT') {
-        shortLiq += z.usd;
-        shortStr += z.strength || 0;
-    }
-    if (z.direction === 'above') above++;
-    else below++;
-  }
-
-  let dir = 0;
-  // ًں†• ط§ط³طھظپط§ط¯ظ‡ ط§ط² ظ‚ط¯ط±طھ طھط±ع©غŒط¨غŒ (ط´ط§ظ…ظ„ ظپط§ظ†ط¯غŒظ†ع¯ ظˆ OI)
-  if (shortStr > longStr * 1.5) dir = 0.6;
-  else if (longStr > shortStr * 1.5) dir = -0.6;
-  else if (shortLiq > longLiq * 1.5) dir = 0.45;
-  else if (longLiq > shortLiq * 1.5) dir = -0.45;
-  else if (above > below) dir = 0.3;
-  else if (below > above) dir = -0.3;
-
-  const strength = Math.min(1, (longStr + shortStr) / 1.5);
-  const prob = Math.max(0.35, Math.min(0.75, 0.5 + dir * 0.25));
-
-  return {
-    name: 'Liquidation', valid: true, dir, prob, strength,
-    detail: `${result.proximity_zones.length} ظ†ط§ط­غŒظ‡ آ· LONG=$${(longLiq/1000).toFixed(0)}k آ· SHORT=$${(shortLiq/1000).toFixed(0)}k`,
-    source: 'binance-liq',
-  };
-}
-
-if (typeof window !== 'undefined') {
-  window.engLiquidation = engLiquidation;
-  window.fetchLiquidationZones = fetchLiquidationZones;
-  console.log('[LIQ] engine module loaded');
-}
-
-========== js\lab\lstm-engine.js ==========
-/**
- * js/lab/lstm-engine.js
- * ظ…ظˆطھظˆط± LSTM â€” ظ¾غŒط´â€Œط¨غŒظ†غŒ ع©ظ†ط¯ظ„ ط¨ط§ ط´ط¨ع©ظ‡ ط¹طµط¨غŒ
- */
-import { S } from '../core/state.js';
-
-const API_URL = 'http://127.0.0.1:5001';
-const TIMEOUT_MS = 15000;
-
-const cache = { lastRequest: null, lastResult: null, lastTime: 0 };
-const CACHE_TTL_MS = 30000;
-
-function buildHash(data) {
-  if (!data || !data.length) return 'empty';
-  const last = data[data.length - 1];
-  return `${data.length}|${last.time}|${last.close.toFixed(2)}`;
-}
-
-export async function engLSTM(data) {
-  if (!data || data.length < 50) {
-    return { name: 'LSTM', valid: false, dir: 0, prob: 0.5, detail: 'ط¯ط§ط¯ظ‡ ظ†ط§ع©ط§ظپغŒ' };
-  }
-
-  const dataHash = buildHash(data);
-  if (cache.lastResult && cache.lastRequest === dataHash && Date.now() - cache.lastTime < CACHE_TTL_MS) {
-    return cache.lastResult;
-  }
-
-  const candles = data.slice(-50).map(c => ({
-    time: Math.floor(c.time),
-    open: +c.open, high: +c.high, low: +c.low, close: +c.close,
-    volume: +(c.volume || 0),
-  }));
-
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
-
-    const response = await fetch(`${API_URL}/predict-lstm`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ candles, horizon: 1 }),
-      signal: controller.signal,
-    });
-    clearTimeout(timeoutId);
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}`);
-    }
-
-    const result = await response.json();
-    if (!result.ok || !result.forecast) {
-      return { name: 'LSTM', valid: false, dir: 0, prob: 0.5, detail: 'ظ¾غŒط´â€Œط¨غŒظ†غŒ ط®ط§ظ„غŒ / ط³ط±ظˆط± ط®ط§ظ…ظˆط´' };
-    }
-
-    const lastPrice = +(S.last || candles[candles.length - 1].close);
-    const predictedClose = +result.forecast.close;
-    const change = (predictedClose - lastPrice) / lastPrice;
-
-    let dir = Math.max(-1, Math.min(1, change * 100));
-    const strength = Math.min(1, Math.abs(dir));
-    const prob = Math.max(0.35, Math.min(0.80, 0.5 + dir * 0.25 + strength * 0.05));
-
-    const engineResult = {
-      name: 'LSTM', valid: true, dir, prob,
-      detail: `LSTM آ· طھط؛غŒغŒط± ${(change * 100).toFixed(2)}%`,
-      forecast: [{
-        time: candles[candles.length - 1].time + 900,
-        open: +result.forecast.open,
-        high: +result.forecast.high,
-        low: +result.forecast.low,
-        close: +result.forecast.close,
-      }],
-      source: 'lstm',
-    };
-
-    cache.lastRequest = dataHash;
-    cache.lastResult = engineResult;
-    cache.lastTime = Date.now();
-
-    console.log(`[LSTM] âœ… Prediction OK آ· dir=${dir.toFixed(2)} آ· change=${(change * 100).toFixed(2)}%`);
-    return engineResult;
-  } catch (e) {
-    if (e.name === 'AbortError') {
-      return { name: 'LSTM', valid: false, dir: 0, prob: 0.5, detail: 'Timeout' };
-    }
-    console.log('[LSTM] â„¹ï¸ڈ skip آ·', e.message || e, 'آ· (ط³ط±ظˆط± :5001 ط§ط®طھغŒط§ط±غŒ)');
-    return { name: 'LSTM', valid: false, dir: 0, prob: 0.5, detail: `ط®ط·ط§: ${e.message.slice(0, 50)}` };
-  }
-}
-
-if (typeof window !== 'undefined') {
-  window.engLSTM = engLSTM;
-  console.log('[LSTM] engine module loaded');
-}
-
-========== js\lab\meta-ensemble.js ==========
-/**
- * meta-ensemble.js
- * Meta-Ensemble ط­ط±ظپظ‡â€Œط§غŒ ط¨ط±ط§غŒ طھط±ع©غŒط¨ ظ‡ظˆط´ظ…ظ†ط¯ ظ…ظˆطھظˆط±ظ‡ط§غŒ Lab
- * 
- * ظ‡ط¯ظپ:
- * - طھط¨ط¯غŒظ„ ط®ط±ظˆط¬غŒâ€Œظ‡ط§غŒ ظ¾ط±ط§ع©ظ†ط¯ظ‡ ظ…ظˆطھظˆط±ظ‡ط§ ط¨ظ‡ غŒع© ط§ط­طھظ…ط§ظ„ ع©ط§ظ„غŒط¨ط±ظ‡â€Œط´ط¯ظ‡
- * - غŒط§ط¯ع¯غŒط±غŒ ط¢ظ†ظ„ط§غŒظ† ط§ط² ظ†طھط§غŒط¬ ظˆط§ظ‚ط¹غŒ
- * - Fail-closed ظ‚ظˆغŒ ط±ظˆغŒ OOS ط¶ط¹غŒظپ
- * 
- * ظ†ط³ط®ظ‡: 1.0.0-expert
- */
-
-import { S } from '../core/state.js';
-
-const STORAGE_KEY = 'bitking_meta_ensemble_v1';
-const MIN_SAMPLES_FOR_TRAIN = 40;
-const MIN_OOS_SAMPLES = 22;          // ط³ط®طھâ€Œع¯غŒط±ط§ظ†ظ‡â€Œطھط±
-const OOS_PRECISION_FLOOR = 0.552;   // ع©ظ…غŒ ط¨ط§ظ„ط§طھط± ط§ط² ظ‚ط¨ظ„
-const ONLINE_LR = 0.042;
-const WF_OOS_MIN_SAMPLES = 25;
-const WF_OOS_MIN_ACC = 0.53;         // ط­ط¯ط§ظ‚ظ„ accuracy ط§ط² Walk-Forward
-
-const FEATURE_NAMES = [
-  'bias',                 // 0
-  'core_dir',             // 1  ظ…غŒط§ظ†ع¯غŒظ† ظˆط²ظ†â€Œط¯ط§ط± ظ…ظˆطھظˆط±ظ‡ط§غŒ ط§طµظ„غŒ
-  'bookt_dir',            // 2
-  'kronos_dir',           // 3
-  'agree',                // 4
-  'regime_bull',          // 5
-  'regime_bear',          // 6
-  'atr_norm',             // 7  ATR / price
-  'ema200_dist',          // 8
-  'vol_surge',            // 9
-  'structure_dir',        // 10
-  'flow_dir',             // 11
-  'engine_dispersion',    // 12  ظ¾ط±ط§ع©ظ†ط¯ع¯غŒ ط¢ط±ط§ط،
-  'strong_count_norm'     // 13  طھط¹ط¯ط§ط¯ ظ…ظˆطھظˆط±ظ‡ط§غŒ ظ‚ظˆغŒ ظ†ط±ظ…ط§ظ„â€Œط´ط¯ظ‡
-];
-
-const DIM = FEATURE_NAMES.length;
-
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// State
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-export const MetaEnsemble = {
-  weights: null,          // Array(DIM)
-  biasHistory: [],
-  lastTrainTs: 0,
-  lastOOS: null,
-  ready: false,
-  version: '1.0.0',
-  samples: [],            // ط¨ط±ط§غŒ retrain batch
-  onlineCount: 0
+import { fetchJson, fmt, toast } from '../core/utils.js';
+import { FUT_SYMS, SPOT_SYMS } from '../config/symbols.js';
+
+const VOL = {
+  timer: null,
+  data: [],
+  selected: null,
+  threshold: 1.5,
+  intervalMs: (typeof window !== "undefined" && window.__TABDEAL_PERF && window.__TABDEAL_PERF.VOL_MS) || 60000
 };
 
-function defaultWeights() {
-  // ط´ط±ظˆط¹ ظ…ط¹ظ‚ظˆظ„: bias ع©ظ…غŒ ظ…ط«ط¨طھطŒ core ظˆ bookt ظˆ agree ظˆط²ظ† ط¨ط§ظ„ط§طھط±
-  const w = new Array(DIM).fill(0);
-  w[0] = -0.15;           // bias
-  w[1] = 1.35;            // core_dir
-  w[2] = 1.55;            // bookt
-  w[3] = 0.85;            // kronos
-  w[4] = 1.25;            // agree
-  w[5] = 0.35;            // regime_bull
-  w[6] = -0.35;           // regime_bear
-  w[7] = -0.40;           // atr ط¨ط§ظ„ط§ â†’ ط§ط­طھغŒط§ط·
-  w[8] = 0.55;            // ema200_dist
-  w[9] = 0.30;            // vol_surge
-  w[10] = 0.70;           // structure
-  w[11] = 0.60;           // flow
-  w[12] = -0.55;          // dispersion ط¨ط§ظ„ط§ ط¨ط¯ ط§ط³طھ
-  w[13] = 0.80;           // strong engines
-  return w;
-}
-
-function loadState() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      MetaEnsemble.weights = defaultWeights();
-      return;
-    }
-    const o = JSON.parse(raw);
-    if (o.weights && o.weights.length === DIM) {
-      MetaEnsemble.weights = o.weights;
-      MetaEnsemble.lastTrainTs = o.lastTrainTs || 0;
-      MetaEnsemble.lastOOS = o.lastOOS || null;
-      MetaEnsemble.onlineCount = o.onlineCount || 0;
-      MetaEnsemble.ready = true;
-    } else {
-      MetaEnsemble.weights = defaultWeights();
-    }
-  } catch (e) {
-    MetaEnsemble.weights = defaultWeights();
-  }
-}
-
-function saveState() {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({
-      weights: MetaEnsemble.weights,
-      lastTrainTs: MetaEnsemble.lastTrainTs,
-      lastOOS: MetaEnsemble.lastOOS,
-      onlineCount: MetaEnsemble.onlineCount,
-      version: MetaEnsemble.version,
-      at: Date.now()
-    }));
-  } catch (e) {}
-}
-
-loadState();
-
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// Helpers
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-function sigmoid(z) {
-  z = Math.max(-18, Math.min(18, z));
-  return 1 / (1 + Math.exp(-z));
-}
-
-function clamp(v, a, b) {
-  return Math.max(a, Math.min(b, v));
-}
-
-function safeDir(v) {
-  if (v == null || isNaN(v)) return 0;
-  return clamp(Number(v), -1, 1);
-}
-
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// Feature Engineering
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-/**
- * engines: ط¢ط±ط§غŒظ‡â€Œط§غŒ ط§ط² { name, dir, valid, prob?, strength? }
- * ctx: { regime, atr, price, ema200, volumeRatio, flowDir, agree }
- */
-export function buildMetaFeatures(engines, ctx = {}) {
-  const valid = (engines || []).filter(e => e && e.valid !== false);
-  const byName = {};
-  valid.forEach(e => {
-    byName[e.name] = e;
-  });
-
-  // ظ…ظˆطھظˆط±ظ‡ط§غŒ ط§طµظ„غŒ (ط؛غŒط± ظ†ظˆغŒط²غŒ)
-  const coreNames = ['طھع©ظ†غŒع©ط§ظ„', 'ط³ط§ط®طھط§ط± ط¨ط§ط²ط§ط±', 'ط­ط¬ظ…', 'MTF Confluence', 'S/R Levels', 'Bollinger', 'Fibonacci', 'PatternSim'];
-  let coreNum = 0, coreDen = 0;
-  coreNames.forEach(n => {
-    const e = byName[n];
-    if (e) {
-      const d = safeDir(e.dir);
-      const w = 1 + Math.abs(d) * 0.4;
-      coreNum += d * w;
-      coreDen += w;
-    }
-  });
-  const coreDir = coreDen > 0 ? coreNum / coreDen : 0;
-
-  const bookt = byName['Bookt'] || byName['BooktStrong'] || {};
-  const kronos = byName['Kronos'] || {};
-  const structure = byName['ط³ط§ط®طھط§ط± ط¨ط§ط²ط§ط±'] || byName['structure'] || {};
-  const flow = byName['CVD/Flow'] || byName['ظ…غŒع©ط±ظˆط³ط§ط®طھط§ط±'] || {};
-
-  // ظ¾ط±ط§ع©ظ†ط¯ع¯غŒ ط¢ط±ط§ط،
-  const dirs = valid.map(e => safeDir(e.dir)).filter(d => Math.abs(d) > 0.08);
-  let dispersion = 0;
-  if (dirs.length >= 3) {
-    const mean = dirs.reduce((a, b) => a + b, 0) / dirs.length;
-    dispersion = Math.sqrt(dirs.reduce((s, d) => s + (d - mean) ** 2, 0) / dirs.length);
-  }
-
-  // طھط¹ط¯ط§ط¯ ظ…ظˆطھظˆط±ظ‡ط§غŒ ظ‚ظˆغŒ ظ‡ظ…â€Œط¬ظ‡طھ
-  const strongThresh = 0.28;
-  let strongBull = 0, strongBear = 0;
-  valid.forEach(e => {
-    const d = safeDir(e.dir);
-    if (d > strongThresh) strongBull++;
-    if (d < -strongThresh) strongBear++;
-  });
-  const strongCountNorm = (strongBull - strongBear) / Math.max(1, valid.length);
-
-  const regime = (ctx.regime || 'range').toLowerCase();
-  const price = ctx.price || (S.last || 1);
-  const atr = ctx.atr || price * 0.008;
-  const atrNorm = clamp(atr / price, 0.001, 0.08);
-  const ema200 = ctx.ema200 || price;
-  const ema200Dist = clamp((price - ema200) / price, -0.12, 0.12);
-
-  const features = [
-    1,                                      // bias
-    clamp(coreDir, -1, 1),
-    safeDir(bookt.dir),
-    safeDir(kronos.dir),
-    clamp(ctx.agree != null ? ctx.agree : 0.5, 0, 1),
-    regime === 'bull' ? 1 : 0,
-    regime === 'bear' ? 1 : 0,
-    atrNorm * 20,                           // ظ…ظ‚غŒط§ط³â€Œط´ط¯ظ‡
-    ema200Dist * 8,
-    clamp(ctx.volumeRatio != null ? (ctx.volumeRatio - 1) : 0, -1.5, 2.5),
-    safeDir(structure.dir),
-    safeDir(ctx.flowDir != null ? ctx.flowDir : flow.dir),
-    clamp(dispersion, 0, 1.2),
-    clamp(strongCountNorm, -1, 1)
-  ];
-
-  return features;
-}
-
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// Prediction
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-export function metaPredict(features) {
-  if (!MetaEnsemble.weights) loadState();
-  const w = MetaEnsemble.weights;
-  let z = 0;
-  for (let i = 0; i < DIM; i++) {
-    z += (w[i] || 0) * (features[i] || 0);
-  }
-  let pUp = sigmoid(z);
-  // ط¨ط§ط²ط®ظˆط±ط¯ طھط³طھط± ع©ظ†ط¯ظ„ â†’ Meta (ط¬ظ‡طھ ظˆ ط§ط¹طھظ…ط§ط¯)
-  try {
-    const cal = (typeof window !== 'undefined' && (window.__predCal || (window.S && window.S.predCal))) || null;
-    if (cal) {
-      if (cal.dirBias) {
-        pUp = clamp(pUp - Number(cal.dirBias) * 6, 0.02, 0.98);
-      }
-    }
-  } catch (eCalMeta) {}
-  let dir = (pUp - 0.5) * 2;
-  let confidence = Math.round(clamp(Math.abs(pUp - 0.5) * 180 + 28, 18, 92));
-  try {
-    const cal = (typeof window !== 'undefined' && (window.__predCal || (window.S && window.S.predCal))) || null;
-    if (cal && cal._lastDirAcc != null && cal.samples >= 30) {
-      if (cal._lastDirAcc < 0.52) confidence = Math.max(18, confidence - 6);
-      else if (cal._lastDirAcc >= 0.56) confidence = Math.min(92, confidence + 3);
-    }
-  } catch (e2) {}
-
-  // OOS gate (ط³ط®طھâ€Œطھط± ط¯ط± ط­ط§ظ„طھ Strict Quality)
-  let tradable = true;
-  let gateReason = '';
-  let floor = OOS_PRECISION_FLOOR;
-  let minN = MIN_OOS_SAMPLES;
-  try {
-    if (typeof window !== 'undefined' && window.StrictQuality && window.StrictQuality.enabled) {
-      floor = Math.max(floor, window.StrictQuality.oosFloor || 0.575);
-      minN = Math.max(minN, 28);
-    }
-  } catch (_sq) {}
-  if (MetaEnsemble.lastOOS && MetaEnsemble.lastOOS.valid) {
-    if (MetaEnsemble.lastOOS.precision < floor) {
-      tradable = false;
-      gateReason = 'oos_precision_low';
-    }
-    if (MetaEnsemble.lastOOS.n < minN) {
-      tradable = false;
-      gateReason = 'oos_samples_low';
-    }
-  }
-
-  let side = 'NO_TRADE';
-  if (tradable) {
-    if (pUp >= 0.58) side = pUp >= 0.68 ? 'STRONG_BUY' : 'BUY';
-    else if (pUp <= 0.42) side = pUp <= 0.32 ? 'STRONG_SELL' : 'SELL';
-  }
-
-  return {
-    pUp: +pUp.toFixed(4),
-    dir: +dir.toFixed(4),
-    confidence,
-    side,
-    tradable,
-    gateReason,
-    z: +z.toFixed(4),
-    features,
-    oos: MetaEnsemble.lastOOS
-  };
-}
-
-/**
- * ط±ط§ط¨ط· ط§طµظ„غŒ ع©ظ‡ ط§ط² lab-core طµط¯ط§ ظ…غŒâ€Œط´ظˆط¯
- */
-export function runMetaEnsemble(engines, ctx = {}) {
-  const features = buildMetaFeatures(engines, ctx);
-  const pred = metaPredict(features);
-
-  return {
-    name: 'MetaEnsemble',
-    valid: true,
-    dir: pred.dir,
-    prob: pred.pUp,
-    confidence: pred.confidence,
-    side: pred.side,
-    tradable: pred.tradable,
-    gateReason: pred.gateReason,
-    detail: `Meta آ· p=${(pred.pUp * 100).toFixed(1)}% آ· conf=${pred.confidence}`,
-    raw: pred
-  };
-}
-
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// Online Learning (ط§ط² ظ†طھغŒط¬ظ‡ ظˆط§ظ‚ط¹غŒ ظ…ط¹ط§ظ…ظ„ظ‡ غŒط§ ط´ط¨غŒظ‡â€Œط³ط§ط²غŒ)
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-/**
- * outcome: 1 = win (ط¬ظ‡طھ ط¯ط±ط³طھ), 0 = loss
- * features: ظ‡ظ…ط§ظ† ط¨ط±ط¯ط§ط±غŒ ع©ظ‡ ظ…ظˆظ‚ط¹ طھطµظ…غŒظ… ط³ط§ط®طھظ‡ ط´ط¯ظ‡
- */
-export function onlineUpdate(features, outcome) {
-  if (!features || features.length !== DIM) return;
-  if (!MetaEnsemble.weights) MetaEnsemble.weights = defaultWeights();
-
-  const w = MetaEnsemble.weights;
-  let z = 0;
-  for (let i = 0; i < DIM; i++) z += w[i] * (features[i] || 0);
-  const p = sigmoid(z);
-  const error = p - outcome;           // gradient of log-loss
-
-  for (let i = 0; i < DIM; i++) {
-    w[i] -= ONLINE_LR * error * (features[i] || 0);
-    // L2 ط³ط¨ع©
-    w[i] *= 0.9997;
-  }
-
-  MetaEnsemble.onlineCount++;
-  MetaEnsemble.samples.push({ x: features.slice(), y: outcome, ts: Date.now() });
-  if (MetaEnsemble.samples.length > 400) {
-    MetaEnsemble.samples = MetaEnsemble.samples.slice(-300);
-  }
-
-  // ظ‡ط± غ´غ° ظ†ظ…ظˆظ†ظ‡ غŒع© ط¨ط§ط± OOS ط³ط±غŒط¹ ط­ط³ط§ط¨ ع©ظ†
-  if (MetaEnsemble.onlineCount % 40 === 0) {
-    quickOOSCheck();
-  }
-  saveState();
-}
-
-function quickOOSCheck() {
-  const samples = MetaEnsemble.samples;
-  if (samples.length < MIN_SAMPLES_FOR_TRAIN) return;
-
-  const mid = Math.floor(samples.length * 0.72);
-  const test = samples.slice(mid);
-  if (test.length < MIN_OOS_SAMPLES) return;
-
-  let hit = 0, n = 0;
-  const w = MetaEnsemble.weights;
-  for (const s of test) {
-    let z = 0;
-    for (let j = 0; j < DIM; j++) z += w[j] * (s.x[j] || 0);
-    const p = sigmoid(z);
-    if (p >= 0.57 || p <= 0.43) {     // ظپظ‚ط· ط³غŒع¯ظ†ط§ظ„â€Œظ‡ط§غŒ ظ†ط³ط¨طھط§ظ‹ ظ‚ظˆغŒ
-      n++;
-      const predUp = p >= 0.5 ? 1 : 0;
-      if (predUp === s.y) hit++;
-    }
-  }
-  if (n >= MIN_OOS_SAMPLES) {
-    MetaEnsemble.lastOOS = {
-      precision: hit / n,
-      n,
-      coverage: n / test.length,
-      valid: true,
-      at: Date.now()
-    };
-  }
-}
-
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// Batch Retrain (ط§ط² طھط§ط±غŒط®ع†ظ‡ ع©ط§ظ…ظ„â€Œطھط±)
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-export function batchRetrain(samples) {
-  if (!samples || samples.length < MIN_SAMPLES_FOR_TRAIN) {
-    return { ok: false, reason: 'not_enough_samples' };
-  }
-
-  // ع©ظ¾غŒ ظˆط²ظ†â€Œظ‡ط§
-  let w = MetaEnsemble.weights ? MetaEnsemble.weights.slice() : defaultWeights();
-  const lr = 0.07;
-  const epochs = 60;
-
-  for (let ep = 0; ep < epochs; ep++) {
-    // shuffle ط³ط¨ع©
-    for (let i = samples.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [samples[i], samples[j]] = [samples[j], samples[i]];
-    }
-    for (const s of samples) {
-      let z = 0;
-      for (let j = 0; j < DIM; j++) z += w[j] * (s.x[j] || 0);
-      const p = sigmoid(z);
-      const g = p - s.y;
-      for (let j = 0; j < DIM; j++) {
-        w[j] -= lr * g * (s.x[j] || 0);
-      }
-    }
-  }
-
-  MetaEnsemble.weights = w;
-  MetaEnsemble.lastTrainTs = Date.now();
-
-  // OOS ظ†ظ‡ط§غŒغŒ
-  const mid = Math.floor(samples.length * 0.7);
-  const test = samples.slice(mid);
-  let hit = 0, n = 0;
-  for (const s of test) {
-    let z = 0;
-    for (let j = 0; j < DIM; j++) z += w[j] * (s.x[j] || 0);
-    const p = sigmoid(z);
-    if (p >= 0.56 || p <= 0.44) {
-      n++;
-      if ((p >= 0.5 ? 1 : 0) === s.y) hit++;
-    }
-  }
-
-  const oos = {
-    precision: n > 0 ? hit / n : 0,
-    n,
-    coverage: n / Math.max(1, test.length),
-    valid: n >= MIN_OOS_SAMPLES,
-    at: Date.now()
-  };
-  MetaEnsemble.lastOOS = oos;
-  MetaEnsemble.ready = true;
-  saveState();
-
-  return { ok: true, oos, weights: w.slice() };
-}
-
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-// Utility ط¨ط±ط§غŒ lab-core
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-/**
- * طھط²ط±غŒظ‚ ظ†طھغŒط¬ظ‡ Walk-Forward ظˆط§ظ‚ط¹غŒ ط¨ظ‡ Gate ظ…طھط§
- * wf: { acc, samples, formalAcc, formalN, edge, net_return?, profit_factor? }
- */
-export function ingestWalkForwardOOS(wf, tf) {
-  if (!wf) return;
-  const acc = (wf.formalAcc != null) ? wf.formalAcc : wf.acc;
-  const n = (wf.formalN != null) ? wf.formalN : (wf.samples || wf.n || 0);
-  if (acc == null || n < 12) return;
-
-  const precision = Number(acc);
-  const valid = n >= WF_OOS_MIN_SAMPLES && precision >= 0.48;
-
-  // طھط±ع©غŒط¨ ط¨ط§ OOS ط¯ط§ط®ظ„غŒ: ط§ع¯ط± WF ظ‚ظˆغŒâ€Œطھط± ط¨ظˆط¯طŒ ط§ط² ط¢ظ† ط§ط³طھظپط§ط¯ظ‡ ع©ظ†
-  const current = MetaEnsemble.lastOOS;
-  const useWf = !current || !current.valid || (valid && n >= (current.n || 0));
-
-  if (useWf) {
-    MetaEnsemble.lastOOS = {
-      precision,
-      n,
-      coverage: null,
-      valid: valid && precision >= WF_OOS_MIN_ACC,
-      source: 'walkforward',
-      tf: tf || null,
-      at: Date.now(),
-      edge: wf.edge != null ? wf.edge : (wf.edgeVsBaseline != null ? wf.edgeVsBaseline : null)
-    };
-    // ط§ع¯ط± WF ط®غŒظ„غŒ ط¶ط¹غŒظپ ط§ط³طھطŒ ready ط±ط§ ظ¾ط§غŒغŒظ† ظ†ع¯ظ‡ ظ…غŒâ€Œط¯ط§ط±غŒظ…
-    if (MetaEnsemble.lastOOS.valid) {
-      MetaEnsemble.ready = true;
-    }
-    saveState();
-    console.log('[META] ingested WF OOS آ· acc=', (precision*100).toFixed(1)+'%', 'n=', n, 'valid=', MetaEnsemble.lastOOS.valid);
-  }
-}
-
-export function getMetaStatus() {
-  return {
-    ready: MetaEnsemble.ready,
-    onlineCount: MetaEnsemble.onlineCount,
-    lastOOS: MetaEnsemble.lastOOS,
-    lastTrainTs: MetaEnsemble.lastTrainTs,
-    featureNames: FEATURE_NAMES
-  };
-}
-
-// ط¨ط±ط§غŒ ط¯غŒط¨ط§ع¯
-if (typeof window !== 'undefined') {
-  window.MetaEnsemble = MetaEnsemble;
-  window.runMetaEnsemble = runMetaEnsemble;
-  window.getMetaStatus = getMetaStatus;
-  window.ingestWalkForwardOOS = ingestWalkForwardOOS;
-  window.onlineUpdate = onlineUpdate;
-}
-
-========== js\lab\meta-train-hist.js ==========
-/**
- * meta-train-hist.js
- * ًں”§ v3.5 (ط¨ظ‡غŒظ†ظ‡â€Œط³ط§ط²غŒ ط¯ظ‚طھ):
- *   - ظ¾ط§ط±ط§ظ…طھط±ظ‡ط§غŒ ط¢ظ…ظˆط²ط´ ط¨ط±ط§غŒ ظ‡ط± TF ط¨ظ‡ طµظˆط±طھ ط§ط®طھطµط§طµغŒ طھظ†ط¸غŒظ… ط´ط¯
- *   - Horizon ط§ط³طھط§ظ†ط¯ط§ط±ط¯=1 ط¨ط±ط§غŒ ظ‡ظ…â€Œط±ط§ط³طھط§غŒغŒ ط¨ط§ ع©ظ†ط¯ظ„ ط¨ط¹ط¯غŒ ظˆ Walk-Forward
- */
-import { S } from '../core/state.js';
-import { toast } from '../core/utils.js';
-
-const META_KEY = 'tabdeal_meta_model_v2';
-const MODEL_VERSION = 2;
-const AUX_KEY = 'tabdeal_aux_market_v1';
-const HISTORY_KEY = 'tabdeal_meta_hist_v1';
-
-const DEFAULT_LIMIT = 2000;
-const MIN_OOS_SAMPLES = 30;
-const MIN_TOTAL_SAMPLES = 60;
-const OOS_PREDICT_THR = 0.48;          
-const OOS_SAMPLE_THR = 0.45;           
-const BUSY_TIMEOUT_MS = 120 * 1000;    
-
-export const MetaHist = {
-  model: { w: null, n: 0, trainedAt: null, source: '', oos: null, tf: null, valid: false },
-  byTf: {},
-  aux: { funding: null, oi: null, at: 0 },
-  busy: false,
-  busySince: 0,
-  lastTrain: 0
-};
-
-function sigmoid(z) {
-  z = Math.max(-20, Math.min(20, z));
-  return 1 / (1 + Math.exp(-z));
-}
-
-function ema(arr, n) {
-  if (!arr.length) return [];
-  const k = 2 / (n + 1);
-  const out = [arr[0]];
-  for (let i = 1; i < arr.length; i++) out.push(arr[i] * k + out[i - 1] * (1 - k));
-  return out;
-}
-
-function atr(bars, i, n) {
-  let s = 0, c = 0;
-  for (let j = Math.max(1, i - n + 1); j <= i; j++) {
-    const h = bars[j].h, l = bars[j].l, pc = bars[j - 1].c;
-    s += Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
-    c++;
-  }
-  return c ? s / c : bars[i].c * 0.01;
-}
-
-export function buildFeatures(bars, i, side) {
-  const closes = bars.map(function (b) { return b.c; });
-  const e7 = ema(closes, 7);
-  const e25 = ema(closes, 25);
-  const e99 = ema(closes, 99);
-  const e200 = ema(closes, 200); // ظˆغŒعکع¯غŒ ط¬ط¯غŒط¯
-  const mom = i >= 3 && closes[i - 3] ? (closes[i] - closes[i - 3]) / closes[i - 3] : 0;
-  let trend = 0;
-  if (e7[i] > e25[i] && e25[i] > e99[i]) trend = 1;
-  else if (e7[i] < e25[i] && e25[i] < e99[i]) trend = -1;
-  const vol = bars[i].v || 0;
-  let vma = 0;
-  for (let j = Math.max(0, i - 20); j < i; j++) vma += bars[j].v || 0;
-  vma = vma / 20 || 1;
-  const volR = vol / vma;
-  const score = Math.abs(mom) * 80 + Math.abs(trend) * 1.2;
-  const agrees = (Math.sign(mom) === trend || trend === 0) ? 0.75 : 0.35;
-  const regime = trend > 0 ? 1 : trend < 0 ? -1 : 0;
-  const fund = MetaHist.aux.funding != null ? MetaHist.aux.funding : 0;
-  
-  const ema200_dist = e200[i] > 0 ? (closes[i] - e200[i]) / e200[i] : 0;
-
-  return [
-    1,
-    Math.min(1.5, score / 4),
-    Math.min(1, (Math.abs(mom) > 0.002 ? 0.6 : 0.3) + (trend !== 0 ? 0.4 : 0)),
-    Math.sign(mom) * Math.min(1, Math.abs(mom) / 0.005),
-    0,
-    Math.min(1, Math.max(-1, (volR - 1))),
-    agrees,
-    Math.min(1, Math.abs(mom) / 0.004),
-    regime,
-    Math.max(-1, Math.min(1, fund * 200)),
-    Math.max(-2, Math.min(2, ema200_dist * 10)), // ظˆغŒعکع¯غŒ ط¬ط¯غŒط¯
-    side >= 0 ? 1 : -1 // ط¬ظ‡طھ ظ…ط¹ط§ظ…ظ„ظ‡ط› LONG ظˆ SHORT ط¨ط±ع†ط³ط¨â€Œظ‡ط§غŒ ظ…طھظپط§ظˆطھ ط¯ط§ط±ظ†ط¯
-  ];
-}
-
-function tripleLabel(bars, i, side, ptMult, slMult, H) {
-  const entry = bars[i].c;
-  const a = atr(bars, i, 14);
-  const feePad = entry * 0.0008;
-  const pt = entry + side * (a * ptMult + feePad);
-  const sl = entry - side * a * slMult;
-  for (let j = i + 1; j <= Math.min(bars.length - 1, i + H); j++) {
-    const h = bars[j].h, l = bars[j].l;
-    if (side > 0) {
-      if (h >= pt) return 1;
-      if (l <= sl) return 0;
-    } else {
-      if (l <= pt) return 1;
-      if (h >= sl) return 0;
-    }
-  }
-  const last = bars[Math.min(bars.length - 1, i + H)].c;
-  if (side > 0) return last > entry ? 1 : 0;
-  return last < entry ? 1 : 0;
-}
-
-async function fetchBars(tf, limit) {
-  limit = limit || DEFAULT_LIMIT;
-  const sym = (S.symbol || 'BTCUSDT').replace(/[^A-Z0-9]/g, '') || 'BTCUSDT';
+// ─── دریافت ticker همه نمادها ───
+async function volFetchTickers() {
   const urls = [
-    'https://data-api.binance.vision/api/v3/klines?symbol=' + sym + '&interval=' + encodeURIComponent(tf) + '&limit=' + limit,
-    'https://fapi.binance.com/fapi/v1/klines?symbol=' + sym + '&interval=' + encodeURIComponent(tf) + '&limit=' + limit
+    'https://fapi.binance.com/fapi/v1/ticker/24hr',
+    'https://data-api.binance.vision/api/v3/ticker/24hr',
+    'https://api.binance.com/api/v3/ticker/24hr',
+    'https://api.binance.us/api/v3/ticker/24hr',
+    'http://127.0.0.1:8787/https://fapi.binance.com/fapi/v1/ticker/24hr'
   ];
-  for (let u = 0; u < urls.length; u++) {
+
+  for (const u of urls) {
     try {
-      const r = await fetch(urls[u]);
-      if (!r.ok) continue;
-      const raw = await r.json();
-      return raw.map(function (k) {
-        return { t: k[0] / 1000, o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5] };
-      });
+      const d = await fetchJson(u, 12000);
+      if (Array.isArray(d) && d.length) return d;
     } catch (e) {}
   }
-  if (S.candles && S.candles.length >= 120) {
-    return S.candles.map(function (b) {
-      return { t: b.t || b.time, o: b.o || b.open, h: b.h || b.high, l: b.l || b.low, c: b.c || b.close, v: b.v || b.volume || 0 };
-    });
-  }
-  return null;
+  return [];
 }
 
-export async function refreshAuxMarket() {
-  const sym = (S.symbol || 'BTCUSDT').replace(/[^A-Z0-9]/g, '') || 'BTCUSDT';
+// ⭐ helper برای آپدیت لامپ دکمه‌ی گرد — چشمک سبز/قرمز بر اساس جهت نوسان
+function updateRadarBtnLamp(hasHot, dir, alive) {
+  const lamp = document.getElementById('volRadarLamp');
+  if (!lamp) return;
+  lamp.classList.remove('blink-up', 'blink-dn', 'alive');
+  // سبز = رادار آنلاین/اسکن موفق (کاربر سبز می‌خواهد)
+  // چشمک فقط شدت داغ بودن — نه قرمز برای «خراب»
+  if (alive || hasHot) {
+    lamp.style.background = '#26a69a';
+    lamp.style.boxShadow = '0 0 12px #26a69a';
+    if (hasHot) lamp.classList.add('blink-up');
+    else lamp.classList.add('alive');
+  } else {
+    lamp.style.background = 'var(--tx3)';
+    lamp.style.boxShadow = 'none';
+  }
+}
+
+// ─── اسکن ───
+export async function volScanNow() {
+  const lamp = document.getElementById('volLamp');
+  const badge = document.getElementById('volBadge');
+  const meta = document.getElementById('volMeta');
+  const sel = document.getElementById('volSelect');
+
+  if (badge) {
+    badge.textContent = 'اسکن…';
+    badge.className = 'vr-badge';
+  }
+
   try {
-    const r = await fetch('https://fapi.binance.com/fapi/v1/premiumIndex?symbol=' + sym);
-    if (r.ok) {
-      const j = await r.json();
-      MetaHist.aux.funding = parseFloat(j.lastFundingRate || j.fundingRate || 0) || 0;
-      MetaHist.aux.mark = parseFloat(j.markPrice || 0) || 0;
-    }
-  } catch (e) {}
-  try {
-    const r2 = await fetch('https://fapi.binance.com/fapi/v1/openInterest?symbol=' + sym);
-    if (r2.ok) {
-      const j2 = await r2.json();
-      MetaHist.aux.oi = parseFloat(j2.openInterest || 0) || 0;
-    }
-  } catch (e) {}
-  MetaHist.aux.at = Date.now();
-  try { localStorage.setItem(AUX_KEY, JSON.stringify(MetaHist.aux)); } catch (e) {}
-  try { S.auxMarket = MetaHist.aux; } catch (e) {}
-  return MetaHist.aux;
-}
+    const raw = await volFetchTickers();
+    const configured = FUT_SYMS.concat(SPOT_SYMS);
+    const available = Array.isArray(window.__TABDEAL_AVAILABLE_SYMBOLS)
+      ? window.__TABDEAL_AVAILABLE_SYMBOLS : configured;
+    const allow = new Set(available);
 
-function trainLogistic(samples, dim, tf) {
-  let w = Array(dim).fill(0);
-  let lr = 0.1;      // ع©ط§ظ‡ط´ lr ط¨ط±ط§غŒ غŒط§ط¯ع¯غŒط±غŒ ظ¾ط§غŒط¯ط§ط±طھط±
-  let epochs = 100;  // ط§ظپط²ط§غŒط´ epochs
-  
-  if (tf === '30m' || tf === '1h') {
-    lr = 0.06;      
-    epochs = 150;   
-  } else if (tf === '15m') {
-    lr = 0.08;
-    epochs = 120;
-  }
-  
-  for (let ep = 0; ep < epochs; ep++) {
-    for (let i = 0; i < samples.length; i++) {
-      const x = samples[i].x, y = samples[i].y;
-      let z = 0;
-      for (let j = 0; j < dim; j++) z += w[j] * (x[j] || 0);
-      const p = sigmoid(z);
-      const g = p - y;
-      for (let j = 0; j < dim; j++) w[j] -= lr * g * (x[j] || 0);
-    }
-  }
-  return w;
-}
-
-function oosScore(samples, w) {
-  if (!samples.length || !w) return null;
-  const mid = Math.floor(samples.length * 0.7);
-  const test = samples.slice(mid);
-  if (test.length < MIN_OOS_SAMPLES) {
-    return {
-      precision: null,
-      n: test.length,
-      coverage: 0,
-      note: 'ع©ظ…â€Œظ†ظ…ظˆظ†ظ‡ (test=' + test.length + ' < ' + MIN_OOS_SAMPLES + ')',
-      valid: false
-    };
-  }
-  let hit = 0, n = 0;
-  for (let i = 0; i < test.length; i++) {
-    const x = test[i].x;
-    let z = 0;
-    for (let j = 0; j < w.length; j++) z += w[j] * (x[j] || 0);
-    const p = sigmoid(z);
-    if (p >= OOS_SAMPLE_THR) {
-      n++;
-      if (test[i].y === 1) hit++;
-    }
-  }
-  if (n < MIN_OOS_SAMPLES) {
-    return {
-      precision: null,
-      n: n,
-      coverage: n / Math.max(1, test.length),
-      note: 'ع©ظ…â€Œظ†ظ…ظˆظ†ظ‡ (n=' + n + ' < ' + MIN_OOS_SAMPLES + ')',
-      valid: false
-    };
-  }
-  return {
-    precision: hit / n,
-    n: n,
-    coverage: n / Math.max(1, test.length),
-    totalTest: test.length,
-    valid: true
-  };
-}
-
-function acquireBusy() {
-  if (MetaHist.busy) {
-    const elapsed = Date.now() - MetaHist.busySince;
-    if (elapsed < BUSY_TIMEOUT_MS) {
-      return false;
-    }
-    console.warn('[META-HIST] âڑ ï¸ڈ busy timeout â€” force release after ' + Math.round(elapsed / 1000) + 's');
-  }
-  MetaHist.busy = true;
-  MetaHist.busySince = Date.now();
-  return true;
-}
-
-export async function trainMetaFromHistory(opts) {
-  opts = opts || {};
-  if (!acquireBusy()) return { ok: false, message: 'busy' };
-  try {
-    await refreshAuxMarket();
-    const tf = opts.tf || S.tf || '30m';
-    const limit = opts.limit || DEFAULT_LIMIT;
-    const bars = await fetchBars(tf, limit);
-    if (!bars || bars.length < 150) {
-      return { ok: false, message: 'ع©ظ†ط¯ظ„ ع©ط§ظپغŒ ظ†غŒط³طھ: ' + (bars ? bars.length : 0) };
-    }
-    const samples = [];
-    const H = Math.max(1, parseInt(opts.horizon, 10) || 1);
-    const pt = opts.pt || 1.5;
-    const sl = opts.sl || 1.0;
-    
-    for (let i = 100; i < bars.length - H - 1; i += 1) {
-      for (const side of [1, -1]) {
-        const mom = bars[i - 3] ? (bars[i].c - bars[i - 3].c) / bars[i - 3].c : 0;
-        if (side > 0 && mom < 0.0004) continue;
-        if (side < 0 && mom > -0.0004) continue;
-        const x = buildFeatures(bars, i, side);
-        const y = tripleLabel(bars, i, side, pt, sl, H);
-        samples.push({ x: x, y: y, side: side, i: i });
-      }
-    }
-    
-    if (samples.length < MIN_TOTAL_SAMPLES) {
-      console.warn('[META-HIST] âڑ ï¸ڈ ظ†ظ…ظˆظ†ظ‡ ع©ظ…: ' + samples.length + ' < ' + MIN_TOTAL_SAMPLES);
-      return { ok: false, message: 'ظ†ظ…ظˆظ†ظ‡ ع©ظ…: ' + samples.length, valid: false };
-    }
-
-    const dim = 12; // ظˆغŒعکع¯غŒ ط¯ظˆط§ط²ط¯ظ‡ظ…: ط¬ظ‡طھ ظ…ط¹ط§ظ…ظ„ظ‡
-    const w = trainLogistic(samples, dim, tf);
-    const oos = oosScore(samples, w);
-
-    const modelEntry = {
-      version: MODEL_VERSION,
-      w: w,
-      n: samples.length,
-      trainedAt: Date.now(),
-      source: 'triple_barrier_' + tf,
-      oos: oos,
-      tf: tf,
-      limit: limit,
-      valid: !!(oos && oos.valid && oos.precision != null)
-    };
-
-    MetaHist.byTf[tf] = modelEntry;
-
-    if (tf === (S.tf || '30m')) {
-      MetaHist.model = modelEntry;
-    }
-
-    MetaHist.lastTrain = Date.now();
-
-    try {
-      localStorage.setItem(META_KEY, JSON.stringify({
-        main: MetaHist.model,
-        byTf: MetaHist.byTf,
-        at: Date.now()
-      }));
-    } catch (e) {}
-
-    try {
-      if (window.Advanced) {
-        window.Advanced.metaModel = modelEntry;
-        window.Advanced.metaByTf = MetaHist.byTf;
-      }
-    } catch (e) {}
-
-    try {
-      const hist = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
-      hist.unshift({
-        ts: Date.now(),
-        tf: tf,
-        n: samples.length,
-        oosN: oos ? oos.n : 0,
-        prec: oos && oos.precision != null ? oos.precision : null,
-        valid: modelEntry.valid
-      });
-      if (hist.length > 100) hist.length = 100;
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(hist));
-    } catch (e) {}
-
-    let msg = 'Meta آ· n=' + samples.length + ' آ· tf=' + tf + ' آ· limit=' + limit;
-    if (modelEntry.valid) {
-      const ci = 1.96 * Math.sqrt(oos.precision * (1 - oos.precision) / oos.n);
-      msg += ' آ· OOS prec=' + (oos.precision * 100).toFixed(1) + '% آ± ' + (ci * 100).toFixed(1) + '% (n=' + oos.n + ', cov=' + (oos.coverage * 100).toFixed(0) + '%)';
-      console.log('[META-HIST] âœ…', msg);
-      try { toast('ًں§  ' + msg, 'ok'); } catch (e) {}
-    } else {
-      msg += ' آ· OOS ظ…ظˆظ‚طھ ط±ط¯ ط´ط¯ (' + (oos ? oos.note : 'no score') + ')';
-      if (oos && oos.note && String(oos.note).indexOf('ع©ظ…â€Œظ†ظ…ظˆظ†ظ‡') >= 0) {
-        console.log('[META-HIST] â„¹ï¸ڈ', msg, 'آ· ظ†ط§ط¯غŒط¯ظ‡ ع¯ط±ظپطھظ‡ ط´ط¯');
-      } else {
-        console.warn('[META-HIST] âڑ ï¸ڈ', msg);
-      }
-    }
-
-    return { ok: true, n: samples.length, oos: oos, tf: tf, valid: modelEntry.valid };
-  } catch (e) {
-    console.warn('[META-HIST]', e);
-    return { ok: false, message: String(e.message || e) };
-  } finally {
-    MetaHist.busy = false;
-  }
-}
-
-export function loadMetaHistModel() {
-  try {
-    const o = JSON.parse(localStorage.getItem(META_KEY) || 'null');
-    if (o && o.main && o.main.version === MODEL_VERSION && o.main.w && o.main.w.length === 12) {
-      MetaHist.model = o.main;
-      MetaHist.byTf = Object.fromEntries(Object.entries(o.byTf || {}).filter(function (kv) {
-        return kv[1] && kv[1].version === MODEL_VERSION && Array.isArray(kv[1].w) && kv[1].w.length === 12;
-      }));
-      if (window.Advanced) {
-        window.Advanced.metaModel = o.main;
-        window.Advanced.metaByTf = MetaHist.byTf;
-      }
-    }
-  } catch (e) {}
-  try {
-    const a = JSON.parse(localStorage.getItem(AUX_KEY) || 'null');
-    if (a) MetaHist.aux = Object.assign(MetaHist.aux, a);
-  } catch (e) {}
-}
-
-export function metaPredictHist(ctx) {
-  ctx = ctx || {};
-  const tf = S.tf || '30m';
-  const tfModel = MetaHist.byTf[tf];
-  const w = (tfModel && tfModel.version === MODEL_VERSION && tfModel.w && tfModel.w.length === 12 && tfModel.w)
-    || (MetaHist.model && MetaHist.model.version === MODEL_VERSION && MetaHist.model.w && MetaHist.model.w.length === 12 && MetaHist.model.w)
-    || (window.Advanced && window.Advanced.metaModel && window.Advanced.metaModel.version === MODEL_VERSION && window.Advanced.metaModel.w && window.Advanced.metaModel.w.length === 12 && window.Advanced.metaModel.w);
-  if (!w || !w.length) return { p: null, accept: null, trained: false, tf: tf };
-
-  const fund = MetaHist.aux.funding != null ? MetaHist.aux.funding : 0;
-  const x = [
-    1,
-    Math.abs(ctx.score || ctx.booktScore || 0) / 4,
-    (ctx.confirms || 0) / 5,
-    ctx.flowDir || 0,
-    ctx.depthDir || 0,
-    ctx.imb5 || 0,
-    ctx.agree != null ? ctx.agree : 0.5,
-    Math.abs(ctx.ensDir || 0),
-    ctx.regime === 'bull' ? 1 : ctx.regime === 'bear' ? -1 : 0,
-    Math.max(-1, Math.min(1, fund * 200)),
-    Math.max(-2, Math.min(2, (ctx.ema200_dist || 0) * 10)), // ظˆغŒعکع¯غŒ ط¬ط¯غŒط¯
-    ctx.side === 'SELL' || ctx.side === -1 || ctx.side < 0 ? -1 : 1
-  ];
-  let z = 0;
-  for (let j = 0; j < w.length; j++) z += w[j] * (x[j] || 0);
-  const p = sigmoid(z);
-  const thr = OOS_PREDICT_THR;
-  const model = tfModel || MetaHist.model;
-  return {
-    p: p,
-    accept: p >= thr,
-    trained: true,
-    n: model.n || 0,
-    threshold: thr,
-    source: model.source || 'meta',
-    oos: model.oos,
-    valid: model.valid || false,
-    tf: tf
-  };
-}
-
-export function initMetaHist() {
-  loadMetaHistModel();
-  const TFS_TO_TRAIN = ['15m', '30m', '1h'];
-
-  setTimeout(async function () {
-    for (const tf of TFS_TO_TRAIN) {
-      if (document.hidden) break;
-      const r = await trainMetaFromHistory({ tf: tf, limit: DEFAULT_LIMIT });
-      console.log('[META-HIST] boot train ' + tf + ' â†’', r);
-      await new Promise(r => setTimeout(r, 2000)); 
-    }
-  }, 15000);
-
-  let cycleTfIdx = 0;
-  setInterval(function () {
-    if (document.hidden) return;
-    const tf = TFS_TO_TRAIN[cycleTfIdx % TFS_TO_TRAIN.length];
-    cycleTfIdx++;
-    trainMetaFromHistory({ tf: tf, limit: DEFAULT_LIMIT });
-  }, 30 * 60 * 1000);
-
-  setInterval(function () {
-    if (document.hidden) return;
-    refreshAuxMarket();
-  }, 5 * 60 * 1000);
-  setTimeout(refreshAuxMarket, 5000);
-
-  console.log('[META-HIST] ready آ· v3.6-local (limit=' + DEFAULT_LIMIT + ', horizon=1, minOOS=' + MIN_OOS_SAMPLES + ', thr=' + OOS_PREDICT_THR + ')');
-}
-
-try {
-  window.MetaHist = MetaHist;
-  window.trainMetaFromHistory = trainMetaFromHistory;
-  window.metaPredictHist = metaPredictHist;
-  window.refreshAuxMarket = refreshAuxMarket;
-  const _prev = window.metaPredict;
-  window.metaPredict = function (ctx) {
-    const h = metaPredictHist(ctx);
-    if (h.trained && h.p != null) return h;
-    if (typeof _prev === 'function') return _prev(ctx);
-    return h;
-  };
-} catch (e) {}
-
-========== js\lab\model-bridge.js ==========
-/**
- * js/lab/model-bridge.js
- * ظ¾ظ„ ط§طھطµط§ظ„ ط¨ظ‡ ظ…ط¯ظ„â€Œظ‡ط§غŒ CandlePredictor (ظپط§غŒظ„â€Œظ‡ط§غŒ .pkl ظ…ط­ظ„غŒ)
- *
- * ظ…ط±ظˆط±ع¯ط± ظ†ظ…غŒâ€Œطھظˆط§ظ†ط¯ pickle ظ¾ط§غŒطھظˆظ† ط±ط§ ط§ط¬ط±ط§ ع©ظ†ط¯.
- * ط§غŒظ† ظ…ط§عکظˆظ„:
- *  1) ظˆط¶ط¹غŒطھ ظˆط¬ظˆط¯ ظ…ط¯ظ„â€Œظ‡ط§ ط±ط§ ط§ط² model-server ظ…ط­ظ„غŒ ظ…غŒâ€Œظ¾ط±ط³ط¯ (ظ¾ظˆط±طھ 8790)
- *  2) ط¯ط± طµظˆط±طھ ظ†ط¨ظˆط¯ ط³ط±ظˆط±طŒ ط§ط² MODEL_BASELINES (ظ†طھط§غŒط¬ offline test.zip) ط§ط³طھظپط§ط¯ظ‡ ظ…غŒâ€Œع©ظ†ط¯
- *  3) ط¯ط±ط®ظˆط§ط³طھ ظ¾غŒط´â€Œط¨غŒظ†غŒ ط±ط§ ط¨ظ‡ ط³ط±ظˆط± Python ظ…غŒâ€Œظپط±ط³طھط¯
- *
- * ظ†طµط¨ ظ…ط¯ظ„â€Œظ‡ط§: unzip models.zip â†’ analysis/models/candle_predictor_{tf}.pkl
- */
-
-import { S } from '../core/state.js';
-import { MODEL_BASELINES } from './lab-walkforward.js';
-
-const MODEL_SERVER = 'http://127.0.0.1:8790';
-const TFS = ['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1d'];
-
-export const ModelBridge = {
-  hasLocal: true,
-  ready: false,
-  available: {},   // tf -> true/false
-  lastError: null,
-  lastCheck: 0
-};
-
-/** ظˆط¶ط¹غŒطھ ظ…ط¯ظ„â€Œظ‡ط§ ط§ط² ط³ط±ظˆط± ظ…ط­ظ„غŒ */
-export async function checkModels() {
-  try {
-    const r = await fetch(MODEL_SERVER + '/status', { cache: 'no-store' });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const d = await r.json();
-    ModelBridge.ready = !!d.ok;
-    ModelBridge.available = d.models || {};
-    ModelBridge.lastError = null;
-    ModelBridge.lastCheck = Date.now();
-    return d;
-  } catch (e) {
-    ModelBridge.ready = false;
-    ModelBridge.available = {};
-    ModelBridge.lastError = String(e.message || e); _predictFailAt = Date.now();
-    ModelBridge.lastCheck = Date.now();
-    return { ok: false, error: ModelBridge.lastError, offline_baselines: true };
-  }
-}
-
-/**
- * ط¯ط±ط®ظˆط§ط³طھ ظ¾غŒط´â€Œط¨غŒظ†غŒ ط§ط² ظ…ط¯ظ„ .pkl
- * candles: ط¢ط±ط§غŒظ‡ {open,high,low,close,volume,time}
- * returns: { forecast, confidence, dir, source: 'model'|'baseline' }
- */
-let _predictFailAt = 0;
-
-/** ظ…ط¯ظ„ logit_*.json ط¢ظ…ظˆط²ط´â€Œط´ط¯ظ‡ ظ…ط­ظ„غŒ (ط¨ط¯ظˆظ† model-server) */
-const _logitCache = {};
-async function loadLogit(tf) {
-  if (_logitCache[tf]) return _logitCache[tf];
-  const paths = [
-    'analysis/models/logit_' + tf + '.json',
-    'data/research/train_million/logit_' + tf + '.json'
-  ];
-  for (const p of paths) {
-    try {
-      const r = await fetch(p + '?v=' + Date.now());
-      if (!r.ok) continue;
-      const j = await r.json();
-      if (j && j.w && j.b != null) {
-        _logitCache[tf] = j;
-        return j;
-      }
-    } catch (e) {}
-  }
-  return null;
-}
-
-function logitFeatures(candles) {
-  const n = candles.length;
-  if (n < 35) return null;
-  const c = (i) => {
-    const x = candles[n - 1 - i];
-    return +(x.close ?? x.c ?? 0);
-  };
-  const o = (i) => {
-    const x = candles[n - 1 - i];
-    return +(x.open ?? x.o ?? 0);
-  };
-  const h = (i) => {
-    const x = candles[n - 1 - i];
-    return +(x.high ?? x.h ?? 0);
-  };
-  const l = (i) => {
-    const x = candles[n - 1 - i];
-    return +(x.low ?? x.l ?? 0);
-  };
-  const v = (i) => {
-    const x = candles[n - 1 - i];
-    return +(x.volume ?? x.v ?? 0);
-  };
-  const c0 = c(0);
-  if (!(c0 > 0)) return null;
-  const r1 = (c0 - c(1)) / c(1);
-  const r3 = (c0 - c(3)) / c(3);
-  const r8 = (c0 - c(8)) / c(8);
-  const r20 = (c0 - c(20)) / c(20);
-  let hi = -Infinity, lo = Infinity, v10 = 0, v30 = 0;
-  for (let i = 0; i < 30; i++) {
-    hi = Math.max(hi, h(i)); lo = Math.min(lo, l(i));
-    if (i < 10) v10 += v(i);
-    v30 += v(i);
-  }
-  const rng = (hi - lo) / c0;
-  const vr = (v10 / 10) / (v30 / 30 + 1e-12);
-  const body = (c0 - o(0)) / c0;
-  return [r1, r3, r8, r20, rng, vr, body];
-}
-
-function sigmoid(z) {
-  z = Math.max(-20, Math.min(20, z));
-  return 1 / (1 + Math.exp(-z));
-}
-
-export async function predictWithLogit(tf, candles) {
-  const model = await loadLogit(tf || '15m');
-  if (!model) return null;
-  const x = logitFeatures(candles || []);
-  if (!x) return null;
-  let z = +model.b || 0;
-  const w = model.w || [];
-  for (let i = 0; i < w.length && i < x.length; i++) z += (+w[i] || 0) * x[i];
-  const pUp = sigmoid(z);
-  const dir = pUp >= 0.5 ? 1 : -1;
-  const conf = Math.round(Math.abs(pUp - 0.5) * 200); // 0..100
-  return {
-    ok: true,
-    source: 'logit_local',
-    direction: dir > 0 ? 'up' : 'down',
-    dir: dir,
-    prob_up: pUp,
-    confidence: Math.max(35, Math.min(85, conf + 40)),
-    metrics: model.metrics || null
-  };
-}
-
-
-export async function predictWithModel(tf, candles, horizon = 1) {
-  // ط§ع¯ط± ط³ط±ظˆط± غµغ°غ° ظ…غŒâ€Œط¯ظ‡ط¯طŒ غ¹غ°ط«ط§ظ†غŒظ‡ طµط¨ط± ع©ظ† طھط§ ط§ط³ظ¾ظ… ظ†ط´ظˆط¯
-  if (Date.now() - _predictFailAt < 90000) {
-    const base = MODEL_BASELINES[tf || S.tf || '15m'] || MODEL_BASELINES._avg || {};
-    return { ok: false, source: 'baseline', confidence: base.avg_confidence || 40, direction_accuracy: base.direction_accuracy, note: 'model cooldown after error' };
-  }
-  const t = tf || S.tf || '15m';
-  // ط§ظˆظ„ ظ…ط¯ظ„ logit ظ…ط­ظ„غŒ ط¢ظ…ظˆط²ط´â€Œط¯غŒط¯ظ‡ (ط³ط±غŒط¹طŒ ط¨ط¯ظˆظ† ط³ط±ظˆط±)
-  try {
-    const loc = await predictWithLogit(t, candles || S.candles || []);
-    if (loc && loc.ok) return loc;
-  } catch (eL) {}
-  try {
-    const r = await fetch(MODEL_SERVER + '/predict', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        tf: t,
-        horizon: horizon,
-        candles: (candles || S.candles || []).slice(-200).map(c => ({
-          open: c.open, high: c.high, low: c.low, close: c.close,
-          volume: c.volume || 0, time: c.time
-        }))
+    let rows = raw
+      .filter(t => {
+        const s = (t.symbol || '');
+        if (!s.endsWith('USDT')) return false; if (allow.size < 5) return true; return allow.has(s);
       })
-    });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const d = await r.json();
-    if (d && d.ok) {
-      return { ...d, source: 'model' };
+      .map(t => {
+        const chg = parseFloat(t.priceChangePercent || t.priceChange || 0) || 0;
+        const last = parseFloat(t.lastPrice || 0) || 0;
+        const vol = parseFloat(t.quoteVolume || t.volume || 0) || 0;
+        return {
+          symbol: t.symbol,
+          chg,
+          last,
+          vol,
+          abs: Math.abs(chg)
+        };
+      })
+      .filter(x => x.last > 0)
+      .sort((a, b) => b.abs - a.abs);
+
+    if (!rows.length) {
+      rows = raw.filter(t => String(t.symbol||'').endsWith('USDT'))
+        .map(t => {
+          const chg = parseFloat(t.priceChangePercent || t.priceChange || 0) || 0;
+          const last = parseFloat(t.lastPrice || 0) || 0;
+          return { symbol: t.symbol, chg, last, vol: 0, abs: Math.abs(chg) };
+        }).filter(x => x.last > 0).sort((a,b) => b.abs - a.abs);
     }
-    _predictFailAt = Date.now(); throw new Error(d.error || 'predict failed');
+    VOL.data = rows.slice(0, 40);
+    if (!(window.__volLogN = (window.__volLogN||0)+1) || window.__volLogN % 5 === 1) console.log('[VOL] rows', VOL.data.length, VOL.data[0] && VOL.data[0].symbol);
+    try { if (VOL.data.length) updateRadarBtnLamp(false, 0, true); } catch (e) {}
+
+    const hot = VOL.data.filter(x => x.abs >= VOL.threshold);
+
+    // dropdown
+    if (sel) {
+      sel.innerHTML = VOL.data.map(x => {
+        const sign = x.chg >= 0 ? '+' : '';
+        const arrow = x.chg >= 0 ? '▲' : '▼';
+        return '<option value="' + x.symbol + '">' + arrow + ' ' +
+          x.symbol.replace('USDT', '') + ' · ' + sign + x.chg.toFixed(2) + '%</option>';
+      }).join('') || '<option>داده‌ای نیست</option>';
+    }
+
+    if (hot.length) {
+      const top = hot[0];
+      const dir = top.chg >= 0 ? 1 : -1;
+
+      if (lamp) {
+        lamp.classList.remove('on', 'on-dn');
+        lamp.classList.add(dir > 0 ? 'on' : 'on-dn');
+      }
+      updateRadarBtnLamp(true, dir, true);
+
+      if (badge) {
+        badge.textContent = hot.length + ' داغ';
+        badge.className = 'vr-badge hot' + (dir < 0 ? ' hot-dn' : '');
+      }
+
+      if (meta) {
+        meta.innerHTML = '<b style="color:var(--tx)">' + top.symbol.replace('USDT', '') + '</b> نوسان قوی<br>' +
+          '<span class="' + (top.chg >= 0 ? 'up' : 'dn') + '">' +
+          (top.chg >= 0 ? '▲ +' : '▼ ') + top.chg.toFixed(2) + '% در ۲۴س</span>' +
+          ' · قیمت ' + fmt(top.last, top.last > 100 ? 2 : 6);
+      }
+
+      VOL.selected = top.symbol;
+    } else {
+      if (lamp) lamp.classList.remove('on', 'on-dn');
+      updateRadarBtnLamp(false, 0, VOL.data && VOL.data.length > 0);
+
+      if (badge) {
+        badge.textContent = 'آرام';
+        badge.className = 'vr-badge';
+      }
+      if (meta) {
+        meta.textContent = VOL.data.length
+          ? ('بیشترین: ' + VOL.data[0].symbol.replace('USDT', '') + ' ' + VOL.data[0].chg.toFixed(2) + '%')
+          : 'بازار آرام';
+      }
+    }
+
+    if (sel && VOL.data[0]) {
+      sel.style.borderColor = VOL.data[0].chg >= 0 ? 'var(--gn)' : 'var(--rd)';
+    }
   } catch (e) {
-    // fallback: ظپظ‚ط· baseline ط¢ظ…ط§ط±غŒ ط§ط² test.zip
-    const base = MODEL_BASELINES[t] || MODEL_BASELINES._avg || {};
-    return {
-      ok: false,
-      source: 'baseline',
-      error: String(e.message || e),
-      confidence: base.avg_confidence || 40,
-      direction_accuracy: base.direction_accuracy,
-      note: 'ظ…ط¯ظ„ .pkl ط¯ط± ط¯ط³طھط±ط³ ظ†غŒط³طھ â€” ط§ط² baseline offline ط§ط³طھظپط§ط¯ظ‡ ط´ط¯. model-server.py ط±ط§ ط§ط¬ط±ط§ ظˆ models.zip ط±ط§ extract ع©ظ†غŒط¯.'
-    };
+    if (meta) meta.textContent = 'خطا در اسکن: ' + (e.message || e);
+    if (lamp) lamp.classList.remove('on', 'on-dn');
+    updateRadarBtnLamp(false, 0, false);
   }
 }
 
-/** ظ…طھظ† ظˆط¶ط¹غŒطھ ط¨ط±ط§غŒ UI */
-export function modelStatusText() {
-  const av = ModelBridge.available || {};
-  let n = 0;
-  for (const tf of TFS) {
-    const row = av[tf];
-    if (row === true || (row && (row.exists || row.type))) n++;
+// ─── انتخاب از dropdown ───
+export function onVolSelect() {
+  const sel = document.getElementById('volSelect');
+  if (!sel || !sel.value) return;
+
+  VOL.selected = sel.value;
+  const row = VOL.data.find(x => x.symbol === VOL.selected);
+  const meta = document.getElementById('volMeta');
+
+  if (row && meta) {
+    meta.innerHTML = '<b style="color:var(--tx)">' + row.symbol.replace('USDT', '') + '</b><br>' +
+      '<span class="' + (row.chg >= 0 ? 'up' : 'dn') + '">' +
+      (row.chg >= 0 ? '▲ +' : '▼ ') + row.chg.toFixed(2) + '%</span>' +
+      ' · نوسان: <b class="' + (row.abs >= 5 ? 'up' : row.abs >= 3 ? 'dn' : '') + '">' +
+      row.abs.toFixed(1) + '%</b>' +
+      '<div style="margin-top:4px;color:var(--ac)">کلیک = معامله ' + row.symbol.replace('USDT', '') + '</div>';
   }
-  if (!n && typeof av === 'object') {
-    // fallback: count keys marked exists
-    for (const k of Object.keys(av)) {
-      const row = av[k];
-      if (row === true || (row && row.exists)) n++;
-    }
-  }
-  if (ModelBridge.ready && n > 0) {
-    return 'ظ…ط¯ظ„â€Œظ‡ط§ ط¢ظ†ظ„ط§غŒظ† آ· ' + n + '/' + TFS.length + ' TF';
-  }
-  if (ModelBridge.lastError) return 'ظ…ط¯ظ„ ط¢ظپظ„ط§غŒظ† آ· baseline';
-  return 'ظ…ط¯ظ„ ط¯ط± ط­ط§ظ„ ط¨ط±ط±ط³غŒâ€¦';
+
+  volTradeSelected();
 }
 
-export { TFS as MODEL_TFS };
+// ─── معامله نماد انتخاب شده ───
+export function volTradeSelected() {
+  const sel = document.getElementById('volSelect');
+  let sym = VOL.selected || (sel && sel.value) || '';
+  sym = String(sym || '').toUpperCase().trim();
 
-if (typeof window !== 'undefined') {
-  Object.assign(window, {
-    checkModels,
-    predictWithModel,
-    modelStatusText,
-    ModelBridge
-  });
-}
+  if (!sym) {
+    toast('نمادی انتخاب نشده', 'er');
+    return;
+  }
 
-try { window.predictWithLogit = predictWithLogit; } catch (e) {}
+  if (!sym.endsWith('USDT')) sym += 'USDT';
+  VOL.selected = sym;
 
-========== js\lab\orderflow\of-lab-bridge.js ==========
-/**
- * of-lab-bridge.js v2.2 â€” export ظ†ط§ظ…â€Œط¯ط§ط± ظ‚ط·ط¹غŒ
- */
-export function applyOrderFlowToSignal(sig) {
+  const available = window.__TABDEAL_AVAILABLE_SYMBOLS;
+  if (Array.isArray(available) && available.length && !available.includes(sym)) {
+    toast('این نماد در futures تبادل در دسترس نیست', 'er');
+    return;
+  }
+
+  if (typeof FUT_SYMS !== 'undefined' && !FUT_SYMS.includes(sym)) {
+    FUT_SYMS.unshift(sym);
+  }
+  if (typeof SPOT_SYMS !== 'undefined' && !SPOT_SYMS.includes(sym)) {
+    SPOT_SYMS.unshift(sym);
+  }
+
+  S.symbol = sym;
+  const hidden = document.getElementById('symbolSelect');
+  const input = document.getElementById('symbolSearch');
+
+  if (hidden) hidden.value = sym;
+  if (input) input.value = sym;
+
+  const dd = document.getElementById('symDropdown');
+  if (dd) dd.style.display = 'none';
+
+  try { if (typeof updBtn === 'function') updBtn(); } catch (e) {}
+
   try {
-    const S = (typeof window !== 'undefined' && window.S) || {};
-    let of = S.orderFlow || null;
-    let feat = S.ofFeatures || null;
-
-    if ((!of || !of.ok) && typeof window.analyzeOrderFlow === 'function') {
-      try {
-        const candles = S.candles || S.bars || [];
-        if (candles.length >= 20) {
-          of = window.analyzeOrderFlow(candles, { obImbalance: S.obImbalance }) || of;
-          feat = S.ofFeatures || feat;
-        }
-      } catch (e) {}
+    if (S.ws) {
+      S.ws.onclose = null;
+      S.ws.close();
+      S.ws = null;
     }
+  } catch (e) {}
 
-    if (!sig) return sig;
-    if (!of && !feat) return sig;
+  if (typeof fetchTicker === 'function') fetchTicker();
+  if (typeof loadCandles === 'function') loadCandles();
+  if (typeof renderAll === 'function') renderAll();
 
-    const out = { ...sig };
-    const ofSignal = String((of && of.signal) || (feat && feat.ofSignal) || 'WAIT').toUpperCase();
-    const bull = Number(of && of.bullish != null ? of.bullish : 50);
-    const bear = Number(of && of.bearish != null ? of.bearish : 50);
-    const strength = Number(of && of.strength != null ? of.strength : Math.abs(bull - bear));
-    const conflict = !!(of && of.conflict);
-    const real = !!(feat && feat.realTrades) || !!(of && of.realTrades);
+  setTimeout(() => {
+    try {
+      if (typeof setPct === 'function') {
+        setPct(S.market === 'spot' ? 1 : 0.5);
+      }
+    } catch (e) {}
+  }, 600);
 
-    let labSide = 'FLAT';
-    const st = String(out.state || out.signal || out.side || '').toUpperCase();
-    if (st.includes('BUY') || (typeof out.dir === 'number' && out.dir > 0.05)) labSide = 'BUY';
-    else if (st.includes('SELL') || (typeof out.dir === 'number' && out.dir < -0.05)) labSide = 'SELL';
+  toast('نماد ' + sym.replace('USDT', '') + ' باز شد');
+}
 
-    let conf = typeof out.confidence === 'number' ? out.confidence
-      : (out.summary && +out.summary.confPct) || 0;
-    const notes = [];
-    const scale = real ? 1.0 : 0.55;
-    const alignBoost = Math.min(10, (4 + strength * 0.08) * scale);
-    const conflictCut = Math.min(8, (3 + strength * 0.05) * scale);
+// ─── Toggle نمایش/مخفی ───
+export function toggleVolRadar() {
+  const el = document.getElementById('volRadar');
+  if (!el) return;
 
-    if (ofSignal === 'BUY' && labSide === 'BUY') {
-      conf = Math.min(94, conf + alignBoost);
-      notes.push('OF ظ‡ظ…â€Œط¬ظ‡طھ ط®ط±غŒط¯');
-    } else if (ofSignal === 'SELL' && labSide === 'SELL') {
-      conf = Math.min(94, conf + alignBoost);
-      notes.push('OF ظ‡ظ…â€Œط¬ظ‡طھ ظپط±ظˆط´');
-    } else if (ofSignal === 'BUY' && labSide === 'SELL') {
-      conf = Math.max(28, conf - conflictCut);
-      notes.push('OF ظ…ط®ط§ظ„ظپ (ط®ط±غŒط¯ vs ظپط±ظˆط´ Lab)');
-    } else if (ofSignal === 'SELL' && labSide === 'BUY') {
-      conf = Math.max(28, conf - conflictCut);
-      notes.push('OF ظ…ط®ط§ظ„ظپ (ظپط±ظˆط´ vs ط®ط±غŒط¯ Lab)');
-    } else if (conflict || ofSignal === 'WAIT') {
-      conf = Math.max(30, conf - 2 * scale);
-      notes.push('OF ظ…ظ†طھط¸ط±/ظ…طھط¹ط§ط±ط¶');
-    }
-
-    out.confidence = Math.round(conf);
-    if (out.summary && typeof out.summary === 'object') {
-      out.summary = { ...out.summary, confPct: Math.round(conf) };
-    }
-    out.orderFlow = {
-      signal: ofSignal,
-      bullish: Math.round(bull),
-      bearish: Math.round(bear),
-      strength: Math.round(strength),
-      real,
-      notes,
-      reasons: (of && of.reasons) || []
-    };
-    if (notes.length && !(out.reason || '').includes('OF ')) {
-      out.reason = ((out.reason || '') + ' آ· ' + notes.join(' آ· ')).replace(/^\s*آ·\s*/, '');
-    }
-    return out;
-  } catch (e) {
-    return sig;
+  const isHidden = el.style.display === 'none' || !el.style.display;
+  if (isHidden) {
+    el.style.display = 'block';
+  } else {
+    el.style.display = 'none';
   }
 }
 
-export function refreshOrderFlowFeatures() {
-  try {
-    const S = (typeof window !== 'undefined' && window.S) || {};
-    const candles = S.candles || S.bars || [];
-    if (candles.length < 20 || typeof window.analyzeOrderFlow !== 'function') return null;
-    return window.analyzeOrderFlow(candles, { obImbalance: S.obImbalance });
-  } catch (e) {
-    return null;
-  }
+// ─── شروع ───
+export function startVolRadar() {
+  try { updateRadarBtnLamp(false, 0, true); } catch (e) {}
+  volScanNow();
+  if (VOL.timer) clearInterval(VOL.timer);
+  VOL.timer = setInterval(volScanNow, VOL.intervalMs);
 }
 
+// ─── تزریق به window ───
+Object.assign(window, {
+  volScanNow,
+  onVolSelect,
+  volTradeSelected,
+  toggleVolRadar,
+  startVolRadar
+});
+// bridge نهنگ برای چارت پیش‌بینی
 try {
   if (typeof window !== 'undefined') {
-    window.applyOrderFlowToSignal = applyOrderFlowToSignal;
-    window.refreshOrderFlowFeatures = refreshOrderFlowFeatures;
+    setInterval(function () {
+      try {
+        if (!window.VolRadar) return;
+        const c = (window.S && window.S.candles) || [];
+        if (c.length < 25) return;
+        const last = c[c.length - 1];
+        const v = last.v || last.volume || 0;
+        let avg = 0;
+        for (let i = c.length - 21; i < c.length - 1; i++) avg += (c[i].v || c[i].volume || 0);
+        avg /= 20;
+        if (avg > 0 && v > avg * 2.5) {
+          const bull = (last.c || last.close) >= (last.o || last.open);
+          const alert = { at: Date.now(), side: bull ? 'buy' : 'sell', score: v / avg };
+          window.VolRadar.lastAlert = alert;
+          if (window.S) window.S.whaleAlert = alert;
+        }
+      } catch (e) {}
+    }, 4000);
   }
 } catch (e) {}
 
-========== js\lab\research-worker.js ==========
 
-/** ط§ط¯ط؛ط§ظ… claims ع©طھط§ط¨â€Œظ‡ط§ ط¯ط± policy ظˆ ظˆط²ظ†â€Œظ‡ط§ */
 
-function getPolicy() {
-  try {
-    if (!ResearchWorker.policy) {
-      ResearchWorker.policy = {
-        onlyStrongBias: 0.3,
-        minScoreBoost: 0.05,
-        volumeWeight: 1,
-        preferTf: null,
-        trendBias: 0
-      };
-    }
-    const raw = localStorage.getItem('tabdeal_rw_policy_v1');
-    if (raw) Object.assign(ResearchWorker.policy, JSON.parse(raw));
-  } catch (e) {}
-  return ResearchWorker.policy;
+================================================================================
+FILE: js\bot-stats-dashboard.js
+SIZE: 7380
+SHA256: 09138AFF77D3FA8E8C1CBDCBBE8698D4399519BB1008DE43650697E9669DE647
+================================================================================
+/**
+ * js/bot-stats-dashboard.js
+ * داشبورد آمار و عملکرد ربات
+ */
+
+export function openStatsDashboard() {
+  // اگر مودال وجود نداره، بسازش
+  if (!document.getElementById('statsModal')) {
+    const modalHTML = `
+      <div class="modal-overlay" id="statsModal" onclick="if(event.target===this)closeStatsDashboard()">
+        <div class="modal" onclick="event.stopPropagation()" style="width:min(700px, 94vw);max-height:90vh;overflow:auto;">
+          <div class="modal-head">
+            <h2>📊 داشبورد عملکرد ربات</h2>
+            <button class="modal-close" onclick="closeStatsDashboard()">✕</button>
+          </div>
+          <div class="modal-body" style="padding:16px">
+            
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+              <div style="background:rgba(38,166,154,0.1);border:1px solid var(--gn);border-radius:8px;padding:12px;">
+                <div style="font-size:12px;color:var(--tx2);margin-bottom:4px">سود/ضرر کل (PnL)</div>
+                <div id="statTotalPnl" style="font-size:24px;font-weight:900;color:var(--gn)">$0.00</div>
+              </div>
+              
+              <div style="background:rgba(239,83,80,0.1);border:1px solid var(--rd);border-radius:8px;padding:12px;">
+                <div style="font-size:12px;color:var(--tx2);margin-bottom:4px">تعداد معاملات بسته شده</div>
+                <div id="statTradeCount" style="font-size:24px;font-weight:900;color:var(--tx)">0</div>
+              </div>
+
+              <div style="background:rgba(255,255,255,0.05);border:1px solid var(--bd);border-radius:8px;padding:12px;">
+                <div style="font-size:12px;color:var(--tx2);margin-bottom:4px">وین ریت (Win Rate)</div>
+                <div id="statWinRate" style="font-size:24px;font-weight:900;color:var(--ac)">—%</div>
+              </div>
+
+              <div style="background:rgba(255,255,255,0.05);border:1px solid var(--bd);border-radius:8px;padding:12px;">
+                <div style="font-size:12px;color:var(--tx2);margin-bottom:4px">پوزیشن‌های باز</div>
+                <div id="statOpenPositions" style="font-size:24px;font-weight:900;color:var(--yl)">0</div>
+              </div>
+            </div>
+
+            <div style="margin-top:16px;">
+              <h3 style="font-size:13px;margin-bottom:8px;font-weight:800">آخرین معاملات</h3>
+              <table class="lab-table">
+                <thead><tr><th>زمان</th><th>نماد</th><th>جهت</th><th>قیمت ورود</th><th>PnL</th></tr></thead>
+                <tbody id="statRecentTrades">
+                  <tr><td colspan="5" style="text-align:center;opacity:0.6;">در حال بارگذاری...</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <!-- 🆕 دکمه بستن همه پوزیشن‌ها -->
+            <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--bd);">
+              <button class="btn btn-rd" id="btnCloseAll" onclick="closeAllPositions()" 
+                style="width:100%;padding:12px;font-size:14px;font-weight:800;background:#5c1a1a;color:#ff6666;border:1px solid #ff3333;">
+                ⚠️ بستن همه پوزیشن‌ها (Close All)
+              </button>
+              <div style="font-size:11px;color:var(--tx2);margin-top:6px;text-align:center;">
+                این عملیات تمام پوزیشن‌های باز فعلی را با قیمت بازار می‌بندد.
+              </div>
+            </div>
+
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.insertAdjacentHTML('beforeend', modalHTML);
+  }
+
+  document.getElementById('statsModal').classList.add('open');
+  updateStats();
 }
-function savePolicy(pol) {
-  try {
-    ResearchWorker.policy = pol || ResearchWorker.policy || {};
-    localStorage.setItem('tabdeal_rw_policy_v1', JSON.stringify(ResearchWorker.policy));
-    window.__rwPolicy = ResearchWorker.policy;
-  } catch (e) {}
+
+export function closeStatsDashboard() {
+  const el = document.getElementById('statsModal');
+  if (el) el.classList.remove('open');
 }
 
-export function mergeKnowledgeBaseClaims(kb) {
-  if (!kb) return;
-  const claims = kb.claims || [];
-  const strategies = kb.strategies || [];
-  const pol = getPolicy();
-  let applied = 0;
-  // claims
-  (claims || []).forEach(function (c) {
-    const text = (c.claim || c.text || '').toLowerCase();
-    const imp = (c.implication || '').toLowerCase();
-    if (!text && !imp) return;
-    // data-snooping / many rules â†’ only_strong
-    if (text.indexOf('data-snoop') >= 0 || text.indexOf('false discovery') >= 0 ||
-        imp.indexOf('data-snoop') >= 0 || imp.indexOf('false discovery') >= 0) {
-      pol.onlyStrongBias = Math.max(pol.onlyStrongBias || 0, 0.55);
-      applied++;
-    }
-    // transaction cost / fees
-    if (text.indexOf('transaction cost') >= 0 || text.indexOf('fee') >= 0 ||
-        text.indexOf('ظ‡ط²غŒظ†ظ‡') >= 0) {
-      pol.minScoreBoost = Math.max(pol.minScoreBoost || 0, 0.12);
-      applied++;
-    }
-    // regime / volatility
-    if (text.indexOf('regime') >= 0 || text.indexOf('volatil') >= 0) {
-      pol.volumeWeight = Math.max(pol.volumeWeight || 1, 1.15);
-      applied++;
-    }
-    // momentum / trend follow
-    if (text.indexOf('momentum') >= 0 || text.indexOf('trend') >= 0) {
-      pol.trendBias = Math.max(pol.trendBias || 0, 0.35);
-      applied++;
+function updateStats() {
+  // خواندن تاریخچه از localStorage
+  const history = JSON.parse(localStorage.getItem('btc_trade_history') || '[]');
+  // خواندن پوزیشن‌های باز از state اصلی
+  const openPositions = (window.S && window.S.positions) ? window.S.positions : [];
+  
+  let totalPnl = 0;
+  let winCount = 0;
+  let tradeCount = history.length;
+
+  history.forEach(trade => {
+    if (trade.pnl) {
+      totalPnl += trade.pnl;
+      if (trade.pnl > 0) winCount++;
     }
   });
-  // strategies from KB
-  (strategies || []).forEach(function (s) {
-    const a = (s.action || s.name || '').toLowerCase();
-    if (a.indexOf('avoid') >= 0 || a.indexOf('strong') >= 0) {
-      pol.onlyStrongBias = Math.max(pol.onlyStrongBias || 0, 0.45);
-      applied++;
-    }
-    if (a.indexOf('follow') >= 0 || a.indexOf('momentum') >= 0) {
-      pol.trendBias = Math.max(pol.trendBias || 0, 0.3);
-      applied++;
-    }
-  });
-  if (applied) {
-    ResearchWorker.stats.bookHintsApplied = (ResearchWorker.stats.bookHintsApplied || 0) + applied;
-    savePolicy(pol);
-    console.log('[RW] KB claims applied to policy آ· n=', applied, pol);
-  }
+
+  const winRate = tradeCount > 0 ? Math.round((winCount / tradeCount) * 100) : 0;
+
+  document.getElementById('statTotalPnl').textContent = '$' + totalPnl.toFixed(2);
+  document.getElementById('statTotalPnl').style.color = totalPnl >= 0 ? 'var(--gn)' : 'var(--rd)';
+  document.getElementById('statTradeCount').textContent = tradeCount;
+  document.getElementById('statWinRate').textContent = winRate + '%';
+  document.getElementById('statOpenPositions').textContent = openPositions.length;
+
+  // نمایش آخرین معاملات
+  const recentHTML = history.slice(-5).reverse().map(t => `
+    <tr>
+      <td>${new Date(t.ts).toLocaleTimeString('fa-IR')}</td>
+      <td>${t.symbol || 'BTCUSDT'}</td>
+      <td style="color:${t.side === 'BUY' ? 'var(--gn)' : 'var(--rd)'}">${t.side}</td>
+      <td>${t.entry ? Number(t.entry).toFixed(2) : '—'}</td>
+      <td style="color:${(t.pnl || 0) >= 0 ? 'var(--gn)' : 'var(--rd)'}">${t.pnl ? '$' + t.pnl.toFixed(2) : '—'}</td>
+    </tr>
+  `).join('') || '<tr><td colspan="5" style="text-align:center;opacity:0.6;">هنوز معامله‌ای انجام نشده</td></tr>';
+
+  document.getElementById('statRecentTrades').innerHTML = recentHTML;
 }
 
-/**
- * research-worker.js â€” Research + Continuous Learning Worker (web)
- *
- * ظˆط§ظ‚ط¹غŒطھâ€Œظ‡ط§:
- * - WF / BT SCAN / Lab engines ظˆط§ظ‚ط¹غŒâ€Œط§ظ†ط¯.
- * - KB ط§ط² ظ…ظ‚ط§ظ„ط§طھ ط§ط³طھط®ط±ط§ط¬â€Œط´ط¯ظ‡ ط§ط³طھ (ظ†ظ‡ ط§ط¯ط¹ط§غŒ ط®ظˆط§ظ†ط¯ظ† ع©ط§ظ…ظ„ ظ‡ظ…ظ‡ PDFظ‡ط§).
- * - آ«ط¯ط±طµط¯ غŒط§ط¯ع¯غŒط±غŒآ» = ظ¾غŒط´ط±ظپطھ ط¢ط²ظ…ط§غŒط´â€Œظ‡ط§غŒ ظˆط§ظ‚ط¹غŒ + ظ¾ظˆط´ط´ ظ…ظ†ط§ط¨ط¹/ظپط±ط¶غŒظ‡â€Œظ‡ط§ (ظ†ظ‡ ط¬ط§ط¯ظˆ).
- * - ط§ع¯ط± ظ†طھغŒط¬ظ‡ ط¶ط¹غŒظپ ط¨ط§ط´ط¯طŒ ط§ط² claims ع©طھط§ط¨â€Œظ‡ط§ ظپغŒظ„طھط±/ظ¾غŒط´ظ†ظ‡ط§ط¯ ط³ط®طھâ€Œع¯غŒط±ط§ظ†ظ‡â€Œطھط± ط§ط¹ظ…ط§ظ„ ظ…غŒâ€Œط´ظˆط¯.
- */
-
-import { S } from '../core/state.js';
-import { toast } from '../core/utils.js';
-import { runWalkForward } from './lab-walkforward.js';
-import { booktDecide } from './bookt-engine.js';
-
-const STORAGE_LEARN = 'tabdeal_rw_learn_v1';
-
-export const ResearchWorker = {
-  kb: null,
-  loaded: false,
-  policy: {
-    minScoreBoost: 0,      // 0..0.25 ط§ط¶ط§ظپظ‡ ط¨ظ‡ ط¢ط³طھط§ظ†ظ‡
-    volumeWeight: 1,       // 0.8..1.4
-    preferTf: '15m',       // ظ¾غŒط´ظ†ظ‡ط§ط¯ TF
-    onlyStrongBias: 0,     // 0..1 طھظ…ط§غŒظ„ ط¨ظ‡ ظپظ‚ط· STRONG
-    maxTradesPerHour: 12,
-    lastActions: []        // ط¬ظ„ظˆع¯غŒط±غŒ ط§ط² طھع©ط±ط§ط±
-  },
-  lastExperiment: null,
-  status: 'idle', // idle | loading | ready | running | learning | error
-  learning: false,
-  learnPct: 0,
-  learnTimer: null,
-  lessons: [],       // ط¢ظ…ظˆط®طھظ‡â€Œظ‡ط§ ط§ط² ع©طھط§ط¨ + ط¢ط²ظ…ط§غŒط´
-  stats: {
-    experiments: 0,
-    wins: 0,         // ط¢ط²ظ…ط§غŒط´â€Œظ‡ط§غŒغŒ ط¨ط§ OOS > 0.52
-    sourcesSeen: 0,
-    strategiesTested: 0,
-    bookHintsApplied: 0,
-    lastOos: null,
-    bestOos: null
+// 🆕 تابع بستن همه پوزیشن‌ها
+export function closeAllPositions() {
+  if (!window.S || !window.S.positions || window.S.positions.length === 0) {
+    alert('هیچ پوزیشن بازی وجود ندارد!');
+    return;
   }
-};
-
-function loadStats() {
+  
+  const count = window.S.positions.length;
+  if (!confirm(`آیا از بستن ${count} پوزیشن باز مطمئن هستید؟`)) return;
+  
   try {
-    const raw = localStorage.getItem(STORAGE_LEARN);
-    if (raw) {
-      const o = JSON.parse(raw);
-      if (o.stats) Object.assign(ResearchWorker.stats, o.stats);
-      if (o.lessons) ResearchWorker.lessons = o.lessons.slice(0, 50);
-      if (typeof o.learnPct === 'number') ResearchWorker.learnPct = o.learnPct;
-    }
-  } catch (e) {}
-}
-
-function loadPolicy() {
-  try {
-    const raw = localStorage.getItem('tabdeal_rw_policy_v1');
-    if (raw) {
-      ResearchWorker.policy = Object.assign(ResearchWorker.policy || {}, JSON.parse(raw));
-      window.__rwPolicy = ResearchWorker.policy;
-    }
-  } catch (e) {}
-}
-
-function saveStats() {
-  try {
-    localStorage.setItem(STORAGE_LEARN, JSON.stringify({
-      stats: ResearchWorker.stats,
-      lessons: ResearchWorker.lessons.slice(0, 50),
-      learnPct: ResearchWorker.learnPct,
-      at: Date.now()
-    }));
-  } catch (e) {}
-}
-
-/** ط¯ط±طµط¯ غŒط§ط¯ع¯غŒط±غŒ ط§ط² ظ¾غŒط´ط±ظپطھ ظˆط§ظ‚ط¹غŒ â€” ظ†ظ‡ ط¹ط¯ط¯ طھطµط§ط¯ظپغŒ */
-export function computeLearnPct() {
-  const st = ResearchWorker.stats;
-  const kb = ResearchWorker.kb || {};
-  const nSrc = (kb.sources || []).length || 1;
-  const nStr = (kb.strategies || []).length || 1;
-  const srcPart = Math.min(25, (st.sourcesSeen / nSrc) * 25);
-  const strPart = Math.min(25, (st.strategiesTested / nStr) * 25);
-  const expPart = Math.min(30, st.experiments * 3);
-  const winPart = Math.min(15, st.wins * 5);
-  const hintPart = Math.min(5, st.bookHintsApplied * 1);
-  let pct = Math.round(srcPart + strPart + expPart + winPart + hintPart);
-  if (st.bestOos != null && st.bestOos > 0.55) pct = Math.min(99, pct + 5);
-  pct = Math.max(0, Math.min(99, pct));
-  ResearchWorker.learnPct = pct;
-  return pct;
-}
-
-export async function loadKnowledgeBase() {
-  ResearchWorker.status = 'loading';
-  loadStats();
-  loadPolicy();
-  // غ±) طھط¬ط±ط¨ظ‡ bookt (ط³ط¨ع©طŒ ط§ط² ظ†طھط§غŒط¬ ط±ط¨ط§طھ) â€” ظ…ظ†ط¨ط¹ ط§طµظ„غŒ
-  try {
-    if (ResearchWorker.bookt && ResearchWorker.loaded) {
-      return ResearchWorker.kb;
-    }
-    const rb = await fetch('data/research/bookt-experience.json', { cache: 'force-cache' });
-    if (rb.ok) {
-      const exp = await rb.json();
-      ResearchWorker.bookt = exp;
-      try { window.__booktExp = exp; window.ResearchWorker = ResearchWorker; } catch (e0) {}
-      ResearchWorker.kb = {
-        sources: [{ id: 'bookt', title: 'bookt ط±ط¨ط§طھ طھط¬ط±ط¨ظ‡', type: 'experience', n: exp.samples }],
-        strategies: (exp.rules || []).map(function (r) {
-          return { id: r.id, name: r.when, action: r.action, weight: r.weight };
-        }),
-        claims: (exp.lessons || []).map(function (L, i) {
-          return { id: 'L' + i, text: L, from: 'bookt' };
-        }),
-        patterns: exp.patterns || {},
-        regimes: exp.regimes || {},
-        distribution: exp.distribution || {}
-      };
-      ResearchWorker.loaded = true;
-      ResearchWorker.status = 'ready';
-      ResearchWorker.stats.sourcesSeen = Math.max(ResearchWorker.stats.sourcesSeen, 1);
-      ResearchWorker.stats.strategiesTested = Math.max(
-        ResearchWorker.stats.strategiesTested,
-        (exp.rules || []).length
-      );
-      computeLearnPct();
-      saveStats();
-      console.log('[RW] bookt experience loaded آ· samples=', exp.samples, 'rules=', (exp.rules || []).length);
-      try {
-        const pol = getPolicy();
-        (exp.rules || []).forEach(function (rule) {
-          if (rule.action === 'avoid' && rule.weight >= 0.8) pol.onlyStrongBias = Math.max(pol.onlyStrongBias || 0, 0.5);
-          if (rule.action === 'follow_momentum') pol.trendBias = Math.max(pol.trendBias || 0, 0.4);
-          if (rule.action === 'reduce_size') pol.minScoreBoost = Math.max(pol.minScoreBoost || 0, 0.1);
-        });
-        // patterns HighWave â†’ avoid ط¯ط± bookt-engine ظ‚ط¨ظ„ط§ظ‹ ظ‡ط³طھط› ط§غŒظ†ط¬ط§ policy
-        if (exp.patterns && exp.patterns.HighWave && exp.patterns.HighWave.avoid_pct >= 0.9) {
-          pol.highWaveAvoid = true;
-        }
-        savePolicy(pol);
-        console.log('[RW] bookt rules â†’ policy', pol);
-      } catch (eP) {}
-      // bookt lessons merge
-      (exp.lessons || []).forEach(function (L) {
-        if (!ResearchWorker.lessons.some(function (x) { return x.text === L; })) {
-          ResearchWorker.lessons.unshift({ t: Date.now(), text: L, from: 'bookt' });
-        }
-      });
-      ResearchWorker.stats.bookHintsApplied = Math.max(
-        ResearchWorker.stats.bookHintsApplied || 0,
-        (exp.rules || []).length
-      );
-      ResearchWorker.lessons = ResearchWorker.lessons.slice(0, 50);
-      return ResearchWorker.kb;
-    }
-  } catch (e1) {
-    console.warn('[RW] bookt load fail', e1);
-  }
-  // غ²) KB ظ‚ط¯غŒظ…غŒ (ط§ط®طھغŒط§ط±غŒ)
-  try {
-    const r = await fetch('data/research/knowledge_base.json?v=' + Date.now(), { cache: 'no-store' });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    ResearchWorker.kb = await r.json();
-      try { mergeKnowledgeBaseClaims(ResearchWorker.kb); } catch (eM) {}
-    ResearchWorker.loaded = true;
-    ResearchWorker.status = 'ready';
-    ResearchWorker.stats.sourcesSeen = Math.max(
-      ResearchWorker.stats.sourcesSeen,
-      (ResearchWorker.kb.sources || []).length
-    );
-    computeLearnPct();
-    saveStats();
-    return ResearchWorker.kb;
-  } catch (e) {
-    ResearchWorker.status = 'error';
-    console.warn('[RW] KB load fail, using embedded', e);
-    ResearchWorker.kb = getEmbeddedKb();
-    ResearchWorker.loaded = true;
-    ResearchWorker.status = 'ready';
-    computeLearnPct();
-    return ResearchWorker.kb;
-  }
-}
-
-function getEmbeddedKb() {
-  return {
-    version: '0.1.1-embedded',
-    note: 'KB ط¯ط§ط®ظ„غŒ (ظپط§غŒظ„ JSON ظ„ظˆط¯ ظ†ط´ط¯)',
-    sources: [
-      {
-        id: 'hudson-urquhart-2021',
-        title: 'Technical trading and cryptocurrencies',
-        authors: ['Hudson', 'Urquhart'],
-        year: 2021,
-        status: 'partially_processed',
-        key_claims: [
-          {
-            claim: 'Technical rules can show in-sample edge; data-snooping is a major risk.',
-            type: 'author_claim',
-            implication: 'Use walk-forward + multiple testing caution; prefer fewer high-quality signals.',
-            testable: true
-          },
-          {
-            claim: 'Transaction costs erase many apparent profits.',
-            type: 'author_claim',
-            implication: 'Never claim PnL without fees.',
-            testable: true
-          }
-        ]
-      },
-      {
-        id: 'orderflow-crypto',
-        title: 'Order flow and cryptocurrency returns',
-        status: 'partially_processed',
-        key_claims: [
-          {
-            claim: 'Order flow has predictive content for crypto returns.',
-            type: 'author_claim',
-            implication: 'Volume/CVD features should be weighted in weak regimes.',
-            testable: true
-          }
-        ]
-      }
-    ],
-    strategies: [
-      {
-        id: 'STR-EMA-MTF-001',
-        name: 'MTF EMA + ADX Gate',
-        hypothesis: 'MTF trend agreement + ADX improves OOS direction vs random.',
-        status: 'implemented_in_wf',
-        evidence_status: 'continuous_test'
-      },
-      {
-        id: 'STR-PAT-KNN-002',
-        name: 'Pattern kNN',
-        hypothesis: 'Similar past return patterns help next-bar direction when confident.',
-        status: 'implemented_in_wf',
-        evidence_status: 'continuous_test'
-      }
-    ]
-  };
-}
-
-/** ط¯ط±ط³ ظ‡ظˆط´ظ…ظ†ط¯ â€” طھظ†ظˆط¹ ط§ظ‚ط¯ط§ظ… + ط³ظ‚ظپ طھع©ط±ط§ط± + ط§ط«ط± ظˆط§ظ‚ط¹غŒ ط±ظˆغŒ policy */
-export function applyBookLessons(summary) {
-  // ط­ط¯ط§ع©ط«ط± غŒع©â€Œط¨ط§ط± ظ‡ط± غ¸ ط¯ظ‚غŒظ‚ظ‡
-  if (ResearchWorker._lastBookAt && Date.now() - ResearchWorker._lastBookAt < 480000) return [];
-  ResearchWorker._lastBookAt = Date.now();
-
-  if (!ResearchWorker.policy) {
-    ResearchWorker.policy = {
-      minScoreBoost: 0, volumeWeight: 1, preferTf: '15m',
-      onlyStrongBias: 0, maxTradesPerHour: 12, lastActions: []
-    };
-  }
-  const pol = ResearchWorker.policy;
-  const lessons = [];
-  const oos = summary && summary.direction_accuracy;
-  const cov = summary && summary.coverage;
-  const samples = summary && summary.samples;
-
-  // PnL ظˆط§ظ‚ط¹غŒ ط¯ظ…ظˆ / auto (ط§ع¯ط± ط¨ط§ط´ط¯)
-  let demoWr = null;
-  let demoPnl = null;
-  try {
-    const learn = JSON.parse(localStorage.getItem('at_learn_v1') || 'null');
-    if (learn && learn.trades >= 5) {
-      demoWr = learn.wins / Math.max(1, learn.trades);
-      demoPnl = learn.pnl;
-    }
-  } catch (e) {}
-  try {
-    if (window.Precision && window.Precision.weights) {
-      /* ط§ط³طھظپط§ط¯ظ‡ ط؛غŒط±ظ…ط³طھظ‚غŒظ… ط¯ط± policy */
-    }
-  } catch (e) {}
-
-  function alreadyRecent(action, hours) {
-    const cut = Date.now() - (hours || 6) * 3600000;
-    const list = ResearchWorker.lessons || [];
-    let n = 0;
-    for (let i = 0; i < Math.min(list.length, 30); i++) {
-      if (list[i].action === action && (list[i].t || 0) > cut) n++;
-    }
-    return n >= 2; // ط¨غŒط´ ط§ط² غ² ط¨ط§ط± ط¯ط± غ¶ ط³ط§ط¹طھ â†’ طھع©ط±ط§ط± ظ…ظ…ظ†ظˆط¹
-  }
-
-  function pushLesson(from, text, action, applyFn) {
-    if (alreadyRecent(action, 6)) return;
-    if (pol.lastActions.filter(function (a) { return a === action; }).length >= 3) return;
-    lessons.push({ from: from, text: text, action: action });
-    pol.lastActions.unshift(action);
-    if (pol.lastActions.length > 12) pol.lastActions.length = 12;
-    if (typeof applyFn === 'function') applyFn();
-  }
-
-  // --- طھطµظ…غŒظ… ظ…طھظ†ظˆط¹ ط¨ط± ط§ط³ط§ط³ ظˆط¶ط¹غŒطھ ---
-  if (oos != null && oos < 0.48) {
-    pushLesson('hudson-urquhart-2021',
-      'OOS ط®غŒظ„غŒ ط¶ط¹غŒظپ (' + (oos * 100).toFixed(1) + '%) â€” ظپظ‚ط· STRONG + ط¢ط³طھط§ظ†ظ‡ ط¨ط§ظ„ط§طھط±',
-      'only_strong',
-      function () {
-        pol.onlyStrongBias = Math.min(1, (pol.onlyStrongBias || 0) + 0.25);
-        pol.minScoreBoost = Math.min(0.22, (pol.minScoreBoost || 0) + 0.04);
-        pol.maxTradesPerHour = Math.max(3, (pol.maxTradesPerHour || 12) - 2);
-      });
-  } else if (oos != null && oos < 0.52) {
-    pushLesson('hudson-urquhart-2021',
-      'OOS ط²غŒط± غµغ²ظھ â€” ط¢ط³طھط§ظ†ظ‡ ط³غŒع¯ظ†ط§ظ„ ع©ظ…غŒ ط¨ط§ظ„ط§طھط±',
-      'raise_threshold',
-      function () {
-        pol.minScoreBoost = Math.min(0.18, (pol.minScoreBoost || 0) + 0.03);
-      });
-  } else if (oos != null && oos >= 0.58) {
-    pushLesson('bookt',
-      'OOS ط®ظˆط¨ (' + (oos * 100).toFixed(1) + '%) â€” ع©ظ…غŒ ط¢ط²ط§ط¯غŒ ط¨غŒط´طھط± ط¨ط±ط§غŒ ط³غŒع¯ظ†ط§ظ„',
-      'relax_threshold',
-      function () {
-        pol.minScoreBoost = Math.max(0, (pol.minScoreBoost || 0) - 0.02);
-        pol.onlyStrongBias = Math.max(0, (pol.onlyStrongBias || 0) - 0.1);
-      });
-  }
-
-  if (cov != null && cov > 0.65) {
-    pushLesson('hudson-urquhart-2021',
-      'Coverage ط¨ط§ظ„ط§ â€” ط³غŒع¯ظ†ط§ظ„ ع¯ط²غŒط¯ظ‡â€Œطھط±',
-      'reduce_coverage',
-      function () {
-        pol.minScoreBoost = Math.min(0.2, (pol.minScoreBoost || 0) + 0.02);
-      });
-  }
-
-  if (oos != null && oos < 0.5 && !alreadyRecent('prefer_volume', 12)) {
-    pushLesson('orderflow-crypto',
-      'ط¶ط¹ظپ ط¬ظ‡طھ â€” ظˆط²ظ† ط­ط¬ظ…/ط¬ط±غŒط§ظ† ط³ظپط§ط±ط´ ع©ظ…غŒ ط¨ط§ظ„ط§',
-      'prefer_volume',
-      function () {
-        pol.volumeWeight = Math.min(1.35, (pol.volumeWeight || 1) + 0.05);
-      });
-  }
-
-  // ط§ط² BT ط¨ظ‡طھط±غŒظ† TF
-  try {
-    const best = window.BTScan && window.BTScan.best;
-    if (best) {
-      let topTf = null, topAcc = 0;
-      const STABLE = { '15m': 1, '30m': 1, '1h': 1, '4h': 1, '1d': 1 };
-      Object.keys(best).forEach(function (k) {
-        if (k.indexOf('|') < 0) return;
-        const e = best[k];
-        const tfk = e.tf || k.split('|')[1];
-        // 1m/3m/5m ط±ط§ ط¨ط±ط§غŒ policy ظ¾غŒط´ظ†ظ‡ط§ط¯ ظ†ع©ظ† (ظ†ظˆغŒط²)
-        if (!STABLE[tfk]) return;
-        const a = e.accuracy != null ? e.accuracy : 0;
-        const sm = e.samples || 0;
-        if (sm >= 40 && a > topAcc) { topAcc = a; topTf = tfk; }
-      });
-      if (topTf && topAcc >= 0.54 && topTf !== pol.preferTf) {
-        pushLesson('bt-scan',
-          'ط¨ظ‡طھط±غŒظ† TF ظ¾ط§غŒط¯ط§ط±: ' + topTf + ' آ· acc=' + (topAcc * 100).toFixed(1) + '%',
-          'prefer_tf_' + topTf,
-          function () { pol.preferTf = topTf; });
-      }
-    }
-  } catch (e) {}
-
-  // PnL ط¯ظ…ظˆ ظˆط§ظ‚ط¹غŒ
-  if (demoWr != null && demoWr < 0.4 && demoPnl != null && demoPnl < 0) {
-    pushLesson('demo-pnl',
-      'ط¨ط±ط¯ ط¯ظ…ظˆ ط¶ط¹غŒظپ (WR=' + Math.round(demoWr * 100) + '%) â€” ط³ط§غŒط² ع©ظ…طھط± ظˆ ظپظ‚ط· STRONG',
-      'demo_risk_cut',
-      function () {
-        pol.onlyStrongBias = Math.min(1, (pol.onlyStrongBias || 0) + 0.3);
-        pol.maxTradesPerHour = Math.max(2, (pol.maxTradesPerHour || 8) - 3);
-      });
-  } else if (demoWr != null && demoWr >= 0.55 && demoPnl > 0) {
-    pushLesson('demo-pnl',
-      'ط¨ط±ط¯ ط¯ظ…ظˆ ظ‚ط§ط¨ظ„ ظ‚ط¨ظˆظ„ â€” ط­ظپط¸ ط³غŒط§ط³طھ ظپط¹ظ„غŒ',
-      'demo_hold_policy',
-      function () {
-        pol.minScoreBoost = Math.max(0, (pol.minScoreBoost || 0) - 0.01);
-      });
-  }
-
-  // ط±عکغŒظ… range ط§ط² bookt
-  try {
-    const exp = ResearchWorker.bookt;
-    if (exp && exp.regimes && exp.regimes.range && exp.regimes.range.avoid_pct > 0.5) {
-      if (oos != null && oos < 0.53) {
-        pushLesson('bookt-regime',
-          'ط¯ط± range طھط§ط±غŒط®غŒ ط§ط­طھغŒط§ط· â€” ط¨ط§غŒط§ط³ ظپظ‚ط· STRONG',
-          'range_caution',
-          function () {
-            pol.onlyStrongBias = Math.min(1, (pol.onlyStrongBias || 0) + 0.15);
-          });
-      }
-    }
-  } catch (e) {}
-
-  if (!lessons.length) {
-    // ظ‡غŒع† ط¯ط±ط³ طھع©ط±ط§ط±غŒ ط§ط¶ط§ظپظ‡ ظ†ع©ظ†
-    return [];
-  }
-
-  lessons.forEach(function (L) {
-    ResearchWorker.lessons.unshift({ t: Date.now(), ...L });
-  });
-  // bookHints ظپظ‚ط· غŒع©â€Œط¨ط§ط± ط¨ظ‡ ط§ط²ط§غŒ ظ‡ط± ط¯ط³طھظ‡ ط¯ط±ط³ ط¬ط¯غŒط¯ (ظ†ظ‡ ط¨ظ‡ ط§ط²ط§غŒ ظ‡ط± طھع©ط±ط§ط±)
-  ResearchWorker.stats.bookHintsApplied = (ResearchWorker.stats.bookHintsApplied || 0) + 1;
-  if (ResearchWorker.lessons.length > 40) ResearchWorker.lessons.length = 40;
-
-  // ط°ط®غŒط±ظ‡ policy
-  try {
-    window.__rwPolicy = pol;
-    localStorage.setItem('tabdeal_rw_policy_v1', JSON.stringify(pol));
-  } catch (e) {}
-
-  saveStats();
-  console.log('[RW] lessons applied', lessons.map(function (x) { return x.action; }), 'policy', pol);
-  return lessons;
-}
-
-export function getResearchPolicy() {
-  try {
-    if (!ResearchWorker.policy || ResearchWorker.policy.minScoreBoost == null) {
-      const raw = localStorage.getItem('tabdeal_rw_policy_v1');
-      if (raw) ResearchWorker.policy = Object.assign(ResearchWorker.policy || {}, JSON.parse(raw));
-    }
-  } catch (e) {}
-  return ResearchWorker.policy || {};
-}
-
-
-export function openResearchPanel() {
-  const modal = document.getElementById('researchModal');
-  if (modal) modal.style.display = 'flex';
-  refreshResearchUI();
-}
-
-export function closeResearchPanel() {
-  const modal = document.getElementById('researchModal');
-  if (modal) modal.style.display = 'none';
-}
-
-export async function refreshResearchUI() {
-  try {
-    await loadKnowledgeBase();
-  } catch (e) {
-    console.warn('[RW] refresh load', e);
-  }
-  updateWorkerButton();
-  const kb = ResearchWorker.kb || {};
-  const st = ResearchWorker.stats;
-  const statusEl = document.getElementById('rwStatus');
-  if (statusEl) {
-    statusEl.textContent =
-      'ظˆط¶ط¹غŒطھ: ' + (ResearchWorker.learning ? 'ط¯ط± ط­ط§ظ„ غŒط§ط¯ع¯غŒط±غŒ' : (ResearchWorker.status || 'ready')) +
-      ' آ· غŒط§ط¯ع¯غŒط±غŒ: ' + ResearchWorker.learnPct + '%' +
-      ' آ· ط¢ط²ظ…ط§غŒط´â€Œظ‡ط§: ' + (st.experiments || 0) +
-      ' آ· ط¨ظ‡طھط±غŒظ† ط¯ظ‚طھ: ' + pct(st.bestOos) +
-      ' آ· ظ…ظ†ط§ط¨ط¹: ' + ((kb.sources || []).length);
-  }
-  const src = document.getElementById('rwSources');
-  if (src) {
-    src.innerHTML = (kb.sources || []).map(function (s) {
-      return '<div class="rw-card"><b>' + (s.title || s.id) + '</b>' +
-        (s.n ? ' آ· n=' + s.n : '') +
-        (s.type ? ' آ· ' + s.type : '') + '</div>';
-    }).join('') || '<div style="opacity:.7">ظ…ظ†ط¨ط¹غŒ ظ†غŒط³طھ</div>';
-  }
-  const strat = document.getElementById('rwStrategies');
-  if (strat) {
-    strat.innerHTML = (kb.strategies || []).map(function (s) {
-      return '<div class="rw-card"><b>' + (s.name || s.id) + '</b>' +
-        (s.action ? ' آ· ' + s.action : '') +
-        '<br><button class="btn" type="button" data-strat="' + s.id + '">ط¢ط²ظ…ط§غŒط´ WF ط±ظˆغŒ ع†ط§ط±طھ</button></div>';
-    }).join('') || '<div style="opacity:.7">ظپط±ط¶غŒظ‡â€Œط§غŒ ظ†غŒط³طھ</div>';
-    strat.querySelectorAll('button[data-strat]').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        runResearchExperiment(btn.getAttribute('data-strat'));
-      });
-    });
-  }
-  const exp = document.getElementById('rwExperiment');
-  if (exp) {
-    let html = '';
-    const last = ResearchWorker.lastExperiment;
-    if (last) {
-      html += '<div class="rw-card"><b>ط¢ط®ط±غŒظ† ط¢ط²ظ…ط§غŒط´:</b> ' + (last.strategyId || '') +
-        ' آ· ok=' + !!last.ok +
-        ' آ· OOS=' + pct(last.summary && last.summary.direction_accuracy) +
-        '<br>' + (last.message || '') + '</div>';
-    }
-    if (ResearchWorker.lessons && ResearchWorker.lessons.length) {
-      html += '<div class="rw-card"><b>ط¯ط±ط³â€Œظ‡ط§غŒ ط§ط®غŒط± (ظ…ظ†ط¨ط¹/ط¢ط²ظ…ط§غŒط´):</b><ul style="margin:6px 0 0 18px;padding:0">' +
-        ResearchWorker.lessons.slice(0, 8).map(function (L) {
-          return '<li>[' + (L.from || 'exp') + '] ' + (L.text || L) + '</li>';
-        }).join('') + '</ul></div>';
-    }
-    exp.innerHTML = html || '<div style="opacity:.7;font-size:12px">ظ‡ظ†ظˆط² ط¢ط²ظ…ط§غŒط´غŒ ط§ظ†ط¬ط§ظ… ظ†ط´ط¯ظ‡ â€” ط±ظˆغŒ ط¯ع©ظ…ظ‡ ط¢ط²ظ…ط§غŒط´ ط¨ط²ظ†غŒط¯ غŒط§ WORKER ط±ط§ ط±ظˆط´ظ† ع©ظ†غŒط¯</div>';
-  }
-  try { toast('ع©طھط§ط¨ط®ط§ظ†ظ‡ ط¯ط§ظ†ط´ ط¨ظ‡â€Œط±ظˆط² ط´ط¯ آ· bookt ' + ((ResearchWorker.bookt && ResearchWorker.bookt.samples) || 0) + ' ظ†ظ…ظˆظ†ظ‡', 'ok'); } catch (e) {}
-}
-
-function pct(x) {
-  if (x == null || !isFinite(x)) return 'â€”';
-  return (x * 100).toFixed(1) + '%';
-}
-
-export async function runResearchExperiment(strategyId) {
-  if (!ResearchWorker.loaded) await loadKnowledgeBase();
-  const data = (S.candles || []).slice();
-  if (!data || data.length < 80) {
-    toast('ع©ظ†ط¯ظ„ ع©ط§ظپغŒ ظ†غŒط³طھ â€” ع†ط§ط±طھ ط±ط§ ظ„ظˆط¯ ع©ظ†غŒط¯', 'err');
-    applyBookLessons(null);
-    return null;
-  }
-  ResearchWorker.status = 'running';
-  updateWorkerButton();
-  try {
-    const result = runWalkForward(data, {
-      horizon: 1, trainSize: 60, testSize: 12, step: 12, tf: S.tf || '15m'
-    });
-    ResearchWorker.stats.experiments++;
-    ResearchWorker.stats.strategiesTested = Math.min(
-      99,
-      ResearchWorker.stats.strategiesTested + 1
-    );
-    const oos = result && result.summary && result.summary.direction_accuracy;
-    if (oos != null) {
-      ResearchWorker.stats.lastOos = oos;
-      if (ResearchWorker.stats.bestOos == null || oos > ResearchWorker.stats.bestOos) {
-        ResearchWorker.stats.bestOos = oos;
-      }
-      if (oos > 0.52) ResearchWorker.stats.wins++;
-      if (oos < 0.52) applyBookLessons(result.summary);
-    }
-    ResearchWorker.lastExperiment = {
-      strategyId: strategyId || 'manual',
-      ok: !!(result && result.ok),
-      summary: result && result.summary,
-      message: result && result.message,
-      at: Date.now()
-    };
-    computeLearnPct();
-    saveStats();
-    ResearchWorker.status = ResearchWorker.learning ? 'learning' : 'ready';
-    updateWorkerButton();
-    if (result && result.ok) {
-      toast('ط¢ط²ظ…ط§غŒط´ ظ¾عکظˆظ‡ط´غŒ آ· ط¯ظ‚طھ ' + pct(oos) + ' آ· غŒط§ط¯ع¯غŒط±غŒ ' + ResearchWorker.learnPct + '%', 'ok');
-    }
-    refreshResearchUI();
-    return result;
-  } catch (e) {
-    ResearchWorker.status = 'error';
-    applyBookLessons(null);
-    toast('ط®ط·ط§ ط¯ط± ط¢ط²ظ…ط§غŒط´', 'err');
-    updateWorkerButton();
-    return null;
-  }
-}
-
-/** ط­ظ„ظ‚ظ‡ غŒط§ط¯ع¯غŒط±غŒ ظ…ط¯ط§ظˆظ… â€” ط¢ط²ظ…ط§غŒط´ ظˆط§ظ‚ط¹غŒ ط¯ظˆط±ظ‡â€Œط§غŒ */
-async function learnTick() {
-  if (!ResearchWorker.learning) return;
-  ResearchWorker.status = 'learning';
-  updateWorkerButton();
-  try {
-    await runResearchExperiment('AUTO-LEARN');
-  } catch (e) {
-    console.warn('[RW] learn tick', e);
-  }
-  if (ResearchWorker.learning) {
-    ResearchWorker.learnTimer = setTimeout(learnTick, 120000); // ظ‡ط± غ±غ²غ°ط« â€” ط³ط¨ع©â€Œطھط±
-  }
-}
-
-export function startWorkerLearning() {
-  if (ResearchWorker.learning) return;
-  ResearchWorker.learning = true;
-  ResearchWorker.status = 'learning';
-  updateWorkerButton();
-  toast('غŒط§ط¯ع¯غŒط±غŒ ط±ظˆط´ظ† ط´ط¯ آ· ط¢ط²ظ…ط§غŒط´ ط¯ظˆط±ظ‡â€Œط§غŒ + ط¯ط±ط³ ط§ط² ظ…ظ†ط§ط¨ط¹', 'ok');
-  learnTick();
-}
-
-export function stopWorkerLearning() {
-  ResearchWorker.learning = false;
-  if (ResearchWorker.learnTimer) {
-    clearTimeout(ResearchWorker.learnTimer);
-    ResearchWorker.learnTimer = null;
-  }
-  ResearchWorker.status = 'ready';
-  updateWorkerButton();
-  toast('غŒط§ط¯ع¯غŒط±غŒ ظ…طھظˆظ‚ظپ ط´ط¯', 'ok');
-}
-
-export function toggleWorkerLearning() {
-  if (ResearchWorker.learning) stopWorkerLearning();
-  else startWorkerLearning();
-}
-
-export function updateWorkerButton() {
-  const btn = document.getElementById('rwLearnBtn');
-  if (!btn) return;
-  const pctEl = document.getElementById('rwLearnPct');
-  computeLearnPct();
-  if (pctEl) pctEl.textContent = ResearchWorker.learnPct + '%';
-  btn.classList.toggle('learning', !!ResearchWorker.learning);
-  btn.classList.toggle('off', !ResearchWorker.learning);
-  btn.title = ResearchWorker.learning
-    ? ('غŒط§ط¯ع¯غŒط±غŒ ظپط¹ط§ظ„ آ· ' + ResearchWorker.learnPct + '% آ· ع©ظ„غŒع©=طھظˆظ‚ظپ')
-    : ('Worker غŒط§ط¯ع¯غŒط±غŒ آ· ' + ResearchWorker.learnPct + '% آ· ع©ظ„غŒع©=ط´ط±ظˆط¹');
-}
-
-if (typeof window !== 'undefined') {
-  window.ResearchWorker = ResearchWorker;
-  Object.assign(window, {
-    openResearchPanel,
-    closeResearchPanel,
-    refreshResearchUI,
-    runResearchExperiment,
-    loadKnowledgeBase,
-    startWorkerLearning,
-    stopWorkerLearning,
-    toggleWorkerLearning,
-    ResearchWorker,
-    computeLearnPct
-  });
-}
-
-
-/** ط¨ط§غŒط§ط³ ط§ظ„ع¯ظˆ/ط±عکغŒظ… ط§ط² طھط¬ط±ط¨ظ‡ bookt ط±ظˆغŒ ط§ظ…طھغŒط§ط² ط³غŒع¯ظ†ط§ظ„ */
-export function applyBooktBias(score, ctx) {
-  ctx = ctx || {};
-  const exp = ResearchWorker.bookt;
-  if (!exp || !exp.patterns) return score;
-  let s = score;
-  const pat = ctx.pattern || '';
-  const reg = ctx.regime || '';
-  const ps = exp.patterns[pat];
-  if (ps && ps.hint === 'bullish_bias') s += 0.12;
-  if (ps && ps.hint === 'bearish_bias') s -= 0.12;
-  if (ps && ps.hint === 'caution_high_noise') s *= 0.85;
-  if (reg === 'range' && Math.abs(s) < 0.35) s *= 0.7;
-  if (reg === 'trend') s *= 1.08;
-  return s;
-}
-
-if (typeof window !== 'undefined') {
-  window.applyBooktBias = applyBooktBias;
-  window.getResearchPolicy = getResearchPolicy;
-  window.__rwPolicy = ResearchWorker.policy;
-}
-
-========== js\lab\rl-veto-engine.js ==========
-/**
- * js/lab/rl-veto-engine.js
- * RL ظˆطھظˆ ظ†ط±ظ… â€” ط¯غŒع¯ط± ط¨ط§ ط§ط·ظ…غŒظ†ط§ظ† ط¬ط¹ظ„غŒ غ±غ°غ°ظھ ط³غŒع¯ظ†ط§ظ„ ط±ط§ ظ†ظ…غŒâ€Œع©ط´ط¯
- */
-import { S } from '../core/state.js';
-
-const API_URL = 'http://127.0.0.1:5001';
-const TIMEOUT_MS = 12000;
-
-function softMode() {
-  try {
-    if (typeof window !== 'undefined' && window.VETO_SOFT === false) return false;
-  } catch (e) {}
-  return true;
-}
-
-export async function fetchRLDecision() {
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
-    const response = await fetch(`${API_URL}/rl-decision?symbol=${S.symbol || 'BTCUSDT'}`, {
-      signal: controller.signal
-    });
-    clearTimeout(timeoutId);
-    if (!response.ok) throw new Error('HTTP ' + response.status);
-    return await response.json();
-  } catch (e) {
-    return { ok: false };
-  }
-}
-
-function isBuy(s) {
-  return s === 'BUY' || s === 'STRONG_BUY';
-}
-function isSell(s) {
-  return s === 'SELL' || s === 'STRONG_SELL';
-}
-
-/**
- * @param {object} signal lab signal
- * @param {object} rl { ok, action: BUY|SELL|HOLD, confidence: 0-1 }
- */
-export function applyRLVeto(signal, rl) {
-  if (!rl || !rl.ok) return signal;
-  const soft = softMode();
-  const action = (rl.action || rl.decision || 'HOLD').toUpperCase();
-  let conf = +(rl.confidence != null ? rl.confidence : rl.conf != null ? rl.conf : 0.5);
-  if (conf > 1) conf = conf / 100;
-  conf = Math.max(0, Math.min(1, conf));
-
-  let modified = { ...signal };
-  const sig = modified.signal || modified.state || 'HOLD';
-
-  // ظپظ‚ط· ط§ع¯ط± RL ط¨ط§ ط§ط·ظ…غŒظ†ط§ظ† ط®غŒظ„غŒ ط¨ط§ظ„ط§ ظ…ط®ط§ظ„ظپ ط¨ط§ط´ط¯
-  const opposeBuy = isBuy(sig) && action === 'SELL' && conf >= 0.85;
-  const opposeSell = isSell(sig) && action === 'BUY' && conf >= 0.85;
-
-  if (opposeBuy || opposeSell) {
-    if (soft) {
-      modified.confidence = Math.max(18, +(modified.confidence || 50) - Math.round(22 * conf));
-      modified.reason = (modified.reason || '') + ' | RL soft oppose ' + action;
-      console.log('[RL] soft oppose آ· confâ†“ آ· RL=', action, conf.toFixed(2));
-    } else {
-      modified.signal = 'HOLD';
-      modified.state = 'NO_TRADE';
-      modified.reason = (modified.reason || '') + ' | RL veto ' + action;
-      console.log('[RL] ًں›‘ hard veto آ· RL=', action);
-    }
-  } else if (action === 'HOLD' && conf >= 0.7 && (isBuy(sig) || isSell(sig))) {
-    modified.confidence = Math.max(25, +(modified.confidence || 50) - 8);
-  } else {
-    // ظ‡ظ…â€Œط¬ظ‡طھ: ع©ظ…غŒ طھظ‚ظˆغŒطھ
-    if ((isBuy(sig) && action === 'BUY') || (isSell(sig) && action === 'SELL')) {
-      modified.confidence = Math.min(92, +(modified.confidence || 50) + Math.round(6 * conf));
-    }
-  }
-  return modified;
-}
-
-if (typeof window !== 'undefined') {
-  window.fetchRLDecision = fetchRLDecision;
-  window.applyRLVeto = applyRLVeto;
-  console.log('[RL] RL Veto Engine loaded آ· SOFT');
-}
-
-========== js\lab\signal-discipline.js ==========
-/**
- * signal-discipline.js
- * ط§ظ†ط¶ط¨ط§ط· ط³غŒع¯ظ†ط§ظ„ ط³ط¨ع©: ظپظ‚ط· ظˆظ‚طھغŒ TF ظ…ظ†طھط®ط¨ طھط³طھط± + ط±عکغŒظ… + ط¬ظ‡طھ ظ‡ظ…â€Œط®ظˆط§ظ† ط¨ط§ط´ظ†ط¯
- * ط¯ط§ط¯ظ‡ظ” طھط³طھط± ط±ط§ ظپظ‚ط· ظ…غŒâ€Œط®ظˆط§ظ†ط¯ â€” ظ‡غŒع† ظ„ط§ع¯/cal ط±ط§ ظ¾ط§ع© غŒط§ ط¨ط§ط²ظ†ظˆغŒط³غŒ ظ†ظ…غŒâ€Œع©ظ†ط¯
- */
-import { S } from '../core/state.js';
-
-/**
- * @returns {{ ok: boolean, side: string|null, reason: string, confAdj: number, meta: object }}
- */
-export function applySignalDiscipline(fin, context) {
-  context = context || {};
-  const out = {
-    ok: true,
-    side: null,
-    reason: '',
-    confAdj: 0,
-    meta: {}
-  };
-
-  try {
-    const data = context.data || S.candles || [];
-    const curTf = S.tf || '15m';
-    const signal = (fin && (fin.signal || fin.state)) || '';
-    const isBuy = String(signal).toUpperCase().includes('BUY');
-    const isSell = String(signal).toUpperCase().includes('SELL');
-    if (!isBuy && !isSell) {
-      out.reason = 'no-directional';
-      return out;
-    }
-
-    // â”€â”€ غ±) ط¨ظ‡طھط±غŒظ† TF ط§ط² طھط³طھط± (ظپظ‚ط· ط®ظˆط§ظ†ط¯ظ†) â”€â”€
-    let best = null;
-    try {
-      if (typeof window.pickBestTfFromTester === 'function') {
-        best = window.pickBestTfFromTester(S.symbol || 'BTCUSDT');
-      }
-    } catch (e) {}
-    out.meta.best = best;
-
-    // â”€â”€ غ²) ط±عکغŒظ… ط¨ط§ط²ط§ط± â”€â”€
-    let regime = null;
-    try {
-      if (typeof window.marketRegime === 'function') {
-        regime = window.marketRegime(data);
-      }
-    } catch (e2) {}
-    // fallback ط®غŒظ„غŒ ط³ط¨ع©
-    if (!regime && data.length >= 30) {
-      const c = data.map(function (x) { return +x.close; });
-      const last = c[c.length - 1];
-      const prev = c[c.length - 15] || c[0];
-      const slope = (last - prev) / Math.max(prev, 1);
-      regime = {
-        regime: Math.abs(slope) > 0.012 ? (slope > 0 ? 'trend_up' : 'trend_down') : 'range',
-        regimeLabel: Math.abs(slope) > 0.012 ? (slope > 0 ? 'ط±ظˆظ†ط¯ طµط¹ظˆط¯غŒ' : 'ط±ظˆظ†ط¯ ظ†ط²ظˆظ„غŒ') : 'ط±ظ†ط¬'
-      };
-    }
-    out.meta.regime = regime;
-
-    // â”€â”€ غ³) ظ‚ظˆط§ظ†غŒظ† ظ†ط±ظ… â”€â”€
-    let confAdj = 0;
-    const reasons = [];
-
-    // 3a) ط§ع¯ط± طھط³طھط± ط¨ط±ط§غŒ TF ظپط¹ظ„غŒ ط¶ط¹غŒظپ ط§ط³طھ ظˆظ„غŒ TF ط¨ظ‡طھط± ط¯ط§ط±ط¯
-    if (best && !best.provisional && best.n >= 12) {
-      const bestAcc = best.acc || 0;
-      // ط§ع¯ط± ط¨ظ‡طھط±غŒظ† TF ظ‡ظ…غŒظ† TF ظپط¹ظ„غŒ ط§ط³طھ ظˆ ط¯ظ‚طھ ط®ظˆط¨ â†’ طھظ‚ظˆغŒطھ ط®ظپغŒظپ
-      if (best.tf === curTf && bestAcc >= 55) {
-        confAdj += 3;
-        reasons.push('TF ظ…ظ†طھط®ط¨ طھط³طھط±=' + best.tf + ' âœ“');
-      }
-      // ط§ع¯ط± TF ظپط¹ظ„غŒ ط؛غŒط± ط§ط² ط¨ظ‡طھط±غŒظ† ط§ط³طھ ظˆ ط¨ظ‡طھط±غŒظ† ط®غŒظ„غŒ ط¨ظ‡طھط± ط§ط³طھ â†’ طھط¶ط¹غŒظپ / طµط¨ط±
-      if (best.tf !== curTf && bestAcc >= 55) {
-        confAdj -= 8;
-        reasons.push('ط¨ظ‡طھط± ط§ط³طھ ط±ظˆغŒ ' + best.tf + ' (ط¯ظ‚طھ ' + bestAcc.toFixed(0) + '%)');
-        // ظپظ‚ط· ط§ع¯ط± ط¯ظ‚طھ TF ظپط¹ظ„غŒ ط±ط§ ظ‡ظ… ط¨طھظˆط§ظ†غŒظ… ط¨ط¨غŒظ†غŒظ…
+    // استفاده از تابع سراسری بستن پوزیشن
+    if (typeof window.closePosition === 'function') {
+      // کپی آرایه چون در حین بستن تغییر می‌کند
+      const positionsCopy = [...window.S.positions];
+      positionsCopy.forEach(p => {
         try {
-          if (typeof window.getPredReport === 'function') {
-            const cur = window.getPredReport({ sym: S.symbol || 'BTCUSDT', tf: curTf });
-            out.meta.curRep = { n: cur && cur.n, dirAcc: cur && cur.dirAcc, dirAcc50: cur && cur.dirAcc50 };
-            if (cur && cur.n >= 12 && (cur.dirAcc50 != null ? cur.dirAcc50 : cur.dirAcc) < 48) {
-              // ط³غŒع¯ظ†ط§ظ„ ط¬ظ‡طھâ€Œط¯ط§ط± ط±ظˆغŒ TF ط¶ط¹غŒظپ â†’ ط¨ظ‡ WAIT
-              out.ok = false;
-              out.reason = 'ط§ظ†ط¶ط¨ط§ط·: TF ظپط¹ظ„غŒ (' + curTf + ') ط¶ط¹غŒظپ آ· ظ…ظ†طھط®ط¨ طھط³طھط± ' + best.tf;
-              out.confAdj = confAdj;
-              return out;
-            }
-          }
-        } catch (e3) {}
-      }
-    }
-
-    // 3b) ط±عکغŒظ… ط®ظ„ط§ظپ ط¬ظ‡طھ ط³غŒع¯ظ†ط§ظ„
-    if (regime && regime.regime) {
-      const r = regime.regime;
-      if (isBuy && r === 'trend_down') {
-        confAdj -= 10;
-        reasons.push('ط±عکغŒظ… ظ†ط²ظˆظ„غŒ ط¹ظ„غŒظ‡ BUY');
-      } else if (isSell && r === 'trend_up') {
-        confAdj -= 10;
-        reasons.push('ط±عکغŒظ… طµط¹ظˆط¯غŒ ط¹ظ„غŒظ‡ SELL');
-      } else if (r === 'range' || r === 'squeeze') {
-        confAdj -= 4;
-        reasons.push('ط±ظ†ط¬/ظپط´ط±ط¯ع¯غŒ آ· conf ع©ظ…طھط±');
-      } else if ((isBuy && r === 'trend_up') || (isSell && r === 'trend_down')) {
-        confAdj += 4;
-        reasons.push('ط±عکغŒظ… ظ‡ظ…â€Œط¬ظ‡طھ');
-      }
-      // volatile: ظپظ‚ط· ع©ظ…غŒ ع©ظ… ع©ظ†
-      if (r === 'volatile') {
-        confAdj -= 3;
-        reasons.push('ظ†ظˆط³ط§ظ† ط¨ط§ظ„ط§');
-      }
-    }
-
-    // ط§ع¯ط± ط§ط¹طھظ…ط§ط¯ ط¨ط¹ط¯ ط§ط² طھظ†ط¸غŒظ… ط®غŒظ„غŒ ظ¾ط§غŒغŒظ† ط´ط¯ â†’ block ظ†ط±ظ…
-    const baseConf = Number(fin.confidence) || 50;
-    const newConf = baseConf + confAdj;
-    out.confAdj = confAdj;
-    out.meta.reasons = reasons;
-    out.meta.newConf = newConf;
-
-    if (newConf < 42 && confAdj <= -8) {
-      out.ok = false;
-      out.reason = 'ط§ظ†ط¶ط¨ط§ط·: ط§ط¹طھظ…ط§ط¯ ظ¾ط§غŒغŒظ† ط¨ط¹ط¯ ط§ط² ط±عکغŒظ…/TF آ· ' + reasons.join(' آ· ');
-      return out;
-    }
-
-    out.ok = true;
-    out.reason = reasons.length ? reasons.join(' آ· ') : 'discipline-pass';
-    return out;
-  } catch (e) {
-    out.ok = true; // ط¯ط± ط®ط·ط§ ط³غŒع¯ظ†ط§ظ„ ط±ط§ ظ†ط´ع©ظ†
-    out.reason = 'discipline-skip';
-    return out;
-  }
-}
-
-if (typeof window !== 'undefined') {
-  window.applySignalDiscipline = applySignalDiscipline;
-}
-
-========== js\lab\strat-evo-bridge.js ==========
-/**
- * strat-evo-bridge.js
- * ط§طھطµط§ظ„ ظ†ط±ظ… ط¨ظ‡طھط±غŒظ† عکظ†ظˆظ… StratEvo ظ‡ط± TF â†’ ظˆط²ظ† Lab ظ‡ظ…ط§ظ† TF
- * ط³ط¨ع© آ· ط¨ط¯ظˆظ† ط±غŒط³طھ طھط³طھط± آ· ط¨ط¯ظˆظ† ع©ط§ط± ط³ظ†ع¯غŒظ† ط¯ط± UI thread ط¨غŒط´ ط§ط² ط­ط¯
- */
-import { S } from '../core/state.js';
-
-const APPLY_KEY = 'bitking_strat_lab_bridge_v1';
-
-/** ظ†ع¯ط§ط´طھ ظˆط²ظ† عکظ†ظˆظ… ط¨ظ‡ ظ†ط§ظ… ظ…ظˆطھظˆط±ظ‡ط§غŒ Lab */
-const MAP = {
-  volW: ['ط­ط¬ظ…', 'CVD/Flow', 'VWAP', 'ظ†ظ‡ظ†ع¯ / Whale', 'Bookt', 'BooktStrong'],
-  momW: ['طھع©ظ†غŒع©ط§ظ„', 'ط¢ظ…ط§ط± / ML', 'ظ¾غŒط´â€Œط¨غŒظ†غŒ ع©ظ†ط¯ظ„', 'PatternSim'],
-  trendW: ['ط³ط§ط®طھط§ط± ط¨ط§ط²ط§ط±', 'S/R Levels', 'MTF Confluence', 'HMM Regime', 'Fibonacci', 'Bollinger']
-};
-
-function loadApplied() {
-  try { return JSON.parse(localStorage.getItem(APPLY_KEY) || '{}') || {}; } catch (e) { return {}; }
-}
-function saveApplied(o) {
-  try { localStorage.setItem(APPLY_KEY, JSON.stringify(o)); } catch (e) {}
-}
-
-/**
- * ط§ط¹ظ…ط§ظ„ ظ†ط±ظ… عکظ†ظˆظ… ط¨ط±طھط± TF ظپط¹ظ„غŒ ط±ظˆغŒ LAB.engineWeights
- * @returns {object|null}
- */
-export function applyBestGenomeToLab(tf, genome) {
-  try {
-    tf = tf || (S && S.tf) || '15m';
-    if (!genome) {
-      if (typeof window.getBestStrat === 'function') genome = window.getBestStrat(tf);
-      else if (window.StratEvo && window.StratEvo.best) genome = window.StratEvo.best[tf];
-    }
-    if (!genome || genome.acc == null) return null;
-    // ط­ط¯ط§ظ‚ظ„ ع©غŒظپغŒطھ
-    if (genome.acc < 0.52) return null;
-    if ((genome.samples || 0) < 20 && genome.acc < 0.58) return null;
-
-    const LAB = (typeof window !== 'undefined' && window.LAB) ? window.LAB : null;
-    // ط§ع¯ط± LAB.engineWeights ظ†غŒط³طھ ط¨ط³ط§ط²
-    if (typeof window !== 'undefined') {
-      if (!window.LAB) window.LAB = {};
-      if (!window.LAB.engineWeights) window.LAB.engineWeights = {};
-    }
-    const ew = window.LAB.engineWeights;
-
-    const blend = 0.35; // ظ†ط±ظ… â€” غ³غµظھ عکظ†ظˆظ…طŒ غ¶غµظھ ظ‚ط¨ظ„غŒ
-    const touch = function (names, factor) {
-      (names || []).forEach(function (name) {
-        const prev = ew[name] || { weight: 1, samples: 0, acc: 0.5 };
-        const w0 = Number(prev.weight) || 1;
-        const w1 = Math.max(0.45, Math.min(1.85, factor));
-        const nw = w0 * (1 - blend) + w1 * blend;
-        ew[name] = {
-          weight: +nw.toFixed(4),
-          samples: Math.max(prev.samples || 0, genome.samples || 0),
-          acc: genome.acc,
-          source: 'strat-evo',
-          tf: tf,
-          at: Date.now()
-        };
+          window.closePosition(p.symbol || p.sym, p.qty);
+        } catch (e) {
+          console.warn('closePosition failed for', p, e);
+        }
       });
-    };
-
-    touch(MAP.volW, genome.volW != null ? genome.volW : 1);
-    touch(MAP.momW, genome.momW != null ? genome.momW : 1);
-    touch(MAP.trendW, genome.trendW != null ? genome.trendW : 1);
-
-    // ط¢ط³طھط§ظ†ظ‡ ط³ط®طھâ€Œع¯غŒط±غŒ ط±ظˆغŒ Lab
-    try {
-      window.LAB.stratGate = {
-        tf: tf,
-        minScore: genome.minScore,
-        onlyStrong: !!genome.onlyStrong,
-        horizon: genome.horizon || 1,
-        acc: genome.acc,
-        name: genome.name || '',
-        at: Date.now()
-      };
-    } catch (eG) {}
-
-    const rec = loadApplied();
-    rec[tf] = {
-      acc: genome.acc,
-      name: genome.name,
-      at: Date.now(),
-      volW: genome.volW,
-      momW: genome.momW,
-      trendW: genome.trendW
-    };
-    saveApplied(rec);
-
-    console.log('[STRATâ†’LAB] applied', tf, genome.name || '', 'acc=', ((genome.acc || 0) * 100).toFixed(1) + '%', {
-      volW: genome.volW, momW: genome.momW, trendW: genome.trendW, minScore: genome.minScore
-    });
-    return rec[tf];
+      alert(`✅ ${count} پوزیشن با موفقیت بسته شد!`);
+      setTimeout(updateStats, 500);
+    } else {
+      // اگر تابع مستقیم نبود، شبیه‌سازی بستن
+      alert('تابع بستن پوزیشن در دسترس نیست. لطفا از دکمه‌های بستن در جدول پایین استفاده کنید.');
+    }
   } catch (e) {
-    console.warn('[STRATâ†’LAB]', e);
-    return null;
+    alert('خطا در بستن پوزیشن‌ها: ' + e.message);
   }
-}
-
-/** ط¨ط±ط§غŒ TF ظپط¹ظ„غŒ ط§ط² best ط°ط®غŒط±ظ‡â€Œط´ط¯ظ‡ */
-export function syncCurrentTfGenome() {
-  try {
-    const tf = (S && S.tf) || '15m';
-    return applyBestGenomeToLab(tf, null);
-  } catch (e) { return null; }
 }
 
 if (typeof window !== 'undefined') {
-  window.applyBestGenomeToLab = applyBestGenomeToLab;
-  window.syncCurrentTfGenome = syncCurrentTfGenome;
+  window.openStatsDashboard = openStatsDashboard;
+  window.closeStatsDashboard = closeStatsDashboard;
+  window.closeAllPositions = closeAllPositions;
+  console.log('[STATS] Dashboard loaded');
 }
 
-========== js\ui\api-panel.js ==========
-/* â™› BitKing Pro â€” ظ…ظ†ظˆغŒ API طµط±ط§ظپغŒ طھط¨â€Œط¯غŒظ„ ع©ط§ظ…ظ„ط§ظ‹ ط؛غŒط±ظپط¹ط§ظ„ */
-const BITKING_API_DISABLED = true;
-function _apiDisabledMsg() {
-  try {
-    if (typeof toast === 'function') toast('ظ…ظ†ظˆغŒ API ط¯ط± BitKing Pro ط؛غŒط±ظپط¹ط§ظ„ ط§ط³طھ', 'info');
-    else console.info('[BitKing] API menu disabled');
-  } catch (e) {}
-  return false;
-}
+
+================================================================================
+FILE: js\chart\advanced-ta.js
+SIZE: 4673
+SHA256: EC755C7626BD555677AA8715E10213AE17E43B39AEC9B5FC0C75A243DA170FEA
+================================================================================
 /**
- * js/ui/api-panel.js
- * Tabdeal Pro Terminal â€” ط§طھطµط§ظ„ ط¨ظ‡ API
+ * js/chart/advanced-ta.js
+ * Tabdeal Pro Terminal — تحلیل پیشرفته (Pivot, Fibonacci, SR, ADX)
+ */
+
+import { fmt } from '../core/utils.js';
+
+// ─── Pivot Points ───
+export function pivots(data) {
+  if (!data || data.length < 2) return null;
+  const c = data[data.length - 2];
+  const pp = (c.high + c.low + c.close) / 3;
+  return {
+    pp,
+    r1: 2 * pp - c.low,
+    r2: pp + (c.high - c.low),
+    r3: c.high + 2 * (pp - c.low),
+    s1: 2 * pp - c.high,
+    s2: pp - (c.high - c.low),
+    s3: c.low - 2 * (c.high - pp)
+  };
+}
+
+// ─── Fibonacci ───
+export function fibLevels(data, lookback = 50) {
+  const slice = data.slice(-lookback);
+  if (slice.length < 5) return null;
+  let hi = -Infinity, lo = Infinity;
+  slice.forEach(c => {
+    hi = Math.max(hi, c.high);
+    lo = Math.min(lo, c.low);
+  });
+  const diff = hi - lo;
+  const levels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1].map(r => ({
+    r, price: hi - diff * r
+  }));
+  return {
+    hi, lo, levels,
+    trend: data[data.length - 1].close > slice[0].close ? 'up' : 'dn'
+  };
+}
+
+// ─── Support/Resistance ───
+export function findSR(data, window = 5) {
+  const supports = [];
+  const resistances = [];
+  for (let i = window; i < data.length - window; i++) {
+    let isLow = true, isHigh = true;
+    for (let j = i - window; j <= i + window; j++) {
+      if (j === i) continue;
+      if (data[j].low <= data[i].low) isLow = false;
+      if (data[j].high >= data[i].high) isHigh = false;
+    }
+    if (isLow) supports.push(data[i].low);
+    if (isHigh) resistances.push(data[i].high);
+  }
+
+  function cluster(arr, tol) {
+    if (!arr.length) return [];
+    arr = [...arr].sort((a, b) => a - b);
+    const out = [];
+    let group = [arr[0]];
+    for (let i = 1; i < arr.length; i++) {
+      if (arr[i] - group[group.length - 1] < tol) group.push(arr[i]);
+      else {
+        out.push(group.reduce((s, x) => s + x, 0) / group.length);
+        group = [arr[i]];
+      }
+    }
+    out.push(group.reduce((s, x) => s + x, 0) / group.length);
+    return out.slice(-4);
+  }
+
+  const last = data[data.length - 1].close;
+  const tol = last * 0.003;
+  return {
+    supports:    cluster(supports, tol),
+    resistances: cluster(resistances, tol)
+  };
+}
+
+// ─── ADX-like ───
+export function adxLike(data, period = 14) {
+  if (data.length < period + 2) {
+    return { adx: 0, plusDI: 0, minusDI: 0, trend: 'خنثی', strength: 'ضعیف' };
+  }
+  const plusDM = [], minusDM = [], trArr = [];
+  for (let i = 1; i < data.length; i++) {
+    const up = data[i].high - data[i - 1].high;
+    const dn = data[i - 1].low - data[i].low;
+    plusDM.push(up > dn && up > 0 ? up : 0);
+    minusDM.push(dn > up && dn > 0 ? dn : 0);
+    trArr.push(Math.max(
+      data[i].high - data[i].low,
+      Math.abs(data[i].high - data[i - 1].close),
+      Math.abs(data[i].low - data[i - 1].close)
+    ));
+  }
+  function sm(arr, n) {
+    let s = 0;
+    for (let i = arr.length - n; i < arr.length; i++) s += arr[i];
+    return s / n;
+  }
+  const n = Math.min(period, plusDM.length);
+  const atrS = sm(trArr, n);
+  const pd   = sm(plusDM, n);
+  const md   = sm(minusDM, n);
+  const plusDI  = atrS ? 100 * pd / atrS : 0;
+  const minusDI = atrS ? 100 * md / atrS : 0;
+  const dx = plusDI + minusDI ? 100 * Math.abs(plusDI - minusDI) / (plusDI + minusDI) : 0;
+  return {
+    adx: dx,
+    plusDI,
+    minusDI,
+    trend: plusDI > minusDI ? 'صعودی' : 'نزولی',
+    strength: dx > 40 ? 'قوی' : dx > 20 ? 'متوسط' : 'ضعیف'
+  };
+}
+
+// ─── Volume Trend ───
+export function volumeTrend(data) {
+  if (!data || data.length < 20) return { bias: 'خنثی', ratio: 1 };
+  const recent = data.slice(-10);
+  const prev = data.slice(-20, -10);
+  const rV = recent.reduce((s, c) => s + (c.volume || 0), 0) / 10;
+  const pV = prev.reduce((s, c) => s + (c.volume || 0), 0) / 10 || 1;
+  const ratio = rV / pV;
+  const priceUp = recent[recent.length - 1].close > recent[0].close;
+  let bias = 'خنثی';
+  if (ratio > 1.2 && priceUp) bias = 'خرید قوی (حجم↑ قیمت↑)';
+  else if (ratio > 1.2 && !priceUp) bias = 'فروش قوی (حجم↑ قیمت↓)';
+  else if (ratio < 0.8) bias = 'حجم پایین · احتیاط';
+  return { bias, ratio };
+}
+
+// ─── Build Advanced TA ───
+export function buildAdvancedTA(data) {
+  return {
+    pv: pivots(data),
+    fib: fibLevels(data, 50),
+    sr: findSR(data, 4),
+    adx: adxLike(data, 14),
+    vol: volumeTrend(data),
+    last: data[data.length - 1]
+  };
+}
+
+
+================================================================================
+FILE: js\chart\advanced-ta2.js
+SIZE: 12707
+SHA256: 84A9B83C07BEFCF7CBE3E34C84D8395B0194CA245953BDB696A1DB348160F468
+================================================================================
+/**
+ * js/chart/advanced-ta2.js
+ * Tabdeal Pro Terminal — تحلیل‌های پیشرفته نسل ۲
+ *
+ * ۱. Volume Profile (VPVR) - SR واقعی
+ * ۲. Multi-Timeframe Confluence - هم‌راستایی TF ها
+ * ۳. Market Regime Detection - تشخیص رژیم
+ * ۴. Funding & OI Analysis - احساس بازار
  */
 
 import { S } from '../core/state.js';
-import { toast, loadDemoWallet } from '../core/utils.js';
-import { TD, setKeys, loadKeys, saveKeys, clearKeys, tdPing, tdSigned } from '../api/tabdeal-client-v2.js';
-import { loadSymbols } from '../api/tabdeal-market-v2.js';
-import { loadAssetsWhitelist, refreshAccount } from '../api/tabdeal-account.js';
-import { renderAll } from '../trading/positions.js';
-import { startTickerPolling } from '../market/ticker.js';
+import { fmt } from '../core/utils.js';
 
-// â”€â”€â”€ ط§طھطµط§ظ„ â”€â”€â”€
-async function connectAPI_DISABLED_ORIG() {
-  const keyEl = document.getElementById('apiKey');
-  const secEl = document.getElementById('apiSecret');
-  const btn = document.getElementById('apiConnectBtn');
-  const status = document.getElementById('apiStatus');
-  const statusBar = document.getElementById('apiStatusBar');
+// ═══════════════════════════════════════════
+// ─── ۱. Volume Profile (VPVR) ───
+// ═══════════════════════════════════════════
+/**
+ * Fixed Range Volume Profile
+ * @param data candles
+ * @param bins number of price bins
+ * @param lookback fixed range length (candles). default 100
+ */
+export function volumeProfile(data, bins = 24, lookback = 100) {
+  if (!data || data.length < 20) return null;
 
-  if (!keyEl || !secEl) return;
+  const nBars = Math.max(20, Math.min(data.length, lookback || 100));
+  const slice = data.slice(-nBars);
+  let hi = -Infinity, lo = Infinity;
 
-  const key = keyEl.value.trim();
-  const secret = secEl.value.trim();
+  slice.forEach(c => {
+    hi = Math.max(hi, c.high);
+    lo = Math.min(lo, c.low);
+  });
 
-  if (!key || !secret) {
-    toast('API Key ظˆ Secret ط±ط§ ظˆط§ط±ط¯ ع©ظ†غŒط¯', 'er');
-    return;
-  }
+  const range = hi - lo;
+  if (range <= 0) return null;
 
-  setKeys(key, secret);
+  const binSize = range / bins;
+  const volumes = new Array(bins).fill(0);
+  const buyVols = new Array(bins).fill(0);
+  const sellVols = new Array(bins).fill(0);
 
-  if (btn) { btn.disabled = true; btn.textContent = 'ط§طھطµط§ظ„...'; }
-  if (status) { status.textContent = 'ط¯ط± ط­ط§ظ„ ط§طھطµط§ظ„...'; status.style.color = 'var(--yl)'; }
+  slice.forEach(c => {
+    const vol = c.volume || 1;
+    const isBull = c.close >= c.open;
+    const lowBin = Math.floor((c.low - lo) / binSize);
+    const highBin = Math.floor((c.high - lo) / binSize);
+    const span = highBin - lowBin + 1;
+    const volPerBin = vol / span;
 
-  try {
-    // غ±) ping
-    const p = await tdPing();
-    if (!p.ok) throw new Error(p.error || 'ping fail');
-
-    // غ²) طھط³طھ signed â€” ط·ط¨ظ‚ docs ط±ط³ظ…غŒ: /r/fapi/v3/account ط³ظ¾ط³ balance
-    let account = null;
-    let lastErr = null;
-    const tryPaths = [
-      '/r/fapi/v3/account',
-      '/r/fapi/v2/account',
-      '/r/fapi/v1/account',
-      '/r/fapi/v1/balance',
-      '/r/fapi/v2/balance',
-      '/fapi/v3/account',
-      '/fapi/v1/account',
-      '/r/api/v1/account',
-      '/r/api/v3/account'
-    ];
-    for (const path of tryPaths) {
-      try {
-        account = await tdSigned('GET', path, {});
-        console.log('[API] signed OK', path);
-        lastErr = null;
-        break;
-      } catch (e) {
-        lastErr = e;
-        console.warn('[API] signed fail', path, e.message || e);
-      }
-    }
-    if (!account) {
-      throw new Error(
-        'ط­ط³ط§ط¨ Tabdeal ظ¾ط§ط³ط® ظ†ط¯ط§ط¯. ' +
-        (lastErr && lastErr.message ? lastErr.message : '') +
-        ' آ· ظ¾ط±ظˆع©ط³غŒ (ظ¾ظˆط±طھ 8787) ظˆ ظپط¹ط§ظ„ ط¨ظˆط¯ظ† ظپغŒظˆع†ط±ط² ط±ظˆغŒ ع©ظ„غŒط¯ ط±ط§ ع†ع© ع©ظ†غŒط¯'
-      );
-    }
-
-    // â­گ ط°ط®غŒط±ظ‡ ظ…ط¬ظˆط² طھط±غŒط¯
-    S.permissions = S.permissions || {};
-    if (account) {
-      if (account.canTrade != null) S.permissions.canTrade = !!account.canTrade;
-      if (account.canDeposit != null) S.permissions.canDeposit = !!account.canDeposit;
-      if (account.canWithdraw != null) S.permissions.canWithdraw = !!account.canWithdraw;
-      console.log('[API] permissions:', S.permissions, 'canTrade=', S.permissions.canTrade);
-    }
-
-    TD.connected = true;
-    S.mode = 'live';
-    try { setApiStatusUI(true); } catch (eUi) {}
-
-    // ط§ط³طھط®ط±ط§ط¬ ظپظˆط±غŒ ظ…ظˆط¬ظˆط¯غŒ ط§ط² ظ‡ظ…ط§ظ† ظ¾ط§ط³ط® account (docs: assets[])
-    try {
-      if (!S.assets) S.assets = {};
-      const assetsArr = (account && account.assets) || (account && account.balances) || null;
-      if (Array.isArray(assetsArr)) {
-        assetsArr.forEach(row => {
-          if (!row || !row.asset) return;
-          const a = String(row.asset).toUpperCase();
-          const avail = parseFloat(row.availableBalance ?? row.available ?? row.crossWalletBalance ?? 0) || 0;
-          const wallet = parseFloat(row.walletBalance ?? row.balance ?? avail) || 0;
-          const margin = parseFloat(row.marginBalance ?? wallet) || 0;
-          S.assets[a] = Object.assign(S.assets[a] || {}, {
-            free: avail,
-            availableBalance: avail,
-            walletBalance: wallet,
-            marginBalance: margin,
-            futures: Math.max(avail, wallet),
-            total: Math.max(wallet, avail),
-            locked: parseFloat(row.locked || 0) || 0
-          });
-        });
-      }
-      // ط§ع¯ط± ط®ظˆط¯ account ط³ط·ط­ ط¨ط§ظ„ط§ ظ…ظˆط¬ظˆط¯غŒ ط¯ط§ط´طھ
-      if (account && account.availableBalance != null && !S.assets.USDT) {
-        const avail = parseFloat(account.availableBalance) || 0;
-        S.assets.USDT = { free: avail, availableBalance: avail, futures: avail, total: avail, walletBalance: avail };
-      }
-    } catch (eParse) { console.warn('[API] parse account assets', eParse); }
-
-    // ظ‚غŒظ…طھ/ع©ظ†ط¯ظ„ ط¹ظ…ظˆظ…غŒ: Binance WS â€” ط­ط³ط§ط¨ ط§ط² Tabdeal
-    console.log('âœ… [API] Live mode آ· market data stays on public WS آ· account via Tabdeal');
-
-    // غ³) ظ†ظ…ط§ط¯ظ‡ط§ (ط®ط·ط§ ظ†ط¨ط§غŒط¯ ط§طھطµط§ظ„ ط±ط§ ط¨ط´ع©ظ†ط¯)
-    try { await loadSymbols(); } catch (e) { console.warn('loadSymbols', e); }
-    try { await loadAssetsWhitelist(); } catch (e) {}
-
-    // غ´) refresh ع©ط§ظ…ظ„
-    try { await refreshAccount(); } catch (eAcc) {
-      console.warn('[API] refreshAccount soft fail', eAcc.message || eAcc);
-    }
-
-    try {
-      const u = S.assets && S.assets.USDT ? S.assets.USDT : {};
-      const total = Math.max(
-        Number(u.walletBalance) || 0,
-        Number(u.marginBalance) || 0,
-        Number(u.availableBalance) || 0,
-        Number(u.futures) || 0,
-        Number(u.free) || 0,
-        Number(u.total) || 0
-      );
-      S.wallet = total;
-      console.log('[API] Live balance USDT:', u, 'â†’ wallet=', S.wallet);
-    } catch (e) {}
-
-    // غµ) UI â€” ط­طھظ…ط§ظ‹ ط¨ط¬ Live
-    const tradeOk = !(S.permissions && S.permissions.canTrade === false);
-    if (status) {
-      status.textContent = tradeOk
-        ? ('ظ…طھطµظ„ âœ“ آ· ' + (Number(S.wallet) || 0).toFixed(2) + ' USDT')
-        : 'ظ…طھطµظ„ آ· طھط±غŒط¯ ط؛غŒط±ظپط¹ط§ظ„!';
-      status.style.color = tradeOk ? 'var(--gn)' : 'var(--yl)';
-    }
-
-    const badge = document.getElementById('modeBadge');
-    if (badge) {
-      badge.textContent = 'Live';
-      badge.style.background = '#00c853';
-      badge.style.color = '#fff';
-      badge.title = 'ظ…طھطµظ„ ط¨ظ‡ Tabdeal آ· canTrade=' + tradeOk;
-    }
-    const demoBtn = document.getElementById('btnDemoMode');
-    if (demoBtn) demoBtn.style.display = '';
-
-    if (S.permissions && S.permissions.canTrade === false) {
-      toast('API ظˆطµظ„ ط´ط¯ ظˆظ„غŒ canTrade=false â€” ط¯ط± ظ¾ظ†ظ„ Tabdeal ط¨ط±ط§غŒ ع©ظ„غŒط¯طŒ ط¯ط³طھط±ط³غŒ Futures/Trade ط±ط§ ظپط¹ط§ظ„ ع©ظ†', 'er');
-    } else {
-      toast('ط§طھطµط§ظ„ Live ط¨ط±ظ‚ط±ط§ط± آ· canTrade=' + (S.permissions.canTrade != null ? S.permissions.canTrade : 'OK'), 'ok');
-    }
-
-    // غ¶) ط¯ع©ظ…ظ‡â€Œظ‡ط§غŒ ط§ط¶ط§ظپغŒ + ظ…ط®ظپغŒâ€Œع©ط±ط¯ظ† ظپغŒظ„ط¯ظ‡ط§غŒ API
-    const rfb = document.getElementById('btnRefreshBal');
-    if (rfb) rfb.style.display = '';
-    const svk = document.getElementById('btnSaveApi');
-    if (svk) svk.style.display = '';
-    const dm = document.getElementById('btnDemoMode');
-    if (dm) dm.style.display = '';
-
-    // ظ…ط®ظپغŒâ€Œط´ط¯ظ† ظپغŒظ„ط¯ظ‡ط§غŒ API ط¨ط¹ط¯ ط§ط² ط§طھطµط§ظ„ ظ…ظˆظپظ‚
-    hideApiFields(true); setApiStatusUi(true, 'API: ظ…طھطµظ„');
-
-    saveKeys();
-
-    // ط±غŒط³طھط§ط±طھ polling ط¨ط§ ط¨ط§ط²ظ‡ Live (ط³ط±غŒط¹)
-    try { startTickerPolling(); } catch (e) {}
-
-    toast('âœ… ط§طھطµط§ظ„ Live آ· ظ…ظˆط¬ظˆط¯غŒ ط§ط² Tabdeal ط®ظˆط§ظ†ط¯ظ‡ ط´ط¯');
-
-    renderAll();
-    return true;
-  } catch (e) {
-    TD.connected = false;
-    const msg = String(e.message || e);
-    let hint = msg;
-    if (/Failed to fetch|NetworkError|network/i.test(msg)) {
-      hint = 'ط´ط¨ع©ظ‡ ط¨ظ„ط§ع© آ· ظ¾ط±ظˆع©ط³غŒ ظ…ط­ظ„غŒ ط±ظˆط´ظ† ع©ظ†';
-    } else if (/Invalid|signature|key/i.test(msg)) {
-      hint = 'ع©ظ„غŒط¯ ط§ط´طھط¨ط§ظ‡ غŒط§ ط¨ط¯ظˆظ† ط¯ط³طھط±ط³غŒ Futures';
-    }
-    if (status) { status.textContent = 'ط®ط·ط§'; status.style.color = 'var(--rd)'; }
-    toast('ط§طھطµط§ظ„ API: ' + hint, 'er');
-    console.warn('[connectAPI]', e);
-    return false;
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = 'ط§طھطµط§ظ„ API'; }
-  }
-}
-
-/** ظ…ط®ظپغŒ/ظ†ظ…ط§غŒط´ ظپغŒظ„ط¯ظ‡ط§غŒ API Key ظˆ Secret ط¨ط¹ط¯ ط§ط² ط§طھطµط§ظ„ */
-function setApiStatusUi(connected, msg) {
-  const status = document.getElementById('apiStatus');
-  const statusBar = document.getElementById('apiStatusBar');
-  const text = msg || (connected ? 'API: ظ…طھطµظ„' : 'API: ظ‚ط·ط¹');
-  if (status) {
-    status.textContent = text;
-    status.className = 'api-status-badge ' + (connected ? 'on' : 'off');
-  }
-  if (statusBar) {
-    statusBar.textContent = connected ? 'API ظ…طھطµظ„' : 'API ظ‚ط·ط¹';
-    statusBar.className = 'api-status-badge ' + (connected ? 'on' : 'off');
-  }
-}
-
-function hideApiFields(connected) {
-  const keyEl = document.getElementById('apiKey');
-  const secEl = document.getElementById('apiSecret');
-  const btn = document.getElementById('apiConnectBtn');
-  if (connected) {
-    if (keyEl) keyEl.style.display = 'none';
-    if (secEl) secEl.style.display = 'none';
-    if (btn) {
-      btn.textContent = 'ًں”‘ ع©ظ„غŒط¯ظ‡ط§';
-      btn.title = 'ظ†ظ…ط§غŒط´/ظˆغŒط±ط§غŒط´ ع©ظ„غŒط¯ظ‡ط§';
-      btn.onclick = function () {
-        // ط§ط¬ط§ط²ظ‡ ظˆغŒط±ط§غŒط´ ط¯ظˆط¨ط§ط±ظ‡
-        if (keyEl) keyEl.style.display = '';
-        if (secEl) secEl.style.display = '';
-        btn.textContent = 'ًں”Œ ط§طھطµط§ظ„';
-        btn.title = 'ط§طھطµط§ظ„ ط¨ظ‡ Tabdeal';
-        btn.onclick = function () { connectAPI(); };
-      };
-    }
-  } else {
-    if (keyEl) keyEl.style.display = '';
-    if (secEl) secEl.style.display = '';
-    if (btn) {
-      btn.textContent = 'ًں”Œ ط§طھطµط§ظ„';
-      btn.title = 'ط§طھطµط§ظ„ ط¨ظ‡ Tabdeal';
-      btn.onclick = function () { connectAPI(); };
-    }
-  }
-}
-
-// â”€â”€â”€ ظ‚ط·ط¹ ظˆ ط¨ط§ط²ع¯ط´طھ ط¨ظ‡ ط¯ظ…ظˆ â”€â”€â”€
-export function switchToDemo() {
-  S.mode = 'demo';
-  try { setApiStatusUI(false); } catch (eUi) {}
-  TD.connected = false;
-
-  const badge = document.getElementById('modeBadge');
-  if (badge) {
-    badge.textContent = 'ط¯ظ…ظˆ';
-    badge.style.background = 'var(--yl)';
-  }
-
-  const status = document.getElementById('apiStatus');
-  const statusBar = document.getElementById('apiStatusBar');
-  if (status) { status.textContent = 'ظ‚ط·ط¹'; status.style.color = 'var(--tx2)'; }
-
-  const rfb = document.getElementById('btnRefreshBal');
-  if (rfb) rfb.style.display = 'none';
-  const dm = document.getElementById('btnDemoMode');
-  if (dm) dm.style.display = 'none';
-  const svk = document.getElementById('btnSaveApi');
-  if (svk) svk.style.display = 'none';
-
-  // ظ†ظ…ط§غŒط´ ط¯ظˆط¨ط§ط±ظ‡ ظپغŒظ„ط¯ظ‡ط§غŒ API
-  hideApiFields(false); setApiStatusUi(false, 'API: ظ‚ط·ط¹');
-
-  // â­گ ط¨ط§ط²غŒط§ط¨غŒ ع©ط§ظ…ظ„ ط­ط§ظپط¸ظ‡ ط¯ظ…ظˆ (ظ…ظˆط¬ظˆط¯غŒ + ظ¾ظˆط²غŒط´ظ†â€Œظ‡ط§غŒ ط¨ط§ط²)
-  loadDemoWallet();
-  if (!S.baseBal) S.baseBal = {};
-  S.assets = { USDT: { free: S.wallet, spot: S.wallet, futures: S.wallet, total: S.wallet } };
-
-  // ط±غŒط³طھط§ط±طھ polling ط¨ط§ ط¨ط§ط²ظ‡ ط¯ظ…ظˆ
-  try { startTickerPolling(); } catch (e) {}
-
-  renderAll();
-  toast('ط­ط§ظ„طھ ط¯ظ…ظˆ آ· ظ…ظˆط¬ظˆط¯غŒ ' + Number(S.wallet).toLocaleString('en-US') +
-    ((S.positions || []).length ? ' آ· ' + S.positions.length + ' ظ¾ظˆط²غŒط´ظ† ط¨ط§ط²' : ''));
-}
-
-// â”€â”€â”€ refresh ظ…ظˆط¬ظˆط¯غŒ â”€â”€â”€
-export async function refreshTdBalance() {
-  if (!TD.connected) {
-    toast('ط§ط¨طھط¯ط§ ط§طھطµط§ظ„ API', 'er');
-    return;
-  }
-  try {
-    toast('ط¯ط±غŒط§ظپطھ ظ…ظˆط¬ظˆط¯غŒ...');
-    await refreshAccount();
-    const u = S.assets.USDT || {};
-    const total = Math.max(
-      Number(u.walletBalance) || 0,
-      Number(u.marginBalance) || 0,
-      Number(u.futures) || 0,
-      Number(u.free) || 0
-    );
-    if (total > 0) S.wallet = total;
-    renderAll();
-    toast('USDT آ· ع©ظ„: ' + total.toFixed(2) +
-          ' آ· ط¢ط²ط§ط¯: ' + (Number(u.availableBalance) || Number(u.futures) || 0).toFixed(2) +
-          ' آ· ط§ط³ظ¾ط§طھ: ' + (Number(u.spot) || 0).toFixed(2));
-  } catch (e) {
-    toast('ط®ط·ط§: ' + (e.message || e), 'er');
-  }
-}
-
-// â”€â”€â”€ ط°ط®غŒط±ظ‡ API â”€â”€â”€
-function saveApiKeys_DISABLED_ORIG() {
-  const keyEl = document.getElementById('apiKey');
-  const secEl = document.getElementById('apiSecret');
-  if (!keyEl || !secEl) return;
-  setKeys(keyEl.value, secEl.value);
-  if (saveKeys()) {
-    toast('ع©ظ„غŒط¯ظ‡ط§ ط°ط®غŒط±ظ‡ ط´ط¯');
-  } else {
-    toast('ط®ط·ط§ ط¯ط± ط°ط®غŒط±ظ‡', 'er');
-  }
-}
-
-// â”€â”€â”€ load ط¯ط± startup â”€â”€â”€
-export function initApiPanel() {
-  const keys = loadKeys();
-  const keyEl = document.getElementById('apiKey');
-  const secEl = document.getElementById('apiSecret');
-  if (keyEl && keys.key) keyEl.value = keys.key;
-  if (secEl && keys.secret) secEl.value = keys.secret;
-
-  if (keys.key && keys.secret) {
-    const status = document.getElementById('apiStatus');
-    const statusBar = document.getElementById('apiStatusBar');
-    if (status) status.textContent = 'ط°ط®غŒط±ظ‡â€Œط´ط¯ظ‡';
-  }
-}
-
-
-// â”€â”€â”€ ظ¾ط§غŒط´ ط§طھطµط§ظ„ â”€â”€â”€
-let _apiHealthTimer = null;
-export function startApiHealthWatch() {
-  if (_apiHealthTimer) return;
-  _apiHealthTimer = setInterval(async () => {
-    if (!TD.connected) {
-      setApiStatusUI(false);
-      return;
-    }
-    try {
-      const p = await tdPing();
-      if (!p.ok) {
-        TD.connected = false;
-        setApiStatusUI(false);
-      } else {
-        setApiStatusUI(true);
-      }
-    } catch (e) {
-      setApiStatusUI(false);
-    }
-  }, 30000);
-}
-
-/** ظ¾ظ†ظ„ ط§ط®طھطµط§طµغŒ ط§طھطµط§ظ„ API */
-function openApiConnectPanel_DISABLED_ORIG() {
-  const m = document.getElementById('apiConnectModal');
-  if (!m) {
-    console.warn('[API] apiConnectModal missing');
-    return;
-  }
-  try {
-    const k = document.getElementById('apiKey');
-    const s = document.getElementById('apiSecret');
-    const km = document.getElementById('apiKeyModal');
-    const sm = document.getElementById('apiSecretModal');
-    if (km && k && k.value) km.value = k.value;
-    if (sm && s && s.value) sm.value = s.value;
-    try {
-      const saved = JSON.parse(localStorage.getItem('tabdeal_api_keys_v1') || localStorage.getItem('td_api_keys') || '{}');
-      const key = saved.key || saved.apiKey || '';
-      const secret = saved.secret || saved.apiSecret || '';
-      if (km && key && !km.value) km.value = key;
-      if (sm && secret && !sm.value) sm.value = secret;
-    } catch (e) {}
-  } catch (e) {}
-  m.style.display = 'flex';
-  const hint = document.getElementById('apiModalHint');
-  if (hint) hint.textContent = '';
-}
-
-export function closeApiConnectPanel() {
-  try {
-    const m = document.getElementById('apiConnectModal');
-    if (m) { m.style.display = 'none'; m.style.visibility = 'hidden'; }
-  } catch (e) {}
-}
-
-function syncModalKeysToHidden() {
-  const km = document.getElementById('apiKeyModal');
-  const sm = document.getElementById('apiSecretModal');
-  const k = document.getElementById('apiKey');
-  const s = document.getElementById('apiSecret');
-  if (km && k) k.value = (km.value || '').trim();
-  if (sm && s) s.value = (sm.value || '').trim();
-}
-
-function saveApiKeysFromModal_DISABLED_ORIG() {
-  syncModalKeysToHidden();
-  try { saveApiKeys(); } catch (e) {}
-  const hint = document.getElementById('apiModalHint');
-  if (hint) hint.textContent = 'âœ… ع©ظ„غŒط¯ ط°ط®غŒط±ظ‡ ط´ط¯';
-  try { toast('API ط°ط®غŒط±ظ‡ ط´ط¯', 'ok'); } catch (e) {}
-}
-
-async function connectAPIFromModal_DISABLED_ORIG() {
-  syncModalKeysToHidden();
-  const hint = document.getElementById('apiModalHint');
-  if (hint) hint.textContent = 'ط¯ط± ط­ط§ظ„ ط§طھطµط§ظ„â€¦';
-  try {
-    await connectAPI();
-    const live = (typeof S !== 'undefined' && S.mode === 'live') || (TD && TD.connected);
-    if (live) {
-      setApiStatusUI(true);
-      closeApiConnectPanel();
-      try { toast('API ظ…طھطµظ„ ط´ط¯', 'ok'); } catch (e) {}
-    } else {
-      if (hint) hint.textContent = 'ط§طھطµط§ظ„ ع©ط§ظ…ظ„ ظ†ط´ط¯ â€” ظ¾ط±ظˆع©ط³غŒ :8787 ظˆ ع©ظ„غŒط¯ ط±ط§ ع†ع© ع©ظ†';
-    }
-  } catch (e) {
-    if (hint) hint.textContent = 'ط®ط·ط§: ' + (e.message || e);
-  }
-}
-
-export function setApiStatusUI(connected) {
-  const els = [
-    document.getElementById('apiStatus'),
-    document.getElementById('apiStatusBar')
-  ];
-  els.forEach(function (el) {
-    if (!el) return;
-    if (connected) {
-      el.classList.add('on');
-      el.classList.remove('off');
-      el.textContent = 'API ظˆطµظ„';
-      el.title = 'API طھط¨â€Œط¯غŒظ„ ظ…طھطµظ„';
-    } else {
-      el.classList.remove('on');
-      el.classList.add('off');
-      el.textContent = 'API ظ‚ط·ط¹';
-      el.title = 'API ظ‚ط·ط¹';
+    for (let i = lowBin; i <= highBin && i < bins; i++) {
+      if (i < 0) continue;
+      volumes[i] += volPerBin;
+      if (isBull) buyVols[i] += volPerBin;
+      else sellVols[i] += volPerBin;
     }
   });
-  const demoBtn = document.getElementById('btnDemoMode');
-  if (demoBtn) demoBtn.style.display = connected ? '' : 'none';
-  const mode = document.getElementById('modeBadge');
-  if (mode) {
-    if (connected) {
-      mode.textContent = 'ظ„ط§غŒظˆ';
-      mode.classList.remove('mode-demo');
-      mode.classList.add('mode-live');
-      mode.style.background = '#0d5c2e';
-      mode.style.color = '#7dffa6';
+
+  // POC = Point of Control (بالاترین حجم)
+  let pocIdx = 0;
+  for (let i = 1; i < bins; i++) {
+    if (volumes[i] > volumes[pocIdx]) pocIdx = i;
+  }
+  const poc = lo + (pocIdx + 0.5) * binSize;
+
+  // Value Area (70% حجم)
+  const totalVol = volumes.reduce((a, b) => a + b, 0);
+  const target = totalVol * 0.7;
+  let vahIdx = pocIdx, valIdx = pocIdx;
+  let acc = volumes[pocIdx];
+  let left = pocIdx - 1, right = pocIdx + 1;
+
+  while (acc < target && (left >= 0 || right < bins)) {
+    const lv = left >= 0 ? volumes[left] : -1;
+    const rv = right < bins ? volumes[right] : -1;
+
+    if (lv > rv) {
+      acc += lv;
+      valIdx = left;
+      left--;
     } else {
-      mode.textContent = 'ط¯ظ…ظˆ';
-      mode.classList.remove('mode-live');
-      mode.classList.add('mode-demo');
-      mode.style.background = '#5c4a1a';
-      mode.style.color = '#ffd666';
+      acc += rv;
+      vahIdx = right;
+      right++;
     }
   }
+
+  const vah = lo + (vahIdx + 0.5) * binSize; // Value Area High
+  const val = lo + (valIdx + 0.5) * binSize; // Value Area Low
+
+  // HVN / LVN
+  const avgVol = totalVol / bins;
+  const hvn = []; // High Volume Nodes (SR قوی)
+  const lvn = []; // Low Volume Nodes (مناطق نفوذ)
+
+  for (let i = 0; i < bins; i++) {
+    const price = lo + (i + 0.5) * binSize;
+    if (volumes[i] > avgVol * 1.5) hvn.push({ price, volume: volumes[i] });
+    else if (volumes[i] < avgVol * 0.4) lvn.push({ price, volume: volumes[i] });
+  }
+
+  // بایاس حجم
+  const totalBuy = buyVols.reduce((a, b) => a + b, 0);
+  const totalSell = sellVols.reduce((a, b) => a + b, 0);
+  const buySellRatio = totalSell > 0 ? totalBuy / totalSell : 1;
+
+  return {
+    poc,
+    vah,
+    val,
+    hi,
+    lo,
+    hvn: hvn.sort((a, b) => b.volume - a.volume).slice(0, 5),
+    lvn: lvn.sort((a, b) => a.volume - b.volume).slice(0, 3),
+    buySellRatio,
+    volumes,
+    binSize,
+    lo_base: lo,
+    lookback: nBars,
+    bars: nBars,
+    type: 'fixed-range'
+  };
 }
 
-// exports ط¨ط¹ط¯ ط§ط² طھط¹ط±غŒظپ ظ‡ظ…ظ‡ طھظˆط§ط¨ط¹
+/** Alias واضح برای Fixed Range VP */
+export function fixedRangeVolumeProfile(data, lookback, bins) {
+  return volumeProfile(data, bins || 24, lookback || 100);
+}
+
+// ═══════════════════════════════════════════
+// ─── ۲. Multi-Timeframe Confluence ───
+// ═══════════════════════════════════════════
+export function mtfConfluence() {
+  // کندل‌های هر تایم‌فریم رو از S.candles نمی‌تونیم بسازیم (داده جدا نیازه)
+  // ولی می‌تونیم از خود S.candles با resampling استفاده کنیم
+
+  const base = S.candles;
+  if (!base || base.length < 60) return null;
+
+  const tfs = [
+    { name: '15m', mul: 1 },
+    { name: '1h', mul: 4 },
+    { name: '4h', mul: 16 },
+    { name: '1d', mul: 96 }
+  ];
+
+  const results = [];
+
+  tfs.forEach(tf => {
+    const resampled = resample(base, tf.mul);
+    if (resampled.length < 20) return;
+
+    const sig = analyzeTF(resampled);
+    results.push({
+      tf: tf.name,
+      sig: sig.dir,
+      score: sig.score,
+      detail: sig.detail
+    });
+  });
+
+  if (!results.length) return null;
+
+  // شمارش up/dn
+  const ups = results.filter(r => r.sig === 'up').length;
+  const dns = results.filter(r => r.sig === 'dn').length;
+  const total = results.length;
+
+  const confluence = ups / total - dns / total; // -1 تا +1
+  const agreement = Math.max(ups, dns) / total;
+
+  return {
+    results,
+    confluence,
+    agreement,
+    verdict: ups > dns ? 'صعودی' : dns > ups ? 'نزولی' : 'خنثی',
+    strength: agreement >= 0.75 ? 'قوی' : agreement >= 0.5 ? 'متوسط' : 'ضعیف'
+  };
+}
+
+function resample(data, mul) {
+  if (mul <= 1) return data;
+
+  const out = [];
+  for (let i = 0; i < data.length; i += mul) {
+    const group = data.slice(i, i + mul);
+    if (!group.length) break;
+    out.push({
+      time: group[0].time,
+      open: group[0].open,
+      high: Math.max(...group.map(c => c.high)),
+      low: Math.min(...group.map(c => c.low)),
+      close: group[group.length - 1].close,
+      volume: group.reduce((s, c) => s + (c.volume || 0), 0)
+    });
+  }
+  return out;
+}
+
+function analyzeTF(data) {
+  const closes = data.map(c => c.close);
+  const n = closes.length;
+
+  // EMA 9 و EMA 21
+  const k9 = 2 / 10, k21 = 2 / 22;
+  let e9 = closes[0], e21 = closes[0];
+  for (let i = 1; i < n; i++) {
+    e9 = closes[i] * k9 + e9 * (1 - k9);
+    e21 = closes[i] * k21 + e21 * (1 - k21);
+  }
+
+  // RSI
+  let ag = 0, al = 0;
+  for (let i = n - 14; i < n; i++) {
+    const ch = closes[i] - closes[i - 1];
+    if (ch > 0) ag += ch;
+    else al -= ch;
+  }
+  ag /= 14; al /= 14;
+  const rs = al === 0 ? 100 : ag / al;
+  const rsi = 100 - 100 / (1 + rs);
+
+  // MACD slope
+  const macdLine = e9 - e21;
+  const macdSlope = macdLine / closes[n - 1];
+
+  // Score
+  let score = 0;
+  if (e9 > e21) score++;
+  else score--;
+  if (closes[n - 1] > e21) score++;
+  else score--;
+  if (rsi > 55) score++;
+  else if (rsi < 45) score--;
+  if (macdSlope > 0.001) score++;
+  else if (macdSlope < -0.001) score--;
+
+  const dir = score >= 2 ? 'up' : score <= -2 ? 'dn' : 'neu';
+  const detail = `EMA9${e9 > e21 ? '>' : '<'}EMA21 · RSI ${rsi.toFixed(0)}`;
+
+  return { dir, score, detail };
+}
+
+// ═══════════════════════════════════════════
+// ─── ۳. Market Regime Detection ───
+// ═══════════════════════════════════════════
+export function marketRegime(data) {
+  if (!data || data.length < 50) return null;
+
+  const closes = data.map(c => c.close);
+  const n = closes.length;
+
+  // ─── ATR برای نوسان ───
+  const trs = [];
+  for (let i = 1; i < n; i++) {
+    const tr = Math.max(
+      data[i].high - data[i].low,
+      Math.abs(data[i].high - data[i - 1].close),
+      Math.abs(data[i].low - data[i - 1].close)
+    );
+    trs.push(tr);
+  }
+  const atr14 = trs.slice(-14).reduce((a, b) => a + b, 0) / 14;
+  const atr50 = trs.slice(-50).reduce((a, b) => a + b, 0) / 50;
+  const volRatio = atr14 / atr50;
+
+  // ─── Trend Strength (ADX-like) ───
+  let plusDM = 0, minusDM = 0;
+  for (let i = n - 14; i < n; i++) {
+    const up = data[i].high - data[i - 1].high;
+    const dn = data[i - 1].low - data[i].low;
+    if (up > dn && up > 0) plusDM += up;
+    if (dn > up && dn > 0) minusDM += dn;
+  }
+  const di = (plusDM + minusDM) > 0
+    ? Math.abs(plusDM - minusDM) / (plusDM + minusDM) * 100
+    : 0;
+
+  // ─── EMA slope برای روند ───
+  const k21 = 2 / 22;
+  let e21 = closes[0];
+  const e21arr = [e21];
+  for (let i = 1; i < n; i++) {
+    e21 = closes[i] * k21 + e21 * (1 - k21);
+    e21arr.push(e21);
+  }
+  const e21Slope = (e21arr[n - 1] - e21arr[n - 10]) / e21arr[n - 10];
+
+  // ─── Bollinger Width (تنگ شدن = انفجار نزدیک) ───
+  const window20 = closes.slice(-20);
+  const mean20 = window20.reduce((a, b) => a + b, 0) / 20;
+  const variance = window20.reduce((s, c) => s + (c - mean20) ** 2, 0) / 20;
+  const sd20 = Math.sqrt(variance);
+  const bbWidth = (sd20 * 4) / mean20;
+
+  // ─── تشخیص رژیم ───
+  let regime, regimeLabel, color, advice;
+
+  if (di > 25 && Math.abs(e21Slope) > 0.015) {
+    regime = e21Slope > 0 ? 'trend_up' : 'trend_down';
+    regimeLabel = e21Slope > 0 ? 'روند صعودی' : 'روند نزولی';
+    color = e21Slope > 0 ? 'gn' : 'rd';
+    advice = 'با روند معامله کن · Trailing Stop';
+  } else if (di < 15 && volRatio < 0.9) {
+    regime = 'range';
+    regimeLabel = 'رنج (Range)';
+    color = 'yl';
+    advice = 'Buy Low / Sell High · در مرزها معامله';
+  } else if (volRatio > 1.5) {
+    regime = 'volatile';
+    regimeLabel = 'نوسان بالا';
+    color = 'rd';
+    advice = 'از معامله پرهیز کن · انتظار برای آرام شدن';
+  } else if (bbWidth < 0.015) {
+    regime = 'squeeze';
+    regimeLabel = 'فشردگی (Squeeze)';
+    color = 'ac';
+    advice = 'انفجار نزدیکه · Breakout بزن';
+  } else {
+    regime = 'neutral';
+    regimeLabel = 'خنثی';
+    color = 'tx2';
+    advice = 'منتظر سیگنال واضح بمون';
+  }
+
+  return {
+    regime,
+    regimeLabel,
+    color,
+    advice,
+    di: +di.toFixed(1),
+    volRatio: +volRatio.toFixed(2),
+    e21Slope: +(e21Slope * 100).toFixed(2),
+    bbWidth: +(bbWidth * 100).toFixed(2)
+  };
+}
+
+// ═══════════════════════════════════════════
+// ─── ۴. Funding & OI Analysis ───
+// ═══════════════════════════════════════════
+export function fundingOI(data) {
+  // فقط اگه داده موجود باشه
+  const fund = S.fund || 0;
+  const oi = S.oi || 0;
+
+  if (!fund && !oi) return null;
+
+  // ─── تحلیل Funding ───
+  let fundBias = 'خنثی', fundColor = 'tx2';
+  if (fund > 0.0005) {
+    fundBias = 'Long زیاد · احتمال اصلاح';
+    fundColor = 'rd';
+  } else if (fund > 0.0001) {
+    fundBias = 'Long ملایم';
+    fundColor = 'gn';
+  } else if (fund < -0.0005) {
+    fundBias = 'Short زیاد · احتمال پامپ';
+    fundColor = 'gn';
+  } else if (fund < -0.0001) {
+    fundBias = 'Short ملایم';
+    fundColor = 'rd';
+  }
+
+  return {
+    fund,
+    oi,
+    fundBias,
+    fundColor,
+    fundPct: (fund * 100).toFixed(4) + '%',
+    oiFmt: oi >= 1e9 ? (oi / 1e9).toFixed(2) + 'B'
+          : oi >= 1e6 ? (oi / 1e6).toFixed(2) + 'M'
+          : oi >= 1e3 ? (oi / 1e3).toFixed(1) + 'K'
+          : oi.toFixed(0)
+  };
+}
+
+// ═══════════════════════════════════════════
+// ─── Build All ───
+// ═══════════════════════════════════════════
+export function buildAdvancedTA2(data) {
+  return {
+    vp: volumeProfile(data, 20),
+    mtf: mtfConfluence(),
+    regime: marketRegime(data),
+    fundOi: fundingOI(data)
+  };
+}
+
+// ═══════════════════════════════════════════
+// ─── تزریق به window ───
+// ═══════════════════════════════════════════
 Object.assign(window, {
-  connectAPI,
-  openApiConnectPanel,
-  closeApiConnectPanel,
-  saveApiKeysFromModal,
-  connectAPIFromModal,
-  setApiStatusUI,
-  switchToDemo,
-  refreshTdBalance,
-  saveApiKeys,
-  initApiPanel,
-  startApiHealthWatch
+  volumeProfile,
+  mtfConfluence,
+  marketRegime,
+  fundingOI,
+  buildAdvancedTA2
 });
+if (typeof window !== 'undefined') {
+  window.volumeProfile = volumeProfile;
+  window.fixedRangeVolumeProfile = fixedRangeVolumeProfile;
+  window.marketRegime = marketRegime;
+}
 
-try { startApiHealthWatch(); } catch (e) {}
-
-export function openApiConnectPanel() { return _apiDisabledMsg(); }
-export function connectAPIFromModal() { return _apiDisabledMsg(); }
-export async function connectAPI() { return _apiDisabledMsg(); }
-export function saveApiKeysFromModal() { return _apiDisabledMsg(); }
-export function saveApiKeys() { return _apiDisabledMsg(); }
-
-========== kronos_bridge.py ==========
-# kronos_bridge.py
-import json
-import sys
-import pandas as pd
-from kronos_finance import load_kronos
-
-def main():
-    try:
-        # 1. ط®ظˆط§ظ†ط¯ظ† ط¯ط§ط¯ظ‡ ط§ط² ظˆط±ظˆط¯غŒ (JSON)
-        input_data = json.loads(sys.stdin.read())
-        candles = input_data.get('candles', [])
-        
-        if len(candles) < 50:
-            print(json.dumps({"error": "Not enough candles"}))
-            return
-
-        # 2. طھط¨ط¯غŒظ„ ط¨ظ‡ DataFrame
-        df = pd.DataFrame(candles)
-        # ط§ط·ظ…غŒظ†ط§ظ† ط§ط² ظˆط¬ظˆط¯ ط³طھظˆظ†â€Œظ‡ط§غŒ ظ„ط§ط²ظ…
-        df['timestamps'] = pd.to_datetime(df['time'], unit='s')
-        
-        # 3. ظ„ظˆط¯ ظ…ط¯ظ„ (Kronos-small ط¨ط±ط§غŒ طھط¹ط§ط¯ظ„ ط³ط±ط¹طھ ظˆ ط¯ظ‚طھ)
-        # طھظˆط¬ظ‡: ط§ظˆظ„غŒظ† ط¨ط§ط± ط¯ط§ظ†ظ„ظˆط¯ ظ…غŒâ€Œط´ظ‡طŒ ظ…ظ…ع©ظ†ظ‡ ع†ظ†ط¯ ط¯ظ‚غŒظ‚ظ‡ ط·ظˆظ„ ط¨ع©ط´ظ‡
-        wrapper = load_kronos(model_id="small")
-        
-        # 4. ظ¾غŒط´â€Œط¨غŒظ†غŒ 8 ع©ظ†ط¯ظ„ ط¢غŒظ†ط¯ظ‡
-        pred_len = 8
-        # ط²ظ…ط§ظ†â€Œظ‡ط§غŒ ط¢غŒظ†ط¯ظ‡ (طھظ‚ط±غŒط¨غŒ)
-        last_time = df['timestamps'].iloc[-1]
-        y_timestamps = pd.date_range(start=last_time, periods=pred_len+1, freq='15min')[1:]
-        
-        # ط§ط¬ط±ط§غŒ ظ¾غŒط´â€Œط¨غŒظ†غŒ
-        pred_df = wrapper.predict(
-            df=df[['open', 'high', 'low', 'close', 'volume']].tail(400), # ط­ط¯ط§ع©ط«ط± 400 ع©ظ†ط¯ظ„ ط§ط®غŒط±
-            x_timestamp=df['timestamps'].tail(400),
-            y_timestamp=y_timestamps,
-            pred_len=pred_len,
-        )
-        
-        # 5. ط®ط±ظˆط¬غŒ ط¨ظ‡ طµظˆط±طھ JSON
-        result = {
-            "forecast": pred_df[['open', 'high', 'low', 'close']].to_dict(orient='records'),
-            "timestamps": [int(ts.timestamp()) for ts in pred_df.index]
-        }
-        print(json.dumps(result))
-
-    except Exception as e:
-        print(json.dumps({"error": str(e)}))
-
-if __name__ == "__main__":
-    main()
-
-========== Kronos-master\examples\prediction_akshare_2024-2025.py ==========
-import pandas as pd
-import matplotlib.pyplot as plt
-import numpy as np
-import sys
-import os
-from datetime import datetime, timedelta
-import warnings
-
-warnings.filterwarnings('ignore')
-
-# و·»هٹ é،¹ç›®è·¯ه¾„ن»¥ن¾؟ه¯¼ه…¥è‡ھه®ڑن¹‰و¨،ه‌—
-sys.path.append("../")
-from model import Kronos, KronosTokenizer, KronosPredictor
-
-# è®¾ç½®ن¸­و–‡ه­—ن½“
-plt.rcParams['font.sans-serif'] = ['SimHei']  # ç”¨و‌¥و­£ه¸¸وک¾ç¤؛ن¸­و–‡و ‡ç­¾
-plt.rcParams['axes.unicode_minus'] = False  # ç”¨و‌¥و­£ه¸¸وک¾ç¤؛è´ںهڈ·
-
-
-def ensure_output_directory(output_dir):
-    """ç،®ن؟‌è¾“ه‡؛ç›®ه½•ه­کهœ¨ï¼Œه¦‚و‍œن¸چه­کهœ¨هˆ™هˆ›ه»؛"""
-    if not os.path.exists(output_dir):
-        os.makedirs(output_dir)
-        print(f"âœ… هˆ›ه»؛è¾“ه‡؛ç›®ه½•: {output_dir}")
-    return output_dir
-
-
-def prepare_stock_data(csv_file_path, stock_code):
-    """
-    ه‡†ه¤‡è‚،ç¥¨و•°وچ®ï¼Œè½¬وچ¢ن¸؛Kronosو¨،ه‍‹éœ€è¦پçڑ„و ¼ه¼ڈ
-
-    هڈ‚و•°:
-    csv_file_path: CSVو–‡ن»¶è·¯ه¾„
-    stock_code: è‚،ç¥¨ن»£ç پï¼Œç”¨ن؛ژوک¾ç¤؛ن؟،وپ¯
-
-    è؟”ه›‍:
-    df: ه¤„çگ†هگژçڑ„DataFrame
-    """
-    print(f"و­£هœ¨هٹ è½½ه’Œé¢„ه¤„çگ†è‚،ç¥¨ {stock_code} و•°وچ®...")
-
-    # è¯»هڈ–CSVو–‡ن»¶
-    df = pd.read_csv(csv_file_path, encoding='utf-8-sig')
-
-    # و£€وں¥و•°وچ®هˆ—هگچه¹¶é‡چه‘½هگچن¸؛و ‡ه‡†و ¼ه¼ڈ
-    column_mapping = {
-        'و—¥وœں': 'timestamps',
-        'ه¼€ç›کن»·': 'open',
-        'وœ€é«کن»·': 'high',
-        'وœ€ن½ژن»·': 'low',
-        'و”¶ç›کن»·': 'close',
-        'وˆگن؛¤é‡ڈ': 'volume',
-        'وˆگن؛¤é¢‌': 'amount'
-    }
-
-    # هڈھé‡چه‘½هگچه­کهœ¨çڑ„هˆ—
-    actual_mapping = {k: v for k, v in column_mapping.items() if k in df.columns}
-    df = df.rename(columns=actual_mapping)
-
-    # ç،®ن؟‌و—¶é—´وˆ³هˆ—ه­کهœ¨ه¹¶è½¬وچ¢ن¸؛datetimeو ¼ه¼ڈ
-    if 'timestamps' not in df.columns:
-        # ه¦‚و‍œو•°وچ®وœ‰و—¥وœںç´¢ه¼•ï¼Œé‡چç½®ç´¢ه¼•
-        if df.index.name == 'و—¥وœں':
-            df = df.reset_index()
-            df = df.rename(columns={'و—¥وœں': 'timestamps'})
-
-    df['timestamps'] = pd.to_datetime(df['timestamps'])
-
-    # وŒ‰و—¶é—´وژ’ه؛ڈ
-    df = df.sort_values('timestamps').reset_index(drop=True)
-
-    print(f"âœ… و•°وچ®هٹ è½½ه®Œوˆگï¼Œه…± {len(df)} و‌،è®°ه½•")
-    print(f"و—¶é—´èŒƒه›´: {df['timestamps'].min()} هˆ° {df['timestamps'].max()}")
-    print(f"و•°وچ®هˆ—: {df.columns.tolist()}")
-
-    return df
-
-
-def calculate_prediction_parameters(df, target_days=100):
-    """
-    و ¹وچ®ç›®و ‡é¢„وµ‹ه¤©و•°è®،ç®—هگˆé€‚çڑ„هڈ‚و•°
-
-    هڈ‚و•°:
-    df: è‚،ç¥¨و•°وچ®DataFrame
-    target_days: ç›®و ‡é¢„وµ‹ه¤©و•°ï¼ˆè‡ھç„¶و—¥ï¼‰
-
-    è؟”ه›‍:
-    lookback: ه›‍çœ‹وœںو•°
-    pred_len: é¢„وµ‹وœںو•°
-    """
-    # è®،ç®—ه¹³ه‌‡ن؛¤وک“و—¥و•°é‡ڈï¼ˆè€ƒè™‘èٹ‚هپ‡و—¥ï¼‰
-    total_days = (df['timestamps'].max() - df['timestamps'].min()).days
-    trading_days = len(df)
-    trading_ratio = trading_days / total_days if total_days > 0 else 0.7  # ن؛¤وک“و—¥و¯”ن¾‹
-
-    # è®،ç®—ç›®و ‡é¢„وµ‹çڑ„ن؛¤وک“و—¥و•°é‡ڈ
-    pred_trading_days = int(target_days * trading_ratio)
-
-    # è®¾ç½®ه›‍çœ‹وœںو•°ن¸؛é¢„وµ‹وœںو•°çڑ„2-3ه€چï¼Œن½†ن¸چè¶…è؟‡و•°وچ®و€»é‡ڈçڑ„70%
-    max_lookback = int(len(df) * 0.7)
-    lookback = min(pred_trading_days * 2, max_lookback, len(df) - pred_trading_days)
-    pred_len = min(pred_trading_days, len(df) - lookback)
-
-    print(f"ًں“ٹ هڈ‚و•°è®،ç®—:")
-    print(f"  ç›®و ‡é¢„وµ‹ه¤©و•°: {target_days} ه¤©ï¼ˆè‡ھç„¶و—¥ï¼‰")
-    print(f"  é¢„è®،ن؛¤وک“و—¥و•°é‡ڈ: {pred_trading_days} ه¤©")
-    print(f"  ه›‍çœ‹وœںو•° (lookback): {lookback}")
-    print(f"  é¢„وµ‹وœںو•° (pred_len): {pred_len}")
-
-    return lookback, pred_len
-
-
-def generate_future_dates_with_holidays(last_date, pred_len):
-    """
-    ç”ںوˆگوœھو‌¥çڑ„ن؛¤وک“و—¥و—¥وœںï¼Œè€ƒè™‘ن¸­ه›½èٹ‚هپ‡و—¥
-
-    هڈ‚و•°:
-    last_date: وœ€هگژن¸€ن¸ھهژ†هڈ²و•°وچ®çڑ„و—¥وœں
-    pred_len: é¢„وµ‹وœںو•°
-
-    è؟”ه›‍:
-    future_dates: وœھو‌¥çڑ„ن؛¤وک“و—¥و—¥وœںهˆ—è،¨
-    """
-    # ن¸­ه›½ن¸»è¦پèٹ‚هپ‡و—¥ï¼ˆéœ€è¦پو ¹وچ®ه®‍é™…وƒ…ه†µè°ƒو•´ï¼‰
-    holidays_2025 = [
-        # 2025ه¹´ه›½ه؛†èٹ‚هپ‡وœںï¼ˆé€ڑه¸¸ن¸؛10وœˆ1و—¥-10وœˆ8و—¥ï¼‰
-        datetime(2025, 10, 1), datetime(2025, 10, 2), datetime(2025, 10, 3),
-        datetime(2025, 10, 4), datetime(2025, 10, 5), datetime(2025, 10, 6),
-        datetime(2025, 10, 7), datetime(2025, 10, 8),  # و·»هٹ 10وœˆ8و—¥
-        # ه‘¨وœ«è°ƒن¼‘ç­‰هڈ¯ن»¥و ¹وچ®éœ€è¦پو·»هٹ 
-    ]
-
-    future_dates = []
-    current_date = last_date + timedelta(days=1)
-
-    while len(future_dates) < pred_len:
-        # ه¦‚و‍œوک¯ه·¥ن½œو—¥ï¼ˆه‘¨ن¸€هˆ°ه‘¨ن؛”ï¼‰ن¸”ن¸چوک¯èٹ‚هپ‡و—¥
-        if current_date.weekday() < 5 and current_date not in holidays_2025:
-            future_dates.append(current_date)
-        current_date += timedelta(days=1)
-
-    print(f"ًں“… ç”ںوˆگçڑ„وœھو‌¥ن؛¤وک“و—¥: ه…± {len(future_dates)} ه¤©")
-    print(f"   èµ·ه§‹و—¥وœں: {future_dates[0].strftime('%Y-%m-%d')}")
-    print(f"   ç»“و‌ںو—¥وœں: {future_dates[-1].strftime('%Y-%m-%d')}")
-
-    # وک¾ç¤؛èٹ‚هپ‡و—¥ن؟،وپ¯
-    holiday_count = sum(1 for date in holidays_2025 if date > last_date)
-    print(f"   هŒ…هگ«èٹ‚هپ‡و—¥: {holiday_count} ه¤©")
-
-    return future_dates[:pred_len]
-
-
-def plot_prediction_with_details(kline_df, pred_df, future_dates, stock_code="002354", stock_name="è‚،ç¥¨", pred_len=100,
-                                 output_dir="."):
-    """
-    ç»کهˆ¶è¯¦ç»†çڑ„é¢„وµ‹ç»“و‍œه›¾è،¨ - ن¼کهŒ–ç‰ˆï¼Œه›¾è،¨و›´ه¤§و›´و¸…و™°
-
-    هڈ‚و•°:
-    kline_df: هژ†هڈ²Kç؛؟و•°وچ®
-    pred_df: é¢„وµ‹و•°وچ®
-    future_dates: وœھو‌¥و—¥وœںهˆ—è،¨
-    stock_code: è‚،ç¥¨ن»£ç پ
-    stock_name: è‚،ç¥¨هگچç§°
-    pred_len: é¢„وµ‹وœںو•°
-    output_dir: è¾“ه‡؛ç›®ه½•
-    """
-    # ç،®ن؟‌è¾“ه‡؛ç›®ه½•ه­کهœ¨
-    ensure_output_directory(output_dir)
-
-    # ç،®ن؟‌و•°وچ®é•؟ه؛¦ن¸€è‡´
-    min_len = min(len(pred_df), len(future_dates))
-    pred_df = pred_df.iloc[:min_len]
-    future_dates = future_dates[:min_len]
-
-    # è®¾ç½®é¢„وµ‹و•°وچ®çڑ„ç´¢ه¼•ن¸؛وœھو‌¥و—¥وœں
-    pred_df.index = future_dates
-
-    # ه‡†ه¤‡ن»·و ¼و•°وچ®
-    sr_close = kline_df.set_index('timestamps')['close']
-    sr_pred_close = pred_df['close']
-    sr_close.name = 'هژ†هڈ²و•°وچ®'
-    sr_pred_close.name = "é¢„وµ‹و•°وچ®"
-
-    # ه‡†ه¤‡وˆگن؛¤é‡ڈو•°وچ®
-    sr_volume = kline_df.set_index('timestamps')['volume']
-    sr_pred_volume = pred_df['volume']
-    sr_volume.name = 'هژ†هڈ²و•°وچ®'
-    sr_pred_volume.name = "é¢„وµ‹و•°وچ®"
-
-    # هگˆه¹¶و•°وچ®
-    close_df = pd.concat([sr_close, sr_pred_close], axis=1)
-    volume_df = pd.concat([sr_volume, sr_pred_volume], axis=1)
-
-    # هˆ›ه»؛و›´ه¤§çڑ„ه›¾è،¨
-    fig = plt.figure(figsize=(18, 14))
-
-    # ن½؟ç”¨GridSpecهˆ›ه»؛و›´çپµو´»çڑ„ه¸ƒه±€
-    gs = plt.GridSpec(3, 1, figure=fig, height_ratios=[3, 1, 1])
-
-    ax1 = fig.add_subplot(gs[0])  # ن»·و ¼ه›¾è،¨
-    ax2 = fig.add_subplot(gs[1])  # وˆگن؛¤é‡ڈه›¾è،¨
-    ax3 = fig.add_subplot(gs[2])  # ن»·و ¼هڈکهٹ¨ه›¾è،¨
-
-    # 1. ن»·و ¼ه›¾è،¨ - و›´ه¤§و›´و¸…و™°
-    # هڈھوک¾ç¤؛وœ€è؟‘200ن¸ھن؛¤وک“و—¥çڑ„هژ†هڈ²و•°وچ®ï¼Œéپ؟ه…چه›¾è،¨è؟‡ن؛ژو‹¥وŒ¤
-    recent_history = close_df['هژ†هڈ²و•°وچ®'].iloc[-min(200, len(close_df['هژ†هڈ²و•°وچ®'])):]
-    ax1.plot(recent_history.index, recent_history.values, label='هژ†هڈ²ن»·و ¼', color='#1f77b4', linewidth=2.5, alpha=0.9)
-    ax1.plot(close_df['é¢„وµ‹و•°وچ®'].index, close_df['é¢„وµ‹و•°وچ®'].values, label='é¢„وµ‹ن»·و ¼',
-             color='#ff7f0e', linewidth=2.5, linestyle='-', marker='o', markersize=3)
-
-    # و·»هٹ é¢„وµ‹èµ·ه§‹ç‚¹çڑ„و ‡è®°
-    prediction_start_date = close_df['é¢„وµ‹و•°وچ®'].index[0] if len(close_df['é¢„وµ‹و•°وچ®']) > 0 else close_df.index[-1]
-    prediction_start_price = close_df['هژ†هڈ²و•°وچ®'].iloc[-1]
-    ax1.axvline(x=prediction_start_date, color='red', linestyle='--', alpha=0.7, linewidth=1.5)
-    ax1.annotate('é¢„وµ‹èµ·ç‚¹', xy=(prediction_start_date, prediction_start_price),
-                 xytext=(10, 10), textcoords='offset points',
-                 bbox=dict(boxstyle='round,pad=0.3', facecolor='yellow', alpha=0.7),
-                 arrowprops=dict(arrowstyle='->', connectionstyle='arc3,rad=0'))
-
-    ax1.set_ylabel('و”¶ç›کن»· (ه…ƒ)', fontsize=14, fontweight='bold')
-    ax1.legend(loc='upper left', fontsize=12)
-    ax1.grid(True, alpha=0.3)
-    ax1.set_title(f'{stock_name}({stock_code}) è‚،ç¥¨ن»·و ¼é¢„وµ‹ - وœھو‌¥{pred_len}ن¸ھن؛¤وک“و—¥',
-                  fontsize=16, fontweight='bold', pad=20)
-
-    # è®¾ç½®xè½´و—¥وœںو ¼ه¼ڈ
-    ax1.xaxis.set_major_formatter(plt.matplotlib.dates.DateFormatter('%Y-%m-%d'))
-    plt.setp(ax1.xaxis.get_majorticklabels(), rotation=45)
-
-    # è®¾ç½®yè½´و ¼ه¼ڈ
-    ax1.yaxis.set_major_formatter(plt.FuncFormatter(lambda x, p: f'{x:.2f}'))
-
-    # 2. وˆگن؛¤é‡ڈه›¾è،¨ - ن¼کهŒ–وک¾ç¤؛
-    # هڈھوک¾ç¤؛é¢„وµ‹وœںçڑ„وˆگن؛¤é‡ڈ
-    pred_volumes = volume_df['é¢„وµ‹و•°وچ®'].dropna()
-    if len(pred_volumes) > 0:
-        ax2.bar(pred_volumes.index, pred_volumes.values,
-                alpha=0.7, color='#ff7f0e', label='é¢„وµ‹وˆگن؛¤é‡ڈ', width=0.8)
-
-    ax2.set_ylabel('وˆگن؛¤é‡ڈ (و‰‹)', fontsize=14, fontweight='bold')
-    ax2.legend(loc='upper left', fontsize=12)
-    ax2.grid(True, alpha=0.3)
-
-    # è®¾ç½®xè½´و ‡ç­¾
-    if len(pred_volumes) > 0:
-        ax2.xaxis.set_major_formatter(plt.matplotlib.dates.DateFormatter('%m-%d'))
-        plt.setp(ax2.xaxis.get_majorticklabels(), rotation=45)
-
-    # 3. ن»·و ¼هڈکهٹ¨ه›¾è،¨ - ن¼کهŒ–وک¾ç¤؛
-    if len(close_df['é¢„وµ‹و•°وچ®']) > 0:
-        price_change = close_df['é¢„وµ‹و•°وچ®'] - close_df['هژ†هڈ²و•°وچ®'].iloc[-1]
-        colors = ['green' if x >= 0 else 'red' for x in price_change]
-
-        # و¯ڈ5ن¸ھن؛¤وک“و—¥وک¾ç¤؛ن¸€ن¸ھو ‡ç­¾ï¼Œéپ؟ه…چè؟‡ن؛ژو‹¥وŒ¤
-        bars = ax3.bar(range(len(price_change)), price_change, alpha=0.8, color=colors)
-
-        # هœ¨ه…³é”®ç‚¹و·»هٹ و•°ه€¼و ‡ç­¾
-        for i, bar in enumerate(bars):
-            height = bar.get_height()
-            if i % 10 == 0 or i == len(bars) - 1 or abs(height) > price_change.std():  # و¯ڈ10ه¤©وˆ–وœ€هگژن¸€ه¤©وˆ–وک¾è‘—و³¢هٹ¨
-                ax3.text(bar.get_x() + bar.get_width() / 2., height,
-                         f'{height:+.2f}', ha='center', va='bottom' if height >= 0 else 'top',
-                         fontsize=8, fontweight='bold')
-
-        ax3.axhline(y=0, color='black', linestyle='-', alpha=0.5, linewidth=1)
-
-    ax3.set_ylabel('ن»·و ¼هڈکهٹ¨ (ه…ƒ)', fontsize=14, fontweight='bold')
-    ax3.set_xlabel('ن؛¤وک“و—¥', fontsize=14, fontweight='bold')
-    ax3.grid(True, alpha=0.3)
-
-    # è®¾ç½®xè½´و ‡ç­¾
-    if len(price_change) > 0:
-        # و¯ڈ10ن¸ھن؛¤وک“و—¥وک¾ç¤؛ن¸€ن¸ھو ‡ç­¾
-        xticks_positions = list(range(0, len(price_change), max(1, len(price_change) // 10)))
-        if len(price_change) - 1 not in xticks_positions:
-            xticks_positions.append(len(price_change) - 1)
-        ax3.set_xticks(xticks_positions)
-        ax3.set_xticklabels([f'D{i + 1}' for i in xticks_positions])
-
-    # و·»هٹ è¯¦ç»†çڑ„ç»ںè®،ن؟،وپ¯و،†
-    if len(close_df['é¢„وµ‹و•°وچ®']) > 0 and not np.isnan(close_df['هژ†هڈ²و•°وچ®'].iloc[-1]):
-        pred_stats = {
-            'è‚،ç¥¨ن»£ç پ': stock_code,
-            'è‚،ç¥¨هگچç§°': stock_name,
-            'ه½“ه‰چن»·و ¼': f"{close_df['هژ†هڈ²و•°وچ®'].iloc[-1]:.2f} ه…ƒ",
-            'é¢„وµ‹ç»“و‌ںن»·و ¼': f"{close_df['é¢„وµ‹و•°وچ®'].iloc[-1]:.2f} ه…ƒ",
-            'é¢„وµ‹و¶¨è·Œه¹…': f"{(close_df['é¢„وµ‹و•°وچ®'].iloc[-1] / close_df['هژ†هڈ²و•°وچ®'].iloc[-1] - 1) * 100:+.2f}%",
-            'é¢„وµ‹وœںé—´وœ€é«کن»·': f"{close_df['é¢„وµ‹و•°وچ®'].max():.2f} ه…ƒ",
-            'é¢„وµ‹وœںé—´وœ€ن½ژن»·': f"{close_df['é¢„وµ‹و•°وچ®'].min():.2f} ه…ƒ",
-            'é¢„وµ‹و³¢هٹ¨çژ‡': f"{close_df['é¢„وµ‹و•°وچ®'].std():.2f} ه…ƒ",
-            'é¢„وµ‹èµ·ه§‹و—¥وœں': f"{close_df['é¢„وµ‹و•°وچ®'].index[0].strftime('%Y-%m-%d')}",
-            'é¢„وµ‹ç»“و‌ںو—¥وœں': f"{close_df['é¢„وµ‹و•°وچ®'].index[-1].strftime('%Y-%m-%d')}",
-            'é¢„وµ‹ن؛¤وک“و—¥و•°': f"{len(close_df['é¢„وµ‹و•°وچ®'])} ه¤©"
-        }
-
-        stats_text = "\n".join([f"{k}: {v}" for k, v in pred_stats.items()])
-        fig.text(0.02, 0.02, stats_text, fontsize=10,
-                 bbox=dict(boxstyle="round,pad=0.5", facecolor="lightblue", alpha=0.8),
-                 verticalalignment='bottom')
-
-    plt.tight_layout()
-
-    # ن؟‌ه­کé«کهˆ†è¾¨çژ‡ه›¾ç‰‡هˆ°وŒ‡ه®ڑç›®ه½•
-    chart_filename = os.path.join(output_dir, f'{stock_code}_prediction_chart.png')
-    plt.savefig(chart_filename, dpi=300, bbox_inches='tight', facecolor='white')
-    print(f"ًں“ٹ é¢„وµ‹ه›¾è،¨ه·²ن؟‌ه­ک: {chart_filename}")
-
-    plt.show()
-
-    return close_df, volume_df
-
-
-def generate_prediction_report(close_df, volume_df, pred_df, future_dates, stock_code="002354", stock_name="è‚،ç¥¨",
-                               output_dir="."):
-    """
-    ç”ںوˆگé¢„وµ‹وٹ¥ه‘ٹ
-    """
-    # ç،®ن؟‌è¾“ه‡؛ç›®ه½•ه­کهœ¨
-    ensure_output_directory(output_dir)
-
-    print(f"\n{'=' * 70}")
-    print(f"ًں“ٹ {stock_name}({stock_code}) è‚،ç¥¨é¢„وµ‹وٹ¥ه‘ٹ")
-    print(f"{'=' * 70}")
-
-    if len(close_df['é¢„وµ‹و•°وچ®']) == 0 or np.isnan(close_df['هژ†هڈ²و•°وچ®'].iloc[-1]):
-        print("â‌Œ و²،وœ‰وœ‰و•ˆçڑ„é¢„وµ‹و•°وچ®هڈ¯ç”ںوˆگوٹ¥ه‘ٹ")
-        return
-
-    # ç،®ن؟‌و‰€وœ‰و•°ç»„é•؟ه؛¦ن¸€è‡´
-    min_len = min(len(close_df['é¢„وµ‹و•°وچ®']), len(volume_df['é¢„وµ‹و•°وچ®']), len(future_dates))
-
-    # هں؛وœ¬ç»ںè®،
-    historical_close = close_df['هژ†هڈ²و•°وچ®'].iloc[-1]
-    predicted_close = close_df['é¢„وµ‹و•°وچ®'].iloc[-1]
-    price_change_pct = (predicted_close / historical_close - 1) * 100
-
-    print(f"ًں”® é¢„وµ‹و¦‚è§ˆ:")
-    print(f"   ه½“ه‰چن»·و ¼: {historical_close:.2f} ه…ƒ")
-    print(f"   é¢„وµ‹ç»“و‌ںن»·و ¼: {predicted_close:.2f} ه…ƒ")
-    print(f"   é¢„وµ‹و¶¨è·Œه¹…: {price_change_pct:+.2f}%")
-    print(f"   é¢„وµ‹وœںé—´: {min_len} ن¸ھن؛¤وک“و—¥")
-    print(
-        f"   é¢„وµ‹و—¶é—´èŒƒه›´: {future_dates[0].strftime('%Y-%m-%d')} هˆ° {future_dates[min_len - 1].strftime('%Y-%m-%d')}")
-
-    print(f"\nًں“ˆ ن»·و ¼é¢„وµ‹ç»ںè®،:")
-    print(f"   é¢„وµ‹وœ€é«کن»·: {close_df['é¢„وµ‹و•°وچ®'].max():.2f} ه…ƒ")
-    print(f"   é¢„وµ‹وœ€ن½ژن»·: {close_df['é¢„وµ‹و•°وچ®'].min():.2f} ه…ƒ")
-    print(f"   é¢„وµ‹ه¹³ه‌‡ن»·: {close_df['é¢„وµ‹و•°وچ®'].mean():.2f} ه…ƒ")
-    print(f"   ن»·و ¼و³¢هٹ¨çژ‡: {close_df['é¢„وµ‹و•°وچ®'].std():.2f} ه…ƒ")
-
-    print(f"\nًں“ٹ وˆگن؛¤é‡ڈé¢„وµ‹ç»ںè®،:")
-    print(f"   é¢„وµ‹ه¹³ه‌‡وˆگن؛¤é‡ڈ: {volume_df['é¢„وµ‹و•°وچ®'].mean():,.0f} و‰‹")
-    print(f"   é¢„وµ‹وœ€ه¤§وˆگن؛¤é‡ڈ: {volume_df['é¢„وµ‹و•°وچ®'].max():,.0f} و‰‹")
-    print(f"   é¢„وµ‹وœ€ه°ڈوˆگن؛¤é‡ڈ: {volume_df['é¢„وµ‹و•°وچ®'].min():,.0f} و‰‹")
-
-    # ن؟‌ه­کè¯¦ç»†é¢„وµ‹و•°وچ®هˆ°وŒ‡ه®ڑç›®ه½• - ç،®ن؟‌و‰€وœ‰و•°ç»„é•؟ه؛¦ن¸€è‡´
-    prediction_details = pd.DataFrame({
-        'و—¥وœں': future_dates[:min_len],
-        'é¢„وµ‹و”¶ç›کن»·': close_df['é¢„وµ‹و•°وچ®'].values[:min_len],
-        'é¢„وµ‹وˆگن؛¤é‡ڈ': volume_df['é¢„وµ‹و•°وچ®'].values[:min_len],
-        'ن»·و ¼هڈکهٹ¨(ه…ƒ)': (close_df['é¢„وµ‹و•°وچ®'].values[:min_len] - historical_close),
-        'ن»·و ¼هڈکهٹ¨(%)': ((close_df['é¢„وµ‹و•°وچ®'].values[:min_len] / historical_close - 1) * 100)
-    })
-
-    prediction_file = os.path.join(output_dir, f'{stock_code}_detailed_predictions.csv')
-    prediction_details.to_csv(prediction_file, index=False, encoding='utf-8-sig')
-    print(f"\nًں’¾ è¯¦ç»†é¢„وµ‹و•°وچ®ه·²ن؟‌ه­ک: {prediction_file}")
-
-
-def main(stock_code="002354", stock_name="ه¤©ه¨±و•°ç§‘", data_dir="./data", pred_days=100, output_dir="./output"):
-    """
-    ن¸»ه‡½و•°ï¼ڑو‰§è،Œè‚،ç¥¨ن»·و ¼é¢„وµ‹
-
-    هڈ‚و•°:
-    stock_code: è‚،ç¥¨ن»£ç پ
-    stock_name: è‚،ç¥¨هگچç§°
-    data_dir: و•°وچ®و–‡ن»¶ç›®ه½•
-    pred_days: é¢„وµ‹ه¤©و•°ï¼ˆè‡ھç„¶و—¥ï¼‰
-    output_dir: è¾“ه‡؛و–‡ن»¶ç›®ه½•
-    """
-    # و‍„ه»؛و•°وچ®و–‡ن»¶è·¯ه¾„
-    csv_file_path = os.path.join(data_dir, f"{stock_code}_stock_data.csv")
-
-    print(f"ًںژ¯ ه¼€ه§‹ {stock_name}({stock_code}) è‚،ç¥¨ن»·و ¼é¢„وµ‹")
-    print("=" * 70)
-    print(f"و•°وچ®و–‡ن»¶: {csv_file_path}")
-    print(f"é¢„وµ‹ه¤©و•°: {pred_days} ه¤©ï¼ˆè‡ھç„¶و—¥ï¼‰")
-    print(f"è¾“ه‡؛ç›®ه½•: {output_dir}")
-
-    # و£€وں¥و•°وچ®و–‡ن»¶وک¯هگ¦ه­کهœ¨
-    if not os.path.exists(csv_file_path):
-        print(f"â‌Œ و•°وچ®و–‡ن»¶ن¸چه­کهœ¨: {csv_file_path}")
-        print("è¯·ه…ˆè؟گè،Œو•°وچ®èژ·هڈ–è„ڑوœ¬ç”ںوˆگè‚،ç¥¨و•°وچ®و–‡ن»¶")
-        return
-
-    # ç،®ن؟‌è¾“ه‡؛ç›®ه½•ه­کهœ¨
-    ensure_output_directory(output_dir)
-
-    try:
-        # 1. هٹ è½½و¨،ه‍‹ه’Œهˆ†è¯چه™¨
-        print("\nو­¥éھ¤1: هٹ è½½Kronosو¨،ه‍‹ه’Œهˆ†è¯چه™¨...")
-        tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base")
-        model = Kronos.from_pretrained("NeoQuasar/Kronos-base")
-        print("âœ… و¨،ه‍‹هٹ è½½ه®Œوˆگ")
-
-        # 2. ه®‍ن¾‹هŒ–é¢„وµ‹ه™¨
-        print("و­¥éھ¤2: هˆ‌ه§‹هŒ–é¢„وµ‹ه™¨...")
-        predictor = KronosPredictor(model, tokenizer, device="cuda:0", max_context=512)
-        print("âœ… é¢„وµ‹ه™¨هˆ‌ه§‹هŒ–ه®Œوˆگ")
-
-        # 3. ه‡†ه¤‡و•°وچ®
-        print("و­¥éھ¤3: ه‡†ه¤‡è‚،ç¥¨و•°وچ®...")
-        df = prepare_stock_data(csv_file_path, stock_code)
-
-        # 4. è®،ç®—é¢„وµ‹هڈ‚و•°
-        print("و­¥éھ¤4: è®،ç®—é¢„وµ‹هڈ‚و•°...")
-        lookback, pred_len = calculate_prediction_parameters(df, target_days=pred_days)
-
-        if pred_len <= 0:
-            print("â‌Œ و•°وچ®é‡ڈن¸چè¶³ï¼Œو— و³•è؟›è،Œé¢„وµ‹")
-            return
-
-        print(f"âœ… وœ€ç»ˆهڈ‚و•° - ه›‍çœ‹وœں: {lookback}, é¢„وµ‹وœں: {pred_len}")
-
-        # 5. ه‡†ه¤‡è¾“ه…¥و•°وچ®
-        print("و­¥éھ¤5: ه‡†ه¤‡è¾“ه…¥و•°وچ®...")
-        # ن½؟ç”¨وœ€و–°çڑ„و•°وچ®ن½œن¸؛è¾“ه…¥
-        x_df = df.loc[-lookback:, ['open', 'high', 'low', 'close', 'volume', 'amount']].reset_index(drop=True)
-        x_timestamp = df.loc[-lookback:, 'timestamps'].reset_index(drop=True)
-
-        # ç”ںوˆگوœھو‌¥و—¥وœںï¼ˆè€ƒè™‘èٹ‚هپ‡و—¥ï¼‰
-        last_historical_date = df['timestamps'].iloc[-1]
-        future_dates = generate_future_dates_with_holidays(last_historical_date, pred_len)
-
-        print(f"è¾“ه…¥و•°وچ®ه½¢çٹ¶: {x_df.shape}")
-        print(f"هژ†هڈ²و•°وچ®و—¶é—´èŒƒه›´: {x_timestamp.iloc[0]} هˆ° {x_timestamp.iloc[-1]}")
-        print(f"é¢„وµ‹و—¶é—´èŒƒه›´: {future_dates[0]} هˆ° {future_dates[-1]}")
-
-        # 6. و‰§è،Œé¢„وµ‹
-        print("و­¥éھ¤6: و‰§è،Œن»·و ¼é¢„وµ‹...")
-        pred_df = predictor.predict(
-            df=x_df,
-            x_timestamp=x_timestamp,
-            y_timestamp=pd.Series(future_dates),  # ن½؟ç”¨وœھو‌¥و—¥وœںن½œن¸؛é¢„وµ‹و—¶é—´وˆ³
-            pred_len=pred_len,
-            T=1.0,
-            top_p=0.9,
-            sample_count=1,
-            verbose=True
-        )
-
-        print("âœ… é¢„وµ‹ه®Œوˆگ")
-
-        # 7. وک¾ç¤؛é¢„وµ‹ç»“و‍œ
-        print("\nو­¥éھ¤7: وک¾ç¤؛é¢„وµ‹ç»“و‍œ...")
-        print("é¢„وµ‹و•°وچ®ه‰چ5è،Œ:")
-        # ç،®ن؟‌é¢„وµ‹و•°وچ®é•؟ه؛¦ن¸ژوœھو‌¥و—¥وœںن¸€è‡´
-        min_len = min(len(pred_df), len(future_dates))
-        pred_df = pred_df.iloc[:min_len]
-        pred_df.index = future_dates[:min_len]
-        print(pred_df.head())
-
-        # 8. هڈ¯è§†هŒ–ç»“و‍œ
-        print("و­¥éھ¤8: ç”ںوˆگهڈ¯è§†هŒ–ه›¾è،¨...")
-        # ن½؟ç”¨وœ€هگژن¸€éƒ¨هˆ†هژ†هڈ²و•°وچ®ه’Œé¢„وµ‹و•°وچ®
-        kline_df = df.loc[-lookback:].reset_index(drop=True)
-        close_df, volume_df = plot_prediction_with_details(kline_df, pred_df, future_dates, stock_code, stock_name,
-                                                           pred_len, output_dir)
-
-        # 9. ç”ںوˆگé¢„وµ‹وٹ¥ه‘ٹ
-        print("و­¥éھ¤9: ç”ںوˆگé¢„وµ‹وٹ¥ه‘ٹ...")
-        generate_prediction_report(close_df, volume_df, pred_df, future_dates, stock_code, stock_name, output_dir)
-
-        print(f"\nًںژ‰ {stock_name}({stock_code}) è‚،ç¥¨é¢„وµ‹ه®Œوˆگ!")
-        print("ç”ںوˆگçڑ„و–‡ن»¶:")
-        print(f"  ًں“ٹ {os.path.join(output_dir, stock_code + '_prediction_chart.png')} - é¢„وµ‹ه›¾è،¨")
-        print(f"  ًں“‹ {os.path.join(output_dir, stock_code + '_detailed_predictions.csv')} - è¯¦ç»†é¢„وµ‹و•°وچ®")
-
-        # وک¾ç¤؛é¢„وµ‹و€»ç»“
-        if len(close_df['é¢„وµ‹و•°وچ®']) > 0 and not np.isnan(close_df['هژ†هڈ²و•°وچ®'].iloc[-1]):
-            print(f"\nًں“ˆ é¢„وµ‹و€»ç»“:")
-            historical_price = close_df['هژ†هڈ²و•°وچ®'].iloc[-1]
-            predicted_price = close_df['é¢„وµ‹و•°وچ®'].iloc[-1]
-            change_pct = (predicted_price / historical_price - 1) * 100
-
-            print(f"  ه½“ه‰چن»·و ¼: {historical_price:.2f} ه…ƒ")
-            print(f"  é¢„وµ‹ن»·و ¼: {predicted_price:.2f} ه…ƒ")
-            print(f"  é¢„وœںو¶¨è·Œ: {change_pct:+.2f}%")
-            print(
-                f"  é¢„وµ‹و—¶é—´: {future_dates[0].strftime('%Y-%m-%d')} هˆ° {future_dates[min_len - 1].strftime('%Y-%m-%d')}")
-
-            if change_pct > 10:
-                print(f"  ًںڑ€ و¨،ه‍‹é¢„وµ‹وœھو‌¥{pred_len}ن¸ھن؛¤وک“و—¥ه¤§ه¹…çœ‹و¶¨ (+{change_pct:.1f}%)")
-            elif change_pct > 5:
-                print(f"  ًں“ˆ و¨،ه‍‹é¢„وµ‹وœھو‌¥{pred_len}ن¸ھن؛¤وک“و—¥çœ‹و¶¨ (+{change_pct:.1f}%)")
-            elif change_pct > 0:
-                print(f"  â†—ï¸ڈ و¨،ه‍‹é¢„وµ‹وœھو‌¥{pred_len}ن¸ھن؛¤وک“و—¥ه¾®و¶¨ (+{change_pct:.1f}%)")
-            elif change_pct > -5:
-                print(f"  â†کï¸ڈ و¨،ه‍‹é¢„وµ‹وœھو‌¥{pred_len}ن¸ھن؛¤وک“و—¥ه¾®è·Œ ({change_pct:.1f}%)")
-            elif change_pct > -10:
-                print(f"  ًں“‰ و¨،ه‍‹é¢„وµ‹وœھو‌¥{pred_len}ن¸ھن؛¤وک“و—¥çœ‹è·Œ ({change_pct:.1f}%)")
-            else:
-                print(f"  ًں”» و¨،ه‍‹é¢„وµ‹وœھو‌¥{pred_len}ن¸ھن؛¤وک“و—¥ه¤§ه¹…çœ‹è·Œ ({change_pct:.1f}%)")
-
-    except Exception as e:
-        print(f"â‌Œ é¢„وµ‹è؟‡ç¨‹ن¸­ه‡؛çژ°é”™è¯¯: {e}")
-        import traceback
-        traceback.print_exc()
-
-
-# ن½؟ç”¨و–¹و³•è¯´وکژ
-if __name__ == "__main__":
-    """
-    è‚،ç¥¨é¢„وµ‹ه·¥ه…· - و”¯وŒپه¤ڑè‚،ç¥¨é¢„وµ‹
-
-    ن½؟ç”¨و–¹و³•ï¼ڑ
-    ن؟®و”¹ن¸‹é‌¢çڑ„ STOCK_CONFIG و‌¥é¢„وµ‹ن¸چهگŒçڑ„è‚،ç¥¨
-    """
-
-    # ==================== هœ¨è؟™é‡Œن؟®و”¹è‚،ç¥¨é…چç½® ====================
-    STOCK_CONFIG = {
-        "stock_code": "300418",  # è‚،ç¥¨ن»£ç پ
-        "stock_name": "وک†ن»‘ن¸‡ç»´",  # è‚،ç¥¨هگچç§°
-        "data_dir": "./data",  # و•°وچ®و–‡ن»¶ç›®ه½•
-        "pred_days": 100,  # é¢„وµ‹100ن¸ھè‡ھç„¶و—¥
-        "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\yuce"  # è¾“ه‡؛و–‡ن»¶ç›®ه½•
-    }
-
-    # ه…¶ن»–è‚،ç¥¨é…چç½®ç¤؛ن¾‹ï¼ڑ
-    # STOCK_CONFIG = {"stock_code": "000001", "stock_name": "ه¹³ه®‰é“¶è،Œ", "data_dir": "./data", "pred_days": 100, "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\yuce"}
-    # STOCK_CONFIG = {"stock_code": "600036", "stock_name": "و‹›ه•†é“¶è،Œ", "data_dir": "./data", "pred_days": 100, "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\yuce"}
-    # STOCK_CONFIG = {"stock_code": "300750", "stock_name": "ه®په¾·و—¶ن»£", "data_dir": "./data", "pred_days": 100, "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\yuce"}
-    # =========================================================
-
-    print("ًں¤– و™؛èƒ½è‚،ç¥¨é¢„وµ‹ه·¥ه…·")
-    print("=" * 70)
-    print(f"ه½“ه‰چé¢„وµ‹è‚،ç¥¨: {STOCK_CONFIG['stock_name']}({STOCK_CONFIG['stock_code']})")
-    print(f"و•°وچ®ç›®ه½•: {STOCK_CONFIG['data_dir']}")
-    print(f"é¢„وµ‹ه¤©و•°: {STOCK_CONFIG['pred_days']} ه¤©ï¼ˆè‡ھç„¶و—¥ï¼‰")
-    print(f"è¾“ه‡؛ç›®ه½•: {STOCK_CONFIG['output_dir']}")
-    print()
-
-    # è؟گè،Œن¸»ç¨‹ه؛ڈ
-    main(**STOCK_CONFIG)
-
-    print(f"\nًں’، وڈگç¤؛ï¼ڑè¦پé¢„وµ‹ه…¶ن»–è‚،ç¥¨ï¼Œè¯·ن؟®و”¹ن»£ç پن¸­çڑ„ STOCK_CONFIG هڈکé‡ڈ")
-
-========== Kronos-master\examples\prediction_batch_example.py ==========
-import pandas as pd
-import matplotlib.pyplot as plt
-import sys
-sys.path.append("../")
-from model import Kronos, KronosTokenizer, KronosPredictor
-
-
-def plot_prediction(kline_df, pred_df):
-    pred_df.index = kline_df.index[-pred_df.shape[0]:]
-    sr_close = kline_df['close']
-    sr_pred_close = pred_df['close']
-    sr_close.name = 'Ground Truth'
-    sr_pred_close.name = "Prediction"
-
-    sr_volume = kline_df['volume']
-    sr_pred_volume = pred_df['volume']
-    sr_volume.name = 'Ground Truth'
-    sr_pred_volume.name = "Prediction"
-
-    close_df = pd.concat([sr_close, sr_pred_close], axis=1)
-    volume_df = pd.concat([sr_volume, sr_pred_volume], axis=1)
-
-    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(8, 6), sharex=True)
-
-    ax1.plot(close_df['Ground Truth'], label='Ground Truth', color='blue', linewidth=1.5)
-    ax1.plot(close_df['Prediction'], label='Prediction', color='red', linewidth=1.5)
-    ax1.set_ylabel('Close Price', fontsize=14)
-    ax1.legend(loc='lower left', fontsize=12)
-    ax1.grid(True)
-
-    ax2.plot(volume_df['Ground Truth'], label='Ground Truth', color='blue', linewidth=1.5)
-    ax2.plot(volume_df['Prediction'], label='Prediction', color='red', linewidth=1.5)
-    ax2.set_ylabel('Volume', fontsize=14)
-    ax2.legend(loc='upper left', fontsize=12)
-    ax2.grid(True)
-
-    plt.tight_layout()
-    plt.show()
-
-
-# 1. Load Model and Tokenizer
-tokenizer = KronosTokenizer.from_pretrained('/home/csc/huggingface/Kronos-Tokenizer-base/')
-model = Kronos.from_pretrained("/home/csc/huggingface/Kronos-base/")
-
-# 2. Instantiate Predictor
-predictor = KronosPredictor(model, tokenizer, device="cuda:0", max_context=512)
-
-# 3. Prepare Data
-df = pd.read_csv("./data/XSHG_5min_600977.csv")
-df['timestamps'] = pd.to_datetime(df['timestamps'])
-
-lookback = 400
-pred_len = 120
-
-dfs = []
-xtsp = []
-ytsp = []
-for i in range(5):
-    idf = df.loc[(i*400):(i*400+lookback-1), ['open', 'high', 'low', 'close', 'volume', 'amount']]
-    i_x_timestamp = df.loc[(i*400):(i*400+lookback-1), 'timestamps']
-    i_y_timestamp = df.loc[(i*400+lookback):(i*400+lookback+pred_len-1), 'timestamps']
-
-    dfs.append(idf)
-    xtsp.append(i_x_timestamp)
-    ytsp.append(i_y_timestamp)
-
-pred_df = predictor.predict_batch(
-    df_list=dfs,
-    x_timestamp_list=xtsp,
-    y_timestamp_list=ytsp,
-    pred_len=pred_len,
-)
-
-========== Kronos-master\examples\prediction_cn_markets_day.py ==========
-# -*- coding: utf-8 -*-
-"""
-prediction_cn_markets_day.py
-
-Description:
-    Predicts future daily K-line (1D) data for A-share markets using Kronos model and akshare.
-    The script automatically downloads the latest historical data, cleans it, and runs model inference.
-
-Usage:
-    python prediction_cn_markets_day.py --symbol 000001
-
-Arguments:
-    --symbol     Stock code (e.g. 002594 for BYD, 000001 for SSE Index)
-
-Output:
-    - Saves the prediction results to ./outputs/pred_<symbol>_data.csv and ./outputs/pred_<symbol>_chart.png
-    - Logs and progress are printed to console
-
-Example:
-    bash> python prediction_cn_markets_day.py --symbol 000001
-    python3 prediction_cn_markets_day.py --symbol 002594
-"""
-
-import os
-import argparse
-import time
-import pandas as pd
-import akshare as ak
-import matplotlib.pyplot as plt
-import sys
-sys.path.append("../")
-from model import Kronos, KronosTokenizer, KronosPredictor
-
-save_dir = "./outputs"
-os.makedirs(save_dir, exist_ok=True)
-
-# Setting
-TOKENIZER_PRETRAINED = "NeoQuasar/Kronos-Tokenizer-base"
-MODEL_PRETRAINED = "NeoQuasar/Kronos-base"
-DEVICE = "cpu"  # "cuda:0"
-MAX_CONTEXT = 512
-LOOKBACK = 400
-PRED_LEN = 120
-T = 1.0
-TOP_P = 0.9
-SAMPLE_COUNT = 1
-
-def load_data(symbol: str) -> pd.DataFrame:
-    print(f"ًں“¥ Fetching {symbol} daily data from akshare ...")
-
-    max_retries = 3
-    df = None
-
-    # Retry mechanism
-    for attempt in range(1, max_retries + 1):
-        try:
-            df = ak.stock_zh_a_hist(symbol=symbol, period="daily", adjust="")
-            if df is not None and not df.empty:
-                break
-        except Exception as e:
-            print(f"âڑ ï¸ڈ Attempt {attempt}/{max_retries} failed: {e}")
-        time.sleep(1.5)
-
-    # If still empty after retries
-    if df is None or df.empty:
-        print(f"â‌Œ Failed to fetch data for {symbol} after {max_retries} attempts. Exiting.")
-        sys.exit(1)
-    
-    df.rename(columns={
-        "و—¥وœں": "date",
-        "ه¼€ç›ک": "open",
-        "و”¶ç›ک": "close",
-        "وœ€é«ک": "high",
-        "وœ€ن½ژ": "low",
-        "وˆگن؛¤é‡ڈ": "volume",
-        "وˆگن؛¤é¢‌": "amount"
-    }, inplace=True)
-
-    df["date"] = pd.to_datetime(df["date"])
-    df = df.sort_values("date").reset_index(drop=True)
-
-    # Convert numeric columns
-    numeric_cols = ["open", "high", "low", "close", "volume", "amount"]
-    for col in numeric_cols:
-        df[col] = (
-            df[col]
-            .astype(str)
-            .str.replace(",", "", regex=False)
-            .replace({"--": None, "": None})
-        )
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-
-    # Fix invalid open values
-    open_bad = (df["open"] == 0) | (df["open"].isna())
-    if open_bad.any():
-        print(f"âڑ ï¸ڈ  Fixed {open_bad.sum()} invalid open values.")
-        df.loc[open_bad, "open"] = df["close"].shift(1)
-        df["open"].fillna(df["close"], inplace=True)
-
-    # Fix missing amount
-    if df["amount"].isna().all() or (df["amount"] == 0).all():
-        df["amount"] = df["close"] * df["volume"]
-
-    print(f"âœ… Data loaded: {len(df)} rows, range: {df['date'].min()} ~ {df['date'].max()}")
-
-    print("Data Head:")
-    print(df.head())
-
-    return df
-
-
-def prepare_inputs(df):
-    x_df = df.iloc[-LOOKBACK:][["open","high","low","close","volume","amount"]]
-    x_timestamp = df.iloc[-LOOKBACK:]["date"]
-    y_timestamp = pd.bdate_range(start=df["date"].iloc[-1] + pd.Timedelta(days=1), periods=PRED_LEN)
-    return x_df, pd.Series(x_timestamp), pd.Series(y_timestamp)
-
-def apply_price_limits(pred_df, last_close, limit_rate=0.1):
-    print(f"ًں”’ Applying آ±{limit_rate*100:.0f}% price limit ...")
-
-    # Ensure integer index
-    pred_df = pred_df.reset_index(drop=True)
-
-    # Ensure float64 dtype for safe assignment
-    cols = ["open", "high", "low", "close"]
-    pred_df[cols] = pred_df[cols].astype("float64")
-
-    for i in range(len(pred_df)):
-        limit_up = last_close * (1 + limit_rate)
-        limit_down = last_close * (1 - limit_rate)
-
-        for col in cols:
-            value = pred_df.at[i, col]
-            if pd.notna(value):
-                clipped = max(min(value, limit_up), limit_down)
-                pred_df.at[i, col] = float(clipped)
-
-        last_close = float(pred_df.at[i, "close"])  # ensure float type
-
-    return pred_df
-
-
-def plot_result(df_hist, df_pred, symbol):
-    plt.figure(figsize=(12, 6))
-    plt.plot(df_hist["date"], df_hist["close"], label="Historical", color="blue")
-    plt.plot(df_pred["date"], df_pred["close"], label="Predicted", color="red", linestyle="--")
-    plt.title(f"Kronos Prediction for {symbol}")
-    plt.xlabel("Date")
-    plt.ylabel("Close Price")
-    plt.legend()
-    plt.grid(True)
-    plt.tight_layout()
-    plot_path = os.path.join(save_dir, f"pred_{symbol.replace('.', '_')}_chart.png")
-    plt.savefig(plot_path)
-    plt.close()
-    print(f"ًں“ٹ Chart saved: {plot_path}")
-
-
-def predict_future(symbol):
-    print(f"ًںڑ€ Loading Kronos tokenizer:{TOKENIZER_PRETRAINED} model:{MODEL_PRETRAINED} ...")
-    tokenizer = KronosTokenizer.from_pretrained(TOKENIZER_PRETRAINED)
-    model = Kronos.from_pretrained(MODEL_PRETRAINED)
-    predictor = KronosPredictor(model, tokenizer, device=DEVICE, max_context=MAX_CONTEXT)
-
-    df = load_data(symbol)
-    x_df, x_timestamp, y_timestamp = prepare_inputs(df)
-
-    print("ًں”® Generating predictions ...")
-
-    pred_df = predictor.predict(
-        df=x_df,
-        x_timestamp=x_timestamp,
-        y_timestamp=y_timestamp,
-        pred_len=PRED_LEN,
-        T=T,
-        top_p=TOP_P,
-        sample_count=SAMPLE_COUNT,
-    )
-
-    pred_df["date"] = y_timestamp.values
-
-    # Apply آ±10% price limit
-    last_close = df["close"].iloc[-1]
-    pred_df = apply_price_limits(pred_df, last_close, limit_rate=0.1)
-
-    # Merge historical and predicted data
-    df_out = pd.concat([
-        df[["date", "open", "high", "low", "close", "volume", "amount"]],
-        pred_df[["date", "open", "high", "low", "close", "volume", "amount"]]
-    ]).reset_index(drop=True)
-
-    # Save CSV
-    out_file = os.path.join(save_dir, f"pred_{symbol.replace('.', '_')}_data.csv")
-    df_out.to_csv(out_file, index=False)
-    print(f"âœ… Prediction completed and saved: {out_file}")
-
-    # Plot
-    plot_result(df, pred_df, symbol)
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Kronos stock prediction script")
-    parser.add_argument("--symbol", type=str, default="000001", help="Stock code")
-    args = parser.parse_args()
-
-    predict_future(
-        symbol=args.symbol,
-    )
-
-========== Kronos-master\examples\prediction_example.py ==========
-import pandas as pd
-import matplotlib.pyplot as plt
-import sys
-sys.path.append("../")
-from model import Kronos, KronosTokenizer, KronosPredictor
-
-
-def plot_prediction(kline_df, pred_df):
-    pred_df.index = kline_df.index[-pred_df.shape[0]:]
-    sr_close = kline_df['close']
-    sr_pred_close = pred_df['close']
-    sr_close.name = 'Ground Truth'
-    sr_pred_close.name = "Prediction"
-
-    sr_volume = kline_df['volume']
-    sr_pred_volume = pred_df['volume']
-    sr_volume.name = 'Ground Truth'
-    sr_pred_volume.name = "Prediction"
-
-    close_df = pd.concat([sr_close, sr_pred_close], axis=1)
-    volume_df = pd.concat([sr_volume, sr_pred_volume], axis=1)
-
-    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(8, 6), sharex=True)
-
-    ax1.plot(close_df['Ground Truth'], label='Ground Truth', color='blue', linewidth=1.5)
-    ax1.plot(close_df['Prediction'], label='Prediction', color='red', linewidth=1.5)
-    ax1.set_ylabel('Close Price', fontsize=14)
-    ax1.legend(loc='lower left', fontsize=12)
-    ax1.grid(True)
-
-    ax2.plot(volume_df['Ground Truth'], label='Ground Truth', color='blue', linewidth=1.5)
-    ax2.plot(volume_df['Prediction'], label='Prediction', color='red', linewidth=1.5)
-    ax2.set_ylabel('Volume', fontsize=14)
-    ax2.legend(loc='upper left', fontsize=12)
-    ax2.grid(True)
-
-    plt.tight_layout()
-    plt.show()
-
-
-# 1. Load Model and Tokenizer
-tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base")
-model = Kronos.from_pretrained("NeoQuasar/Kronos-small")
-
-# 2. Instantiate Predictor
-predictor = KronosPredictor(model, tokenizer, max_context=512)
-
-# 3. Prepare Data
-df = pd.read_csv("./data/XSHG_5min_600977.csv")
-df['timestamps'] = pd.to_datetime(df['timestamps'])
-
-lookback = 400
-pred_len = 120
-
-x_df = df.loc[:lookback-1, ['open', 'high', 'low', 'close', 'volume', 'amount']]
-x_timestamp = df.loc[:lookback-1, 'timestamps']
-y_timestamp = df.loc[lookback:lookback+pred_len-1, 'timestamps']
-
-# 4. Make Prediction
-pred_df = predictor.predict(
-    df=x_df,
-    x_timestamp=x_timestamp,
-    y_timestamp=y_timestamp,
-    pred_len=pred_len,
-    T=1.0,
-    top_p=0.9,
-    sample_count=1,
-    verbose=True
-)
-
-# 5. Visualize Results
-print("Forecasted Data Head:")
-print(pred_df.head())
-
-# Combine historical and forecasted data for plotting
-kline_df = df.loc[:lookback+pred_len-1]
-
-# visualize
-plot_prediction(kline_df, pred_df)
-
-
-========== Kronos-master\examples\prediction_new.py ==========
-import pandas as pd
-import matplotlib.pyplot as plt
-import numpy as np
-import sys
-import os
-from datetime import datetime, timedelta
-import warnings
-import requests
-import json
-import time
-import random
-import akshare as ak
-from typing import Dict, List, Tuple, Optional
-
-warnings.filterwarnings('ignore')
-
-# و·»هٹ é،¹ç›®è·¯ه¾„ن»¥ن¾؟ه¯¼ه…¥è‡ھه®ڑن¹‰و¨،ه‌—
-sys.path.append("../")
-try:
-    from model import Kronos, KronosTokenizer, KronosPredictor
-except ImportError:
-    print("âڑ ï¸ڈ و— و³•ه¯¼ه…¥Kronosو¨،ه‍‹ï¼Œé¢„وµ‹هٹںèƒ½ه°†ن¸چهڈ¯ç”¨")
-
-# è®¾ç½®ن¸­و–‡ه­—ن½“
-plt.rcParams['font.sans-serif'] = ['SimHei']  # ç”¨و‌¥و­£ه¸¸وک¾ç¤؛ن¸­و–‡و ‡ç­¾
-plt.rcParams['axes.unicode_minus'] = False  # ç”¨و‌¥و­£ه¸¸وک¾ç¤؛è´ںهڈ·
-
-
-# ==================== هں؛ç،€و•°وچ®èژ·هڈ–ه‡½و•° ====================
-def ensure_output_directory(output_dir):
-    """ç،®ن؟‌è¾“ه‡؛ç›®ه½•ه­کهœ¨ï¼Œه¦‚و‍œن¸چه­کهœ¨هˆ™هˆ›ه»؛"""
-    if not os.path.exists(output_dir):
-        os.makedirs(output_dir)
-        print(f"âœ… هˆ›ه»؛è¾“ه‡؛ç›®ه½•: {output_dir}")
-    return output_dir
-
-
-def fetch_real_stock_data(stock_code, period="daily", adjust="qfq"):
-    """
-    ن½؟ç”¨AKShareèژ·هڈ–çœںه®‍è‚،ç¥¨و•°وچ®
-    """
-    try:
-        print(f"ًں“، و­£هœ¨é€ڑè؟‡AKShareèژ·هڈ– {stock_code} çڑ„çœںه®‍è‚،ç¥¨و•°وچ®...")
-
-        # èژ·هڈ–è‚،ç¥¨و•°وچ®
-        df = ak.stock_zh_a_hist(symbol=stock_code, period=period, adjust=adjust)
-
-        if df is None or df.empty:
-            print(f"â‌Œ وœھèژ·هڈ–هˆ° {stock_code} çڑ„و•°وچ®")
-            return None
-
-        # é‡چه‘½هگچهˆ—ن»¥ç»ںن¸€و ¼ه¼ڈ
-        column_mapping = {
-            'و—¥وœں': 'timestamps',
-            'ه¼€ç›ک': 'open',
-            'و”¶ç›ک': 'close',
-            'وœ€é«ک': 'high',
-            'وœ€ن½ژ': 'low',
-            'وˆگن؛¤é‡ڈ': 'volume',
-            'وˆگن؛¤é¢‌': 'amount',
-            'وŒ¯ه¹…': 'amplitude',
-            'و¶¨è·Œه¹…': 'pct_chg',
-            'و¶¨è·Œé¢‌': 'change_amount',
-            'وچ¢و‰‹çژ‡': 'turnover'
-        }
-
-        # هڈھوک ه°„ه­کهœ¨çڑ„هˆ—
-        actual_mapping = {k: v for k, v in column_mapping.items() if k in df.columns}
-        df = df.rename(columns=actual_mapping)
-
-        # ç،®ن؟‌و—¶é—´وˆ³و ¼ه¼ڈو­£ç،®
-        df['timestamps'] = pd.to_datetime(df['timestamps'])
-        df = df.sort_values('timestamps').reset_index(drop=True)
-
-        # و·»هٹ è‚،ç¥¨ن»£ç پهˆ—
-        df['stock_code'] = stock_code
-
-        print(f"âœ… وˆگهٹںèژ·هڈ– {len(df)} و‌،çœںه®‍و•°وچ®")
-        print(f"ًں“ˆ وœ€و–°و”¶ç›کن»·: {df['close'].iloc[-1]:.2f}ه…ƒ, و¶¨è·Œه¹…: {df['pct_chg'].iloc[-1]:.2f}%")
-        print(f"ًں“… و—¶é—´èŒƒه›´: {df['timestamps'].min()} هˆ° {df['timestamps'].max()}")
-
-        return df
-
-    except Exception as e:
-        print(f"â‌Œ AKShareو•°وچ®èژ·هڈ–ه¤±è´¥: {e}")
-        return None
-
-
-def get_stock_data_with_retry_all_history(stock_code="600580", retry_count=2):
-    """
-    ن¼کهŒ–çڑ„و•°وچ®èژ·هڈ–ه‡½و•° - ن¼که…ˆن½؟ç”¨çœںه®‍APIو•°وچ®
-    """
-    print(f"ًں”„ ه°‌è¯•èژ·هڈ–è‚،ç¥¨ {stock_code} çڑ„çœںه®‍هژ†هڈ²و•°وچ®...")
-
-    # ن¼که…ˆن½؟ç”¨AKShareèژ·هڈ–çœںه®‍و•°وچ®
-    df = fetch_real_stock_data(stock_code, "daily", "qfq")
-
-    if df is not None:
-        return df
-    else:
-        print("âڑ ï¸ڈ çœںه®‍و•°وچ®èژ·هڈ–ه¤±è´¥ï¼Œن½؟ç”¨هں؛ن؛ژçœںه®‍ن»·و ¼çڑ„و¨،و‹ںو•°وچ®...")
-        return create_realistic_fallback_data(stock_code)
-
-
-def create_realistic_fallback_data(stock_code="600580"):
-    """
-    هں؛ن؛ژçœںه®‍ن»·و ¼çڑ„ه¤‡ç”¨و•°وچ®ç”ںوˆگه‡½و•°
-    """
-    # هں؛ن؛ژçœںه®‍ه¸‚هœ؛ن»·و ¼çڑ„هڈ‚è€ƒو•°وچ®
-    real_stock_references = {
-        '600580': {'name': 'هچ§é¾™ç”µé©±', 'current_price': 15.20, 'range': (12.0, 20.0)},
-        '300207': {'name': 'و¬£و—؛è¾¾', 'current_price': 33.79, 'range': (28.0, 38.0)},
-        '300418': {'name': 'وک†ن»‘ن¸‡ç»´', 'current_price': 48.59, 'range': (40.0, 55.0)},
-        '002354': {'name': 'ه¤©ه¨±و•°ç§‘', 'current_price': 15.20, 'range': (12.0, 20.0)},
-        '000001': {'name': 'ه¹³ه®‰é“¶è،Œ', 'current_price': 12.50, 'range': (10.0, 16.0)},
-        '600036': {'name': 'و‹›ه•†é“¶è،Œ', 'current_price': 35.80, 'range': (30.0, 42.0)},
-    }
-
-    stock_info = real_stock_references.get(stock_code, {
-        'name': 'وœھçں¥è‚،ç¥¨',
-        'current_price': 20.0,
-        'range': (15.0, 25.0)
-    })
-
-    # ç”ںوˆگوœ€è؟‘1ه¹´çڑ„ن؛¤وک“و—¥و•°وچ®
-    end_date = datetime.now()
-    start_date = end_date - timedelta(days=365)
-    dates = pd.bdate_range(start=start_date, end=end_date, freq='B')
-
-    # ç”ںوˆگهں؛ن؛ژçœںه®‍ن»·و ¼çڑ„ن»·و ¼ه؛ڈهˆ—
-    np.random.seed(42)
-    n_points = len(dates)
-
-    # ن»ژه½“ه‰چن»·و ¼هڈچهگ‘ç”ںوˆگهژ†هڈ²ن»·و ¼
-    current_price = stock_info['current_price']
-    min_price, max_price = stock_info['range']
-
-    # هڈچهگ‘ç”ںوˆگن»·و ¼ه؛ڈهˆ—
-    prices = [current_price]
-    for i in range(1, n_points):
-        volatility = 0.02
-        historical_return = np.random.normal(-0.0002, volatility)
-
-        prev_price = prices[0] * (1 + historical_return)
-        prev_price = max(min_price * 0.9, min(max_price * 1.1, prev_price))
-        prices.insert(0, prev_price)
-
-    # ç”ںوˆگOHLCو•°وچ®
-    stock_data = []
-    for i, date in enumerate(dates):
-        close_price = prices[i]
-
-        daily_volatility = abs(np.random.normal(0, 0.015))
-        open_price = close_price * (1 + np.random.normal(0, 0.005))
-        high_price = max(open_price, close_price) * (1 + daily_volatility)
-        low_price = min(open_price, close_price) * (1 - daily_volatility)
-
-        high_price = max(open_price, close_price, low_price, high_price)
-        low_price = min(open_price, close_price, high_price, low_price)
-
-        volume = int(abs(np.random.normal(1500000, 400000)))
-        amount = volume * close_price
-
-        if i > 0:
-            pct_chg = ((close_price - prices[i - 1]) / prices[i - 1]) * 100
-            change_amount = close_price - prices[i - 1]
-        else:
-            pct_chg = 0
-            change_amount = 0
-
-        stock_data.append({
-            'timestamps': date,
-            'stock_code': stock_code,
-            'open': round(open_price, 2),
-            'close': round(close_price, 2),
-            'high': round(high_price, 2),
-            'low': round(low_price, 2),
-            'volume': volume,
-            'amount': round(amount, 2),
-            'amplitude': round(((high_price - low_price) / open_price) * 100, 2),
-            'pct_chg': round(pct_chg, 2),
-            'change_amount': round(change_amount, 2),
-            'turnover': round(np.random.uniform(3.0, 8.0), 2)
-        })
-
-    df = pd.DataFrame(stock_data)
-    print(f"âœ… ه·²ç”ںوˆگهں؛ن؛ژçœںه®‍ن»·و ¼çڑ„ه¤‡ç”¨و•°وچ® {len(df)} و‌،")
-    return df
-
-
-def save_all_history_stock_data(df, stock_code, save_dir):
-    """
-    ن؟‌ه­کè‚،ç¥¨و•°وچ®هˆ°وŒ‡ه®ڑç›®ه½•
-    """
-    if df is not None and not df.empty:
-        os.makedirs(save_dir, exist_ok=True)
-        csv_file = os.path.join(save_dir, f"{stock_code}_stock_data.csv")
-        df_reset = df.reset_index()
-        df_reset.to_csv(csv_file, encoding='utf-8-sig', index=False)
-        print(f"ًں“پ è‚،ç¥¨و•°وچ®ه·²ن؟‌ه­ک: {csv_file}")
-        return True
-    return False
-
-
-def get_stock_data(stock_code, data_dir):
-    """
-    èژ·هڈ–è‚،ç¥¨و•°وچ®ï¼Œه¦‚و‍œو•°وچ®و–‡ن»¶ن¸چه­کهœ¨هˆ™ن»ژAPIèژ·هڈ–çœںه®‍و•°وچ®
-    """
-    csv_file_path = os.path.join(data_dir, f"{stock_code}_stock_data.csv")
-
-    if os.path.exists(csv_file_path):
-        print(f"ًں“پ ن½؟ç”¨çژ°وœ‰و•°وچ®و–‡ن»¶: {csv_file_path}")
-        return True, csv_file_path
-    else:
-        print(f"ًں“، و•°وچ®و–‡ن»¶ن¸چه­کهœ¨ï¼Œن»ژAPIèژ·هڈ–çœںه®‍و•°وچ®...")
-        df = get_stock_data_with_retry_all_history(stock_code)
-
-        if df is not None and not df.empty:
-            save_all_history_stock_data(df, stock_code, data_dir)
-            return True, csv_file_path
-        else:
-            print(f"â‌Œ و— و³•èژ·هڈ–è‚،ç¥¨و•°وچ®")
-            return False, None
-
-
-def prepare_stock_data(csv_file_path, stock_code, history_years=1):
-    """
-    ه‡†ه¤‡è‚،ç¥¨و•°وچ®ï¼Œè½¬وچ¢ن¸؛Kronosو¨،ه‍‹éœ€è¦پçڑ„و ¼ه¼ڈ
-    """
-    print(f"و­£هœ¨هٹ è½½ه’Œé¢„ه¤„çگ†è‚،ç¥¨ {stock_code} و•°وچ®...")
-
-    # è¯»هڈ–CSVو–‡ن»¶
-    df = pd.read_csv(csv_file_path, encoding='utf-8-sig')
-
-    # و ‡ه‡†هŒ–هˆ—هگچ
-    column_mapping = {
-        'و—¥وœں': 'timestamps',
-        'ه¼€ç›کن»·': 'open',
-        'وœ€é«کن»·': 'high',
-        'وœ€ن½ژن»·': 'low',
-        'و”¶ç›کن»·': 'close',
-        'وˆگن؛¤é‡ڈ': 'volume',
-        'وˆگن؛¤é¢‌': 'amount',
-        'ه¼€ç›ک': 'open',
-        'و”¶ç›ک': 'close',
-        'وœ€é«ک': 'high',
-        'وœ€ن½ژ': 'low'
-    }
-
-    actual_mapping = {k: v for k, v in column_mapping.items() if k in df.columns}
-    df = df.rename(columns=actual_mapping)
-
-    # ç،®ن؟‌و—¶é—´وˆ³هˆ—ه­کهœ¨ه¹¶è½¬وچ¢ن¸؛datetimeو ¼ه¼ڈ
-    if 'timestamps' not in df.columns:
-        if df.index.name == 'و—¥وœں':
-            df = df.reset_index()
-            df = df.rename(columns={'و—¥وœں': 'timestamps'})
-
-    df['timestamps'] = pd.to_datetime(df['timestamps'])
-    df = df.sort_values('timestamps').reset_index(drop=True)
-
-    # و ¹وچ®هژ†هڈ²ه¹´é™گç­›é€‰و•°وچ®
-    if history_years > 0:
-        cutoff_date = datetime.now() - timedelta(days=history_years * 365)
-        original_count = len(df)
-        df = df[df['timestamps'] >= cutoff_date]
-        print(f"ًں“… ن½؟ç”¨وœ€è؟‘ {history_years} ه¹´و•°وچ®: {len(df)} و‌،è®°ه½• (ن»ژ {original_count} و‌،ن¸­ç­›é€‰)")
-
-    # و•°وچ®éھŒè¯پ
-    print(f"ًں”چ و•°وچ®éھŒè¯پ - وœ€è؟‘5ن¸ھن؛¤وک“و—¥و”¶ç›کن»·:")
-    recent_prices = df[['timestamps', 'close']].tail()
-    for _, row in recent_prices.iterrows():
-        print(f"  {row['timestamps'].strftime('%Y-%m-%d')}: {row['close']:.2f}ه…ƒ")
-
-    current_price = df['close'].iloc[-1]
-    print(f"âœ… و•°وچ®هٹ è½½ه®Œوˆگï¼Œه…± {len(df)} و‌،è®°ه½•")
-    print(f"و—¶é—´èŒƒه›´: {df['timestamps'].min()} هˆ° {df['timestamps'].max()}")
-    print(f"ن»·و ¼èŒƒه›´: {df['close'].min():.2f} - {df['close'].max():.2f}")
-    print(f"ه½“ه‰چن»·و ¼: {current_price:.2f}ه…ƒ")
-
-    return df
-
-
-def calculate_prediction_parameters(df, target_days=60):
-    """
-    و ¹وچ®ç›®و ‡é¢„وµ‹ه¤©و•°è®،ç®—هگˆé€‚çڑ„هڈ‚و•°
-    """
-    # è®،ç®—ه¹³ه‌‡ن؛¤وک“و—¥و•°é‡ڈ
-    total_days = (df['timestamps'].max() - df['timestamps'].min()).days
-    trading_days = len(df)
-    trading_ratio = trading_days / total_days if total_days > 0 else 0.7
-
-    # è®،ç®—ç›®و ‡é¢„وµ‹çڑ„ن؛¤وک“و—¥و•°é‡ڈ
-    pred_trading_days = int(target_days * trading_ratio)
-
-    # è®¾ç½®ه›‍çœ‹وœںو•°
-    max_lookback = int(len(df) * 0.7)
-    lookback = min(pred_trading_days * 3, max_lookback, len(df) - pred_trading_days)
-    pred_len = min(pred_trading_days, len(df) - lookback)
-
-    # ç،®ن؟‌هڈ‚و•°هœ¨هگˆçگ†èŒƒه›´ه†…
-    lookback = max(100, min(lookback, 400))
-    pred_len = max(20, min(pred_len, 120))
-
-    print(f"ًں“ٹ هڈ‚و•°è®،ç®—:")
-    print(f"  ç›®و ‡é¢„وµ‹ه¤©و•°: {target_days} ه¤©ï¼ˆè‡ھç„¶و—¥ï¼‰")
-    print(f"  é¢„è®،ن؛¤وک“و—¥و•°é‡ڈ: {pred_trading_days} ه¤©")
-    print(f"  ه›‍çœ‹وœںو•° (lookback): {lookback}")
-    print(f"  é¢„وµ‹وœںو•° (pred_len): {pred_len}")
-
-    return lookback, pred_len
-
-
-def generate_future_dates(last_date, pred_len):
-    """
-    ç”ںوˆگوœھو‌¥çڑ„ن؛¤وک“و—¥و—¥وœں
-    """
-    future_dates = []
-    current_date = last_date + timedelta(days=1)
-
-    while len(future_dates) < pred_len:
-        if current_date.weekday() < 5:
-            future_dates.append(current_date)
-        current_date += timedelta(days=1)
-
-    print(f"ًں“… ç”ںوˆگçڑ„وœھو‌¥ن؛¤وک“و—¥: ه…± {len(future_dates)} ه¤©")
-    print(f"   èµ·ه§‹و—¥وœں: {future_dates[0].strftime('%Y-%m-%d')}")
-    print(f"   ç»“و‌ںو—¥وœں: {future_dates[-1].strftime('%Y-%m-%d')}")
-
-    return future_dates[:pred_len]
-
-
-def calculate_optimal_interval(min_val, max_val):
-    """
-    è®،ç®—وœ€ن¼کçڑ„Yè½´هˆ»ه؛¦é—´éڑ”
-    """
-    range_val = max_val - min_val
-    if range_val <= 0:
-        return 1.0
-
-    if range_val < 1:
-        interval = 0.1
-    elif range_val < 5:
-        interval = 0.5
-    elif range_val < 10:
-        interval = 1.0
-    elif range_val < 20:
-        interval = 2.0
-    elif range_val < 50:
-        interval = 5.0
-    elif range_val < 100:
-        interval = 10.0
-    elif range_val < 200:
-        interval = 20.0
-    elif range_val < 500:
-        interval = 50.0
-    else:
-        interval = 100.0
-
-    return interval
-
-
-def get_stock_price_reference(stock_code, current_price):
-    """
-    و ¹وچ®ه½“ه‰چن»·و ¼و™؛èƒ½è®،ç®—هڈ‚è€ƒن»·و ¼èŒƒه›´
-    """
-    price_ranges = {
-        '600580': (current_price * 0.75, current_price * 1.25),
-        '300207': (current_price * 0.75, current_price * 1.25),
-        '300418': (current_price * 0.75, current_price * 1.25),
-        '002354': (current_price * 0.75, current_price * 1.25),
-        '000001': (current_price * 0.75, current_price * 1.25),
-        '600036': (current_price * 0.75, current_price * 1.25),
-    }
-
-    if stock_code in price_ranges:
-        min_price, max_price = price_ranges[stock_code]
-        min_price = max(1.0, min_price)
-        return {'min': min_price, 'max': max_price}
-    else:
-        return {'min': max(1.0, current_price * 0.7), 'max': current_price * 1.3}
-
-
-# ==================== ه¢‍ه¼؛ç‰ˆه¸‚هœ؛ه› ç´ هˆ†و‍گه™¨ ====================
-class EnhancedMarketFactorAnalyzer:
-    """ه¢‍ه¼؛ç‰ˆه¸‚هœ؛ه› ç´ هˆ†و‍گه™¨ - و•´هگˆو›´ه¤ڑç»´ه؛¦çڑ„ه¸‚هœ؛ه› ç´ """
-
-    def __init__(self):
-        self.market_data = {}
-        self.sector_data = {}
-        self.macro_factors = {}
-        self.policy_factors = {}
-
-    def analyze_market_trend(self, index_codes=["000001", "399001"]):
-        """
-        هˆ†و‍گه¤§ç›کè¶‹هٹ؟ - ه¤ڑوŒ‡و•°ç»¼هگˆهˆ†و‍گ
-        """
-        try:
-            print(f"ًں“ٹ ç»¼هگˆهˆ†و‍گه¤§ç›کè¶‹هٹ؟...")
-
-            market_analysis = {}
-
-            for index_code in index_codes:
-                index_name = "ن¸ٹè¯پوŒ‡و•°" if index_code == "000001" else "و·±è¯پوˆگوŒ‡"
-                print(f"  هˆ†و‍گ{index_name}({index_code})...")
-
-                # èژ·هڈ–وŒ‡و•°و•°وچ®
-                index_df = ak.stock_zh_index_hist(symbol=index_code, period="daily")
-
-                if index_df is None or index_df.empty:
-                    print(f"  â‌Œ و— و³•èژ·هڈ–{index_name}و•°وچ®")
-                    continue
-
-                # é‡چه‘½هگچهˆ—
-                index_df = index_df.rename(columns={
-                    'و—¥وœں': 'date', 'و”¶ç›ک': 'close', 'ه¼€ç›ک': 'open',
-                    'وœ€é«ک': 'high', 'وœ€ن½ژ': 'low', 'وˆگن؛¤é‡ڈ': 'volume'
-                })
-                index_df['date'] = pd.to_datetime(index_df['date'])
-                index_df = index_df.sort_values('date').reset_index(drop=True)
-
-                # è®،ç®—وٹ€وœ¯وŒ‡و ‡
-                index_df['ma5'] = index_df['close'].rolling(5).mean()
-                index_df['ma20'] = index_df['close'].rolling(20).mean()
-                index_df['ma60'] = index_df['close'].rolling(60).mean()
-                index_df['vol_ma5'] = index_df['volume'].rolling(5).mean()
-
-                # وٹ€وœ¯هˆ†و‍گ
-                current_data = index_df.iloc[-1]
-                prev_data = index_df.iloc[-2]
-
-                # ه‌‡ç؛؟ه¤ڑه¤´وژ’هˆ—هˆ¤و–­
-                ma_condition = (current_data['ma5'] > current_data['ma20'] > current_data['ma60'])
-
-                # ن»·و ¼ç«™هœ¨20و—¥ه‌‡ç؛؟ن»¥ن¸ٹ
-                price_above_ma20 = current_data['close'] > current_data['ma20']
-
-                # وˆگن؛¤é‡ڈé…چهگˆ
-                volume_condition = current_data['volume'] > current_data['vol_ma5'] * 0.8
-
-                # è¶‹هٹ؟ه¼؛ه؛¦
-                trend_strength = self._calculate_trend_strength(index_df)
-
-                is_main_uptrend = ma_condition and price_above_ma20 and trend_strength > 0.6
-
-                market_analysis[index_name] = {
-                    'is_main_uptrend': is_main_uptrend,
-                    'trend_strength': trend_strength,
-                    'current_close': current_data['close'],
-                    'price_change_pct': ((current_data['close'] - prev_data['close']) / prev_data['close']) * 100,
-                    'market_status': 'ن¸»هچ‡وµھ' if is_main_uptrend else 'éœ‡èچ،è°ƒو•´'
-                }
-
-            # ç»¼هگˆهˆ¤و–­
-            if market_analysis:
-                avg_trend_strength = np.mean([data['trend_strength'] for data in market_analysis.values()])
-                uptrend_count = sum(1 for data in market_analysis.values() if data['is_main_uptrend'])
-                overall_uptrend = uptrend_count >= len(market_analysis) * 0.5
-
-                final_analysis = {
-                    'overall_is_main_uptrend': overall_uptrend,
-                    'overall_trend_strength': avg_trend_strength,
-                    'detailed_analysis': market_analysis,
-                    'market_status': 'ن¸»هچ‡وµھ' if overall_uptrend else 'éœ‡èچ،è°ƒو•´'
-                }
-
-                print(f"âœ… ه¤§ç›کهˆ†و‍گه®Œوˆگ: {final_analysis['market_status']}, ç»¼هگˆè¶‹هٹ؟ه¼؛ه؛¦: {avg_trend_strength:.2f}")
-                return final_analysis
-
-            return self._get_default_market_analysis()
-
-        except Exception as e:
-            print(f"â‌Œ ه¤§ç›کهˆ†و‍گé”™è¯¯: {e}")
-            return self._get_default_market_analysis()
-
-    def analyze_sector_resonance(self, stock_code):
-        """
-        هˆ†و‍گو‌؟ه‌—ه…±وŒ¯و•ˆه؛” - ه¢‍ه¼؛ç‰ˆè،Œن¸ڑهˆ†و‍گ
-        """
-        try:
-            print(f"ًں”„ هˆ†و‍گو‌؟ه‌—ه…±وŒ¯و•ˆه؛”...")
-
-            # èژ·هڈ–è‚،ç¥¨و‰€ه±‍è،Œن¸ڑه’Œو¦‚ه؟µ
-            industry = "وœھçں¥"
-            concepts = []
-
-            try:
-                stock_info = ak.stock_individual_info_em(symbol=stock_code)
-                if not stock_info.empty and 'value' in stock_info.columns:
-                    industry_row = stock_info[stock_info['item'] == 'è،Œن¸ڑ']
-                    if not industry_row.empty:
-                        industry = industry_row['value'].iloc[0]
-            except:
-                pass
-
-            # çƒ­é—¨و‌؟ه‌—ه’Œو¦‚ه؟µوک ه°„
-            hot_sectors = {
-                'وœ؛ه™¨ن؛؛': {'momentum': 0.85, 'limit_up_stocks': 18, 'active': True,
-                           'description': 'ن؛؛ه½¢وœ؛ه™¨ن؛؛م€په·¥ن¸ڑè‡ھهٹ¨هŒ–'},
-                'هچٹه¯¼ن½“': {'momentum': 0.8, 'limit_up_stocks': 15, 'active': True, 'description': 'èٹ¯ç‰‡ه›½ن؛§و›؟ن»£'},
-                'ن؛؛ه·¥و™؛èƒ½': {'momentum': 0.75, 'limit_up_stocks': 12, 'active': True, 'description': 'AIه¤§و¨،ه‍‹م€پç®—هٹ›'},
-                'ن½ژç©؛ç»ڈوµژ': {'momentum': 0.7, 'limit_up_stocks': 10, 'active': True, 'description': 'و— ن؛؛وœ؛م€پeVTOL'},
-                'و–°èƒ½و؛گ': {'momentum': 0.6, 'limit_up_stocks': 8, 'active': True, 'description': 'ه…‰ن¼ڈم€په‚¨èƒ½'},
-                'هŒ»èچ¯': {'momentum': 0.5, 'limit_up_stocks': 5, 'active': False, 'description': 'هˆ›و–°èچ¯'}
-            }
-
-            # هˆ¤و–­ه½“ه‰چè‚،ç¥¨و‰€ه±‍çƒ­é—¨و‌؟ه‌—
-            matched_sectors = []
-            for sector, data in hot_sectors.items():
-                if (sector in industry or
-                        (stock_code == '600580' and sector in ['وœ؛ه™¨ن؛؛', 'ن½ژç©؛ç»ڈوµژ']) or  # هچ§é¾™ç”µé©±ç‰¹و®ٹه¤„çگ†
-                        (stock_code == '300207' and sector in ['و–°èƒ½و؛گ'])):
-                    matched_sectors.append({
-                        'sector': sector,
-                        'momentum': data['momentum'],
-                        'limit_up_stocks': data['limit_up_stocks'],
-                        'is_active': data['active'],
-                        'description': data['description']
-                    })
-
-            # è®،ç®—ç»¼هگˆه…±وŒ¯هˆ†و•°
-            if matched_sectors:
-                resonance_score = np.mean([sector['momentum'] for sector in matched_sectors])
-                is_sector_hot = any(sector['is_active'] for sector in matched_sectors)
-                main_sector = max(matched_sectors, key=lambda x: x['momentum'])
-            else:
-                resonance_score = 0.5
-                is_sector_hot = False
-                main_sector = {'sector': 'ن¼ ç»ںè،Œن¸ڑ', 'momentum': 0.5, 'description': 'و— çƒ­é—¨و¦‚ه؟µ'}
-
-            analysis = {
-                'industry': industry,
-                'matched_sectors': matched_sectors,
-                'main_sector': main_sector,
-                'is_sector_hot': is_sector_hot,
-                'resonance_score': resonance_score,
-                'sector_count': len(matched_sectors)
-            }
-
-            print(f"âœ… و‌؟ه‌—هˆ†و‍گه®Œوˆگ: {industry}, هŒ¹é…چ{len(matched_sectors)}ن¸ھçƒ­é—¨و‌؟ه‌—, ه…±وŒ¯هˆ†و•°: {resonance_score:.2f}")
-            return analysis
-
-        except Exception as e:
-            print(f"â‌Œ و‌؟ه‌—هˆ†و‍گé”™è¯¯: {e}")
-            return self._get_default_sector_analysis()
-
-    def analyze_macro_factors(self):
-        """
-        هˆ†و‍گه®ڈè§‚ه› ç´  - ç»“هگˆه›½ه†…ه¤–و”؟ç­–
-        """
-        try:
-            print(f"ًںŒچ هˆ†و‍گه®ڈè§‚ه› ç´ ...")
-
-            # ç¾ژه›½é™چوپ¯ه‘¨وœںهˆ†و‍گ - هں؛ن؛ژوœ€و–°ن؟،وپ¯
-            us_rate_analysis = {
-                'current_rate': 4.25,  # èپ”é‚¦هں؛é‡‘هˆ©çژ‡ç›®و ‡هŒ؛é—´4.00%-4.25%:cite[3]
-                'trend': 'é™چوپ¯ه‘¨وœں',
-                'recent_cut': '2025ه¹´9وœˆé™چوپ¯25ن¸ھهں؛ç‚¹',
-                'expected_cuts_2025': 2,  # ه¸‚هœ؛é¢„وœں2025ه¹´è؟کوœ‰ن¸¤و¬،é™چوپ¯:cite[7]
-                'expected_cuts_2026': 2,
-                'impact_on_emerging_markets': 'positive',
-                'usd_index_support': 95.0,  # ç¾ژه…ƒوŒ‡و•°çں­وœںو”¯و’‘ن½چ:cite[7]
-                'analysis': 'ç¾ژèپ”ه‚¨ه¼€هگ¯ه®½و‌¾ه‘¨وœںï¼Œهˆ©ه¥½ه…¨çگƒوµپهٹ¨و€§'
-            }
-
-            # ه›½ه†…و”؟ç­–ه› ç´  - هں؛ن؛ژوœ€و–°و”؟ç­–
-            domestic_policy = {
-                'monetary_policy': 'ç¨³هپ¥هپڈو‌¾',
-                'fiscal_policy': 'ç§¯و‍پè´¢و”؟',
-                'market_liquidity': 'هگˆçگ†ه……è£•',
-                'industrial_policy': 'è®¾ه¤‡و›´و–°م€پن»¥و—§وچ¢و–°',  # ه¤§è§„و¨،è®¾ه¤‡و›´و–°و”؟ç­–:cite[5]
-                'employment_policy': 'ç¨³ه°±ن¸ڑو”؟ç­–هٹ هٹ›',  # ه›½هٹ،é™¢ç¨³ه°±ن¸ڑو”؟ç­–:cite[8]
-                'analysis': 'و”؟ç­–ç»„هگˆو‹³هڈ‘هٹ›ï¼Œç»ڈوµژç¨³ن¸­هگ‘ه¥½'
-            }
-
-            # è،Œن¸ڑو”؟ç­–و”¯وŒپ
-            industry_policy = {
-                'robot_policy': 'وœ؛ه™¨ن؛؛ن؛§ن¸ڑو”؟ç­–و”¯وŒپ',
-                'chip_policy': 'ه›½ن؛§و›؟ن»£هٹ é€ںوژ¨è؟›',
-                'AI_policy': 'ن؛؛ه·¥و™؛èƒ½هڈ‘ه±•è§„هˆ’',
-                'low_altitude': 'ن½ژç©؛ç»ڈوµژهڈ‘ه±•è§„هˆ’'
-            }
-
-            macro_analysis = {
-                'us_rate_cycle': us_rate_analysis,
-                'domestic_policy': domestic_policy,
-                'industry_policy': industry_policy,
-                'global_liquidity_outlook': 'و”¹ه–„',
-                'overall_macro_score': 0.75  # ه®ڈè§‚çژ¯ه¢ƒو•´ن½“هپڈç§¯و‍پ
-            }
-
-            print(
-                f"âœ… ه®ڈè§‚هˆ†و‍گه®Œوˆگ: ç¾ژه›½{us_rate_analysis['trend']}, ه›½ه†…و”؟ç­–ç§¯و‍پ, ه®ڈè§‚è¯„هˆ†: {macro_analysis['overall_macro_score']:.2f}")
-            return macro_analysis
-
-        except Exception as e:
-            print(f"â‌Œ ه®ڈè§‚هˆ†و‍گé”™è¯¯: {e}")
-            return self._get_default_macro_analysis()
-
-    def analyze_company_fundamentals(self, stock_code):
-        """
-        هˆ†و‍گه…¬هڈ¸هں؛وœ¬é‌¢ - é’ˆه¯¹ç‰¹ه®ڑè‚،ç¥¨
-        """
-        try:
-            print(f"ًںڈ¢ هˆ†و‍گه…¬هڈ¸هں؛وœ¬é‌¢...")
-
-            # هچ§é¾™ç”µé©±ç‰¹و®ٹهˆ†و‍گ
-            if stock_code == '600580':
-                fundamentals = {
-                    'company_name': 'هچ§é¾™ç”µé©±',
-                    'business_areas': ['ه·¥ن¸ڑç”µوœ؛', 'وœ؛ه™¨ن؛؛ه…³é”®éƒ¨ن»¶', 'èˆھç©؛ç”µوœ؛', 'و–°èƒ½و؛گو±½è½¦é©±هٹ¨'],
-                    'recent_developments': [
-                        'ن¸ژو™؛ه…ƒوœ؛ه™¨ن؛؛ه®‍çژ°هڈŒهگ‘وŒپè‚،ï¼Œوژ¨è؟›ه…·è؛«و™؛èƒ½وœ؛ه™¨ن؛؛وٹ€وœ¯ç ”هڈ‘:cite[5]',
-                        'وˆگç«‹وµ™و±ںé¾™é£‍ç”µé©±ï¼Œن¸“و³¨èˆھç©؛ç”µوœ؛ن¸ڑهٹ،:cite[5]',
-                        'هڈ‘ه¸ƒAIه¤–éھ¨éھ¼وœ؛ه™¨ن؛؛هڈٹçپµه·§و‰‹:cite[9]',
-                        'ه¸ƒه±€é«کçˆ†هڈ‘ه…³èٹ‚و¨،ç»„م€پن¼؛وœچé©±هٹ¨ه™¨ç­‰ن؛؛ه½¢وœ؛ه™¨ن؛؛ه…³é”®éƒ¨ن»¶:cite[5]'
-                    ],
-                    'growth_drivers': [
-                        'è®¾ه¤‡و›´و–°و”؟ç­–وژ¨هٹ¨ه·¥ن¸ڑç”µوœ؛éœ€و±‚:cite[5]',
-                        'وœ؛ه™¨ن؛؛ن؛§ن¸ڑه؟«é€ںهڈ‘ه±•',
-                        'ن½ژç©؛ç»ڈوµژو”؟ç­–و”¯وŒپ',
-                        'ه‡؛وµ·وˆکç•¥هٹ é€ں'
-                    ],
-                    'risk_factors': [
-                        'وœ؛ه™¨ن؛؛ن¸ڑهٹ،èگ¥و”¶هچ و¯”ن»…2.71%ï¼Œهچ و¯”è¾ƒن½ژ:cite[1]',
-                        'ه·¥ن¸ڑéœ€و±‚و™¯و°”ه؛¦و³¢هٹ¨',
-                        'هژںو–™ن»·و ¼و³¢هٹ¨é£ژé™©'
-                    ],
-                    'investment_rating': 'ç§¯و‍په…³و³¨',
-                    'fundamental_score': 0.7
-                }
-            else:
-                # ه…¶ن»–è‚،ç¥¨çڑ„هں؛ç،€هˆ†و‍گ
-                fundamentals = {
-                    'company_name': 'وœھçں¥',
-                    'business_areas': [],
-                    'recent_developments': [],
-                    'growth_drivers': [],
-                    'risk_factors': [],
-                    'investment_rating': 'ن¸­و€§',
-                    'fundamental_score': 0.5
-                }
-
-            print(f"âœ… هں؛وœ¬é‌¢هˆ†و‍گه®Œوˆگ: {fundamentals['company_name']}, è¯„هˆ†: {fundamentals['fundamental_score']:.2f}")
-            return fundamentals
-
-        except Exception as e:
-            print(f"â‌Œ هں؛وœ¬é‌¢هˆ†و‍گé”™è¯¯: {e}")
-            return self._get_default_fundamental_analysis()
-
-    def _calculate_trend_strength(self, df):
-        """è®،ç®—è¶‹هٹ؟ه¼؛ه؛¦"""
-        if len(df) < 20:
-            return 0.5
-
-        ma_slope = (df['ma5'].iloc[-1] - df['ma5'].iloc[-20]) / df['ma5'].iloc[-20]
-        price_slope = (df['close'].iloc[-1] - df['close'].iloc[-20]) / df['close'].iloc[-20]
-
-        volume_trend = df['volume'].iloc[-5:].mean() / df['volume'].iloc[-10:-5].mean()
-
-        strength = (ma_slope * 0.4 + price_slope * 0.4 + min(volume_trend - 1, 0.2) * 0.2)
-        return max(0, min(1, strength * 10))
-
-    def _get_default_market_analysis(self):
-        return {
-            'overall_is_main_uptrend': False,
-            'overall_trend_strength': 0.5,
-            'market_status': 'وœھçں¥',
-            'detailed_analysis': {}
-        }
-
-    def _get_default_sector_analysis(self):
-        return {
-            'industry': 'وœھçں¥',
-            'matched_sectors': [],
-            'main_sector': {'sector': 'وœھçں¥', 'momentum': 0.5, 'description': ''},
-            'is_sector_hot': False,
-            'resonance_score': 0.5,
-            'sector_count': 0
-        }
-
-    def _get_default_macro_analysis(self):
-        return {
-            'us_rate_cycle': {'trend': 'وœھçں¥', 'expected_cuts_2025': 0},
-            'domestic_policy': {'monetary_policy': 'ن¸­و€§'},
-            'overall_macro_score': 0.5
-        }
-
-    def _get_default_fundamental_analysis(self):
-        return {
-            'company_name': 'وœھçں¥',
-            'business_areas': [],
-            'recent_developments': [],
-            'growth_drivers': [],
-            'risk_factors': [],
-            'investment_rating': 'ن¸­و€§',
-            'fundamental_score': 0.5
-        }
-
-
-# ==================== ه¢‍ه¼؛é¢„وµ‹ه‡½و•° ====================
-def enhance_prediction_with_market_factors(
-        historical_df,
-        prediction_df,
-        stock_code,
-        market_analyzer
-):
-    """
-    ن½؟ç”¨ه¸‚هœ؛ه› ç´ ه¢‍ه¼؛é¢„وµ‹ç»“و‍œ - ه¤ڑç»´ه؛¦ç»¼هگˆهˆ†و‍گ
-    """
-    print("\nًںژ¯ ن½؟ç”¨ه¤ڑç»´ه؛¦ه¸‚هœ؛ه› ç´ ه¢‍ه¼؛é¢„وµ‹...")
-
-    # èژ·هڈ–هگ„ç±»ه¸‚هœ؛هˆ†و‍گ
-    market_analysis = market_analyzer.analyze_market_trend()
-    sector_analysis = market_analyzer.analyze_sector_resonance(stock_code)
-    macro_analysis = market_analyzer.analyze_macro_factors()
-    fundamental_analysis = market_analyzer.analyze_company_fundamentals(stock_code)
-
-    # è®،ç®—ç»¼هگˆè°ƒو•´ه› ه­گ
-    adjustment_factor = calculate_enhanced_adjustment_factor(
-        market_analysis, sector_analysis, macro_analysis, fundamental_analysis
-    )
-
-    print(f"ًں“ˆ ç»¼هگˆè°ƒو•´ه› ه­گ: {adjustment_factor:.4f}")
-
-    # ه؛”ç”¨è°ƒو•´هˆ°é¢„وµ‹ç»“و‍œ
-    enhanced_prediction = prediction_df.copy()
-
-    # ه¯¹ن»·و ¼é¢„وµ‹è؟›è،Œè°ƒو•´
-    price_columns = ['close', 'open', 'high', 'low']
-    for col in price_columns:
-        if col in enhanced_prediction.columns:
-            # ن½؟ç”¨و›´و¸©ه’Œçڑ„è°ƒو•´ï¼Œéپ؟ه…چè؟‡ه؛¦ن¹گè§‚وˆ–و‚²è§‚
-            adjusted_value = enhanced_prediction[col] * adjustment_factor
-            # é™گهˆ¶هچ•و¬،è°ƒو•´ه¹…ه؛¦هœ¨آ±10%ن»¥ه†…
-            change_ratio = adjusted_value / enhanced_prediction[col]
-            if change_ratio.max() > 1.1:
-                adjusted_value = enhanced_prediction[col] * 1.1
-            elif change_ratio.min() < 0.9:
-                adjusted_value = enhanced_prediction[col] * 0.9
-            enhanced_prediction[col] = adjusted_value
-
-    # ه¯¹وˆگن؛¤é‡ڈè؟›è،Œè°ƒو•´
-    if 'volume' in enhanced_prediction.columns:
-        volume_adjustment = 1 + (adjustment_factor - 1) * 0.3  # وˆگن؛¤é‡ڈè°ƒو•´و›´و¸©ه’Œ
-        enhanced_prediction['volume'] = enhanced_prediction['volume'] * volume_adjustment
-
-    return enhanced_prediction, {
-        'market_analysis': market_analysis,
-        'sector_analysis': sector_analysis,
-        'macro_analysis': macro_analysis,
-        'fundamental_analysis': fundamental_analysis,
-        'adjustment_factor': adjustment_factor
-    }
-
-
-def calculate_enhanced_adjustment_factor(market_analysis, sector_analysis, macro_analysis, fundamental_analysis):
-    """
-    è®،ç®—هں؛ن؛ژه¤ڑç»´ه؛¦ه¸‚هœ؛ه› ç´ çڑ„è°ƒو•´ه› ه­گ - و›´ه¹³è،،çڑ„و–¹و³•
-    """
-    base_factor = 1.0
-    factors_log = []
-
-    # 1. ه¤§ç›کè¶‹هٹ؟ه½±ه“چ (و‌ƒé‡چ25%)
-    if market_analysis['overall_is_main_uptrend']:
-        trend_strength = market_analysis['overall_trend_strength']
-        adjustment = 1 + trend_strength * 0.08  # é™چن½ژن¸»هچ‡وµھه½±ه“چه¹…ه؛¦
-        base_factor *= adjustment
-        factors_log.append(f"ه¤§ç›کن¸»هچ‡وµھ: +{trend_strength * 0.08:.3f}")
-    else:
-        trend_strength = market_analysis['overall_trend_strength']
-        # éœ‡èچ،ه¸‚ن¸چن¸€ه®ڑو‚²è§‚ï¼Œهڈھوک¯ه¢‍ه¹…è¾ƒه°ڈ
-        adjustment = 1 + (trend_strength - 0.5) * 0.04
-        base_factor *= adjustment
-        factors_log.append(f"ه¤§ç›کéœ‡èچ،: {(trend_strength - 0.5) * 0.04:+.3f}")
-
-    # 2. و‌؟ه‌—ه…±وŒ¯ه½±ه“چ (و‌ƒé‡چ25%)
-    resonance_score = sector_analysis['resonance_score']
-    sector_count = sector_analysis['sector_count']
-
-    if sector_analysis['is_sector_hot']:
-        # çƒ­é—¨و‌؟ه‌—ن¸”وœ‰ه¤ڑن¸ھو¦‚ه؟µهڈ هٹ 
-        sector_adjustment = 1 + resonance_score * 0.06 + min(sector_count * 0.01, 0.03)
-        base_factor *= sector_adjustment
-        factors_log.append(
-            f"çƒ­é—¨و‌؟ه‌—({sector_count}ن¸ھ): +{resonance_score * 0.06 + min(sector_count * 0.01, 0.03):.3f}")
-    else:
-        # é‌‍çƒ­é—¨و‌؟ه‌—ن¹ںوœ‰هں؛ç،€و”¯و’‘
-        base_factor *= (1 + (resonance_score - 0.5) * 0.02)
-        factors_log.append(f"ن¸€èˆ¬و‌؟ه‌—: {(resonance_score - 0.5) * 0.02:+.3f}")
-
-    # 3. ه®ڈè§‚ه› ç´ ه½±ه“چ (و‌ƒé‡چ20%)
-    macro_score = macro_analysis['overall_macro_score']
-    macro_adjustment = 1 + (macro_score - 0.5) * 0.06
-    base_factor *= macro_adjustment
-    factors_log.append(f"ه®ڈè§‚çژ¯ه¢ƒ: {(macro_score - 0.5) * 0.06:+.3f}")
-
-    # 4. ç¾ژه›½é™چوپ¯ه‘¨وœںç‰¹و®ٹه½±ه“چ (و‌ƒé‡چ10%)
-    us_rate_trend = macro_analysis['us_rate_cycle']['trend']
-    if us_rate_trend == 'é™چوپ¯ه‘¨وœں':
-        expected_cuts = macro_analysis['us_rate_cycle']['expected_cuts_2025']
-        us_adjustment = 1 + expected_cuts * 0.015  # é™چن½ژهچ•و¬،é™چوپ¯ه½±ه“چ
-        base_factor *= us_adjustment
-        factors_log.append(f"ç¾ژه›½é™چوپ¯: +{expected_cuts * 0.015:.3f}")
-
-    # 5. ه…¬هڈ¸هں؛وœ¬é‌¢ه½±ه“چ (و‌ƒé‡چ20%)
-    fundamental_score = fundamental_analysis['fundamental_score']
-    fundamental_adjustment = 1 + (fundamental_score - 0.5) * 0.08
-    base_factor *= fundamental_adjustment
-    factors_log.append(f"هں؛وœ¬é‌¢: {(fundamental_score - 0.5) * 0.08:+.3f}")
-
-    # è¾“ه‡؛è°ƒو•´ه› ه­گè¯¦وƒ…
-    print("ًں”چ è°ƒو•´ه› ه­گè¯¦وƒ…:")
-    for log in factors_log:
-        print(f"   {log}")
-
-    # é™گهˆ¶è°ƒو•´ه¹…ه؛¦هœ¨و›´هگˆçگ†çڑ„èŒƒه›´ه†… (0.85 ~ 1.15)
-    final_factor = max(0.85, min(1.15, base_factor))
-
-    if final_factor != base_factor:
-        print(f"âڑ ï¸ڈ  è°ƒو•´ه› ه­گن»ژ {base_factor:.3f} é™گهˆ¶هˆ° {final_factor:.3f}")
-
-    return final_factor
-
-
-def create_comprehensive_market_report(enhancement_info, output_dir, stock_code):
-    """
-    هˆ›ه»؛ç»¼هگˆه¸‚هœ؛هˆ†و‍گوٹ¥ه‘ٹ
-    """
-    report = {
-        'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-        'stock_code': stock_code,
-        'market_analysis': enhancement_info['market_analysis'],
-        'sector_analysis': enhancement_info['sector_analysis'],
-        'macro_analysis': enhancement_info['macro_analysis'],
-        'fundamental_analysis': enhancement_info['fundamental_analysis'],
-        'adjustment_factor': enhancement_info['adjustment_factor'],
-        'analysis_summary': generate_analysis_summary(enhancement_info)
-    }
-
-    # ن؟‌ه­کوٹ¥ه‘ٹ
-    report_file = os.path.join(output_dir, f'{stock_code}_comprehensive_analysis_report.json')
-    with open(report_file, 'w', encoding='utf-8') as f:
-        json.dump(report, f, ensure_ascii=False, indent=2)
-
-    print(f"ًں“‹ ç»¼هگˆهˆ†و‍گوٹ¥ه‘ٹه·²ن؟‌ه­ک: {report_file}")
-    return report
-
-
-def generate_analysis_summary(enhancement_info):
-    """
-    ç”ںوˆگهˆ†و‍گو€»ç»“
-    """
-    market = enhancement_info['market_analysis']
-    sector = enhancement_info['sector_analysis']
-    macro = enhancement_info['macro_analysis']
-    fundamental = enhancement_info['fundamental_analysis']
-
-    summary = {
-        'overall_sentiment': 'ç§¯و‍پ' if enhancement_info['adjustment_factor'] > 1.0 else 'è°¨و…ژ',
-        'key_drivers': [],
-        'main_risks': [],
-        'investment_suggestion': ''
-    }
-
-    # ه…³é”®é©±هٹ¨ه› ç´ 
-    if market['overall_trend_strength'] > 0.6:
-        summary['key_drivers'].append('ه¤§ç›کè¶‹هٹ؟هگ‘ه¥½')
-
-    if sector['is_sector_hot']:
-        summary['key_drivers'].append(f"çƒ­é—¨و‌؟ه‌—:{sector['main_sector']['sector']}")
-
-    if macro['overall_macro_score'] > 0.7:
-        summary['key_drivers'].append('ه®ڈè§‚çژ¯ه¢ƒوœ‰هˆ©')
-
-    if fundamental['fundamental_score'] > 0.6:
-        summary['key_drivers'].append('هں؛وœ¬é‌¢ç¨³هپ¥')
-
-    # ن¸»è¦پé£ژé™©
-    if market['overall_trend_strength'] < 0.4:
-        summary['main_risks'].append('ه¤§ç›کè¶‹هٹ؟هپڈه¼±')
-
-    if not sector['is_sector_hot']:
-        summary['main_risks'].append('é‌‍çƒ­é—¨و‌؟ه‌—')
-
-    if len(summary['key_drivers']) > len(summary['main_risks']):
-        summary['investment_suggestion'] = 'هڈ¯è€ƒè™‘é€¢ن½ژه…³و³¨'
-    else:
-        summary['investment_suggestion'] = 'ه»؛è®®è°¨و…ژو“چن½œ'
-
-    return summary
-
-
-# ==================== ه¢‍ه¼؛هڈ¯è§†هŒ–ه‡½و•° ====================
-def plot_comprehensive_prediction(
-        historical_df,
-        prediction_df,
-        future_dates,
-        stock_code,
-        stock_name,
-        output_dir,
-        enhancement_info=None
-):
-    """
-    ç»کهˆ¶ç»¼هگˆé¢„وµ‹ه›¾è،¨ - هŒ…هگ«و›´ه¤ڑه¸‚هœ؛هˆ†و‍گن؟،وپ¯
-    """
-    ensure_output_directory(output_dir)
-
-    # è®¾ç½®é…چè‰²
-    colors = {
-        'historical': '#1f77b4',
-        'prediction': '#ff7f0e',
-        'enhanced': '#2ca02c',
-        'background': '#f8f9fa',
-        'grid': '#e9ecef',
-        'positive': '#2ecc71',
-        'negative': '#e74c3c',
-        'neutral': '#95a5a6'
-    }
-
-    # هˆ›ه»؛ç»¼هگˆه›¾è،¨
-    fig = plt.figure(figsize=(18, 14))
-    gs = plt.GridSpec(4, 3, figure=fig, height_ratios=[2, 1, 1, 1])
-
-    # 1. ن¸»ن»·و ¼ه›¾è،¨
-    ax1 = fig.add_subplot(gs[0, :])
-    ax1.set_facecolor(colors['background'])
-
-    # 2. وˆگن؛¤é‡ڈه›¾è،¨
-    ax2 = fig.add_subplot(gs[1, :])
-    ax2.set_facecolor(colors['background'])
-
-    # 3. ه¸‚هœ؛هˆ†و‍گه›¾è،¨
-    ax3 = fig.add_subplot(gs[2, 0])
-    ax3.set_facecolor(colors['background'])
-
-    ax4 = fig.add_subplot(gs[2, 1])
-    ax4.set_facecolor(colors['background'])
-
-    ax5 = fig.add_subplot(gs[2, 2])
-    ax5.set_facecolor(colors['background'])
-
-    # 4. ه› ç´ هˆ†و‍گه›¾è،¨
-    ax6 = fig.add_subplot(gs[3, :])
-    ax6.set_facecolor(colors['background'])
-
-    # è®¾ç½®èƒŒو™¯è‰²
-    fig.patch.set_facecolor('white')
-
-    # 1. ن»·و ¼ه›¾è،¨
-    historical_prices = historical_df.set_index('timestamps')['close']
-    prediction_prices = prediction_df.set_index(pd.DatetimeIndex(future_dates))['close']
-
-    # èژ·هڈ–ه½“ه‰چوœ€و–°ن»·و ¼
-    current_price = historical_prices.iloc[-1]
-
-    # و™؛èƒ½Yè½´èŒƒه›´è®،ç®—
-    all_prices = pd.concat([historical_prices, prediction_prices])
-    data_min = all_prices.min()
-    data_max = all_prices.max()
-
-    price_range = data_max - data_min
-    y_margin = price_range * 0.15
-
-    y_min = max(0, data_min - y_margin)
-    y_max = data_max + y_margin
-
-    # è®¾ç½®Yè½´هˆ»ه؛¦
-    y_interval = calculate_optimal_interval(y_min, y_max)
-    y_ticks = np.arange(round(y_min / y_interval) * y_interval,
-                        round(y_max / y_interval) * y_interval + y_interval,
-                        y_interval)
-
-    # ç»کهˆ¶هژ†هڈ²ن»·و ¼
-    ax1.plot(historical_prices.index, historical_prices.values,
-             color=colors['historical'], linewidth=2, label='هژ†هڈ²ن»·و ¼')
-
-    # ç»کهˆ¶é¢„وµ‹ن»·و ¼
-    if len(prediction_prices) > 0:
-        # è؟‍وژ¥ç‚¹
-        last_hist_date = historical_prices.index[-1]
-        last_hist_price = historical_prices.iloc[-1]
-        first_pred_date = prediction_prices.index[0]
-
-        # ç»کهˆ¶è؟‍وژ¥ç؛؟
-        ax1.plot([last_hist_date, first_pred_date],
-                 [last_hist_price, prediction_prices.iloc[0]],
-                 color=colors['prediction'], linewidth=2.5, linestyle='-')
-
-        # ç»کهˆ¶é¢„وµ‹ç؛؟
-        ax1.plot(prediction_prices.index, prediction_prices.values,
-                 color=colors['prediction'], linewidth=2.5, label='هں؛ç،€é¢„وµ‹')
-
-        # ç»کهˆ¶ه¢‍ه¼؛é¢„وµ‹ç؛؟
-        if enhancement_info and 'enhanced_prediction' in enhancement_info:
-            enhanced_prices = enhancement_info['enhanced_prediction'].set_index(pd.DatetimeIndex(future_dates))['close']
-            ax1.plot(enhanced_prices.index, enhanced_prices.values,
-                     color=colors['enhanced'], linewidth=2.5, linestyle='--', label='ه¢‍ه¼؛é¢„وµ‹')
-
-        # و ‡è®°é¢„وµ‹èµ·ç‚¹
-        ax1.axvline(x=last_hist_date, color='red', linestyle='--', alpha=0.7, linewidth=1)
-        ax1.annotate('é¢„وµ‹èµ·ç‚¹', xy=(last_hist_date, last_hist_price),
-                     xytext=(10, 10), textcoords='offset points',
-                     fontsize=10, fontweight='bold',
-                     bbox=dict(boxstyle='round,pad=0.3', facecolor='white', alpha=0.8))
-
-    # è®¾ç½®Yè½´èŒƒه›´ه’Œهˆ»ه؛¦
-    ax1.set_ylim(y_min, y_max)
-    ax1.set_yticks(y_ticks)
-
-    ax1.set_ylabel('و”¶ç›کن»· (ه…ƒ)', fontsize=12, fontweight='bold')
-    ax1.legend(loc='upper left', fontsize=11)
-    ax1.grid(True, color=colors['grid'], alpha=0.7)
-
-    title = f'{stock_name}({stock_code}) - ç»¼هگˆه› ç´ ن»·و ¼é¢„وµ‹\nه½“ه‰چن»·: {current_price:.2f}ه…ƒ | ه¢‍ه¼؛ه› ه­گ: {enhancement_info["adjustment_factor"]:.3f}' if enhancement_info else f'{stock_name}({stock_code}) - ن»·و ¼é¢„وµ‹\nه½“ه‰چن»·: {current_price:.2f}ه…ƒ'
-    ax1.set_title(title, fontsize=14, fontweight='bold', pad=20)
-
-    # è®¾ç½®xè½´و ¼ه¼ڈ
-    ax1.xaxis.set_major_formatter(plt.matplotlib.dates.DateFormatter('%Y-%m-%d'))
-    plt.setp(ax1.xaxis.get_majorticklabels(), rotation=45)
-
-    # 2. وˆگن؛¤é‡ڈه›¾è،¨
-    historical_volume = historical_df.set_index('timestamps')['volume']
-    prediction_volume = prediction_df.set_index(pd.DatetimeIndex(future_dates))['volume']
-
-    # è®،ç®—ç›¸ه¯¹وˆگن؛¤é‡ڈï¼ˆو ‡ه‡†هŒ–ï¼‰
-    hist_volume_norm = historical_volume / historical_volume.max()
-    if len(prediction_volume) > 0:
-        pred_volume_norm = prediction_volume / historical_volume.max()
-
-    # ç»کهˆ¶هژ†هڈ²وˆگن؛¤é‡ڈ
-    ax2.bar(historical_volume.index, hist_volume_norm.values,
-            alpha=0.6, color=colors['historical'], label='هژ†هڈ²وˆگن؛¤é‡ڈ')
-
-    # ç»کهˆ¶é¢„وµ‹وˆگن؛¤é‡ڈ
-    if len(prediction_volume) > 0:
-        ax2.bar(prediction_volume.index, pred_volume_norm.values,
-                alpha=0.6, color=colors['prediction'], label='é¢„وµ‹وˆگن؛¤é‡ڈ')
-
-    ax2.set_ylabel('ç›¸ه¯¹وˆگن؛¤é‡ڈ', fontsize=12, fontweight='bold')
-    ax2.legend(loc='upper left', fontsize=11)
-    ax2.grid(True, color=colors['grid'], alpha=0.7)
-    ax2.set_ylim(0, 1.2)
-
-    # è®¾ç½®xè½´و ¼ه¼ڈ
-    ax2.xaxis.set_major_formatter(plt.matplotlib.dates.DateFormatter('%Y-%m-%d'))
-    plt.setp(ax2.xaxis.get_majorticklabels(), rotation=45)
-
-    # 3. ه¸‚هœ؛هˆ†و‍گه­گه›¾
-    if enhancement_info:
-        # ه› ç´ و‌ƒé‡چé¥¼ه›¾
-        factors = ['ه¤§ç›کè¶‹هٹ؟', 'و‌؟ه‌—ه…±وŒ¯', 'ه®ڈè§‚çژ¯ه¢ƒ', 'ç¾ژه›½é™چوپ¯', 'هں؛وœ¬é‌¢']
-        weights = [25, 25, 20, 10, 20]
-        colors_pie = [colors['historical'], colors['prediction'], colors['enhanced'], '#f39c12', '#9b59b6']
-
-        ax3.pie(weights, labels=factors, autopct='%1.0f%%', colors=colors_pie, startangle=90)
-        ax3.set_title('ه› ç´ و‌ƒé‡چهˆ†é…چ', fontweight='bold', fontsize=11)
-
-        # ه› ç´ è¯„هˆ†وں±çٹ¶ه›¾
-        scores = [
-            enhancement_info['market_analysis']['overall_trend_strength'],
-            enhancement_info['sector_analysis']['resonance_score'],
-            enhancement_info['macro_analysis']['overall_macro_score'],
-            0.7 if enhancement_info['macro_analysis']['us_rate_cycle']['trend'] == 'é™چوپ¯ه‘¨وœں' else 0.3,
-            enhancement_info['fundamental_analysis']['fundamental_score']
-        ]
-
-        x_pos = np.arange(len(factors))
-        bars = ax4.bar(x_pos, scores, color=colors_pie, alpha=0.7)
-        ax4.set_xticks(x_pos)
-        ax4.set_xticklabels(factors, rotation=45, fontsize=9)
-        ax4.set_ylim(0, 1)
-        ax4.set_ylabel('è¯„هˆ†', fontsize=10)
-        ax4.set_title('هگ„ه› ç´ ه½“ه‰چè¯„هˆ†', fontweight='bold', fontsize=11)
-        ax4.grid(True, alpha=0.3)
-
-        # هœ¨وں±çٹ¶ه›¾ن¸ٹوک¾ç¤؛و•°ه€¼
-        for i, bar in enumerate(bars):
-            height = bar.get_height()
-            ax4.text(bar.get_x() + bar.get_width() / 2., height + 0.01,
-                     f'{height:.2f}', ha='center', va='bottom', fontsize=8)
-
-        # ه¸‚هœ؛çٹ¶و€پو€»ç»“
-        market_status = enhancement_info['market_analysis']['market_status']
-        sector_status = "çƒ­é—¨" if enhancement_info['sector_analysis']['is_sector_hot'] else "ن¸€èˆ¬"
-        macro_status = "وœ‰هˆ©" if enhancement_info['macro_analysis']['overall_macro_score'] > 0.6 else "ن¸چهˆ©"
-
-        summary_text = f"""ه¸‚هœ؛çٹ¶و€پو€»ç»“:
-
-ه¤§ç›کè¶‹هٹ؟: {market_status}
-و‌؟ه‌—çƒ­ه؛¦: {sector_status}
-ه®ڈè§‚çژ¯ه¢ƒ: {macro_status}
-ç¾ژه›½هˆ©çژ‡: {enhancement_info['macro_analysis']['us_rate_cycle']['trend']}
-ç»¼هگˆè¯„هˆ†: {enhancement_info['adjustment_factor']:.3f}
-
-وٹ•èµ„ه»؛è®®: {enhancement_info['fundamental_analysis']['investment_rating']}"""
-
-        ax5.text(0.1, 0.9, summary_text, transform=ax5.transAxes, fontsize=10,
-                 verticalalignment='top', linespacing=1.5)
-        ax5.set_title('ه¸‚هœ؛çٹ¶و€پو€»ç»“', fontweight='bold', fontsize=11)
-        ax5.set_xticks([])
-        ax5.set_yticks([])
-        ax5.spines['top'].set_visible(False)
-        ax5.spines['right'].set_visible(False)
-        ax5.spines['bottom'].set_visible(False)
-        ax5.spines['left'].set_visible(False)
-
-        # 4. è¯¦ç»†ه› ç´ هˆ†و‍گ
-        if 'analysis_summary' in enhancement_info:
-            summary = enhancement_info['analysis_summary']
-            drivers_text = "\n".join([f"â€¢ {driver}" for driver in summary['key_drivers']]) if summary[
-                'key_drivers'] else "â€¢ وڑ‚و— وکژوک¾é©±هٹ¨"
-            risks_text = "\n".join([f"â€¢ {risk}" for risk in summary['main_risks']]) if summary[
-                'main_risks'] else "â€¢ é£ژé™©هڈ¯وژ§"
-
-            detail_text = f"""ه…³é”®é©±هٹ¨ه› ç´ :
-{drivers_text}
-
-ن¸»è¦پé£ژé™©وڈگç¤؛:
-{risks_text}
-
-و€»ن½“وƒ…ç»ھ: {summary['overall_sentiment']}
-ه»؛è®®: {summary['investment_suggestion']}"""
-
-            ax6.text(0.02, 0.95, detail_text, transform=ax6.transAxes, fontsize=9,
-                     verticalalignment='top', linespacing=1.3)
-            ax6.set_title('è¯¦ç»†ه› ç´ هˆ†و‍گ', fontweight='bold', fontsize=11)
-            ax6.set_xticks([])
-            ax6.set_yticks([])
-            ax6.spines['top'].set_visible(False)
-            ax6.spines['right'].set_visible(False)
-            ax6.spines['bottom'].set_visible(False)
-            ax6.spines['left'].set_visible(False)
-
-    plt.tight_layout()
-
-    # ن؟‌ه­که›¾ç‰‡
-    chart_filename = os.path.join(output_dir, f'{stock_code}_comprehensive_prediction.png')
-    plt.savefig(chart_filename, dpi=300, bbox_inches='tight', facecolor='white')
-    print(f"ًں“ٹ ç»¼هگˆé¢„وµ‹ه›¾è،¨ه·²ن؟‌ه­ک: {chart_filename}")
-
-    plt.show()
-
-    return historical_prices, prediction_prices
-
-
-# ==================== ن¸»é¢„وµ‹ه‡½و•° ====================
-def run_comprehensive_kronos_prediction(stock_code, stock_name, data_dir, pred_days, output_dir, history_years=1):
-    """
-    è؟گè،Œç»¼هگˆç‰ˆKronosو¨،ه‍‹é¢„وµ‹وµپç¨‹
-    """
-    print(f"\nًںژ¯ ه¼€ه§‹ {stock_name}({stock_code}) ç»¼هگˆç‰ˆKronosو¨،ه‍‹ن»·و ¼é¢„وµ‹")
-    print("=" * 60)
-
-    # هˆ‌ه§‹هŒ–ه¢‍ه¼؛ç‰ˆه¸‚هœ؛هˆ†و‍گه™¨
-    market_analyzer = EnhancedMarketFactorAnalyzer()
-
-    try:
-        # 1. èژ·هڈ–و•°وچ®
-        print("\nو­¥éھ¤1: èژ·هڈ–è‚،ç¥¨و•°وچ®...")
-        success, csv_file_path = get_stock_data(stock_code, data_dir)
-        if not success:
-            print("â‌Œ و— و³•èژ·هڈ–è‚،ç¥¨و•°وچ®ï¼Œé¢„وµ‹ç»ˆو­¢")
-            return
-
-        # 2. هٹ è½½و¨،ه‍‹ه’Œهˆ†è¯چه™¨
-        print("\nو­¥éھ¤2: هٹ è½½Kronosو¨،ه‍‹ه’Œهˆ†è¯چه™¨...")
-        try:
-            tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base")
-            model = Kronos.from_pretrained("NeoQuasar/Kronos-base")
-            print("âœ… و¨،ه‍‹هٹ è½½ه®Œوˆگ - ن½؟ç”¨Kronos-baseو¨،ه‍‹")
-        except Exception as e:
-            print(f"â‌Œ و¨،ه‍‹هٹ è½½ه¤±è´¥: {e}")
-            print("âڑ ï¸ڈ é¢„وµ‹هٹںèƒ½ن¸چهڈ¯ç”¨ï¼Œè¯·و£€وں¥و¨،ه‍‹ه®‰è£…")
-            return
-
-        # 3. ه®‍ن¾‹هŒ–é¢„وµ‹ه™¨
-        print("و­¥éھ¤3: هˆ‌ه§‹هŒ–é¢„وµ‹ه™¨...")
-        predictor = KronosPredictor(model, tokenizer, device="cuda:0", max_context=512)
-        print("âœ… é¢„وµ‹ه™¨هˆ‌ه§‹هŒ–ه®Œوˆگ")
-
-        # 4. ه‡†ه¤‡و•°وچ®
-        print("و­¥éھ¤4: ه‡†ه¤‡è‚،ç¥¨و•°وچ®...")
-        df = prepare_stock_data(csv_file_path, stock_code, history_years)
-
-        # 5. è®،ç®—é¢„وµ‹هڈ‚و•°
-        print("و­¥éھ¤5: è®،ç®—é¢„وµ‹هڈ‚و•°...")
-        lookback, pred_len = calculate_prediction_parameters(df, target_days=pred_days)
-
-        if pred_len <= 0:
-            print("â‌Œ و•°وچ®é‡ڈن¸چè¶³ï¼Œو— و³•è؟›è،Œé¢„وµ‹")
-            return
-
-        print(f"âœ… وœ€ç»ˆهڈ‚و•° - ه›‍çœ‹وœں: {lookback}, é¢„وµ‹وœں: {pred_len}")
-
-        # 6. ه‡†ه¤‡è¾“ه…¥و•°وچ®
-        print("و­¥éھ¤6: ه‡†ه¤‡è¾“ه…¥و•°وچ®...")
-        x_df = df.loc[-lookback:, ['open', 'high', 'low', 'close', 'volume', 'amount']].reset_index(drop=True)
-        x_timestamp = df.loc[-lookback:, 'timestamps'].reset_index(drop=True)
-
-        # ç”ںوˆگوœھو‌¥و—¥وœں
-        last_historical_date = df['timestamps'].iloc[-1]
-        future_dates = generate_future_dates(last_historical_date, pred_len)
-
-        print(f"è¾“ه…¥و•°وچ®ه½¢çٹ¶: {x_df.shape}")
-        print(f"هژ†هڈ²و•°وچ®و—¶é—´èŒƒه›´: {x_timestamp.iloc[0]} هˆ° {x_timestamp.iloc[-1]}")
-        print(f"é¢„وµ‹و—¶é—´èŒƒه›´: {future_dates[0]} هˆ° {future_dates[-1]}")
-
-        # 7. و‰§è،Œهں؛ç،€é¢„وµ‹
-        print("و­¥éھ¤7: و‰§è،Œهں؛ç،€ن»·و ¼é¢„وµ‹...")
-        pred_df = predictor.predict(
-            df=x_df,
-            x_timestamp=x_timestamp,
-            y_timestamp=pd.Series(future_dates),
-            pred_len=pred_len,
-            T=1.0,
-            top_p=0.9,
-            sample_count=1,
-            verbose=True
-        )
-
-        print("âœ… هں؛ç،€é¢„وµ‹ه®Œوˆگ")
-        print("é¢„وµ‹و•°وچ®ه‰چ5è،Œ:")
-        print(pred_df.head())
-
-        # 8. ن½؟ç”¨ه¤ڑç»´ه؛¦ه¸‚هœ؛ه› ç´ ه¢‍ه¼؛é¢„وµ‹
-        print("و­¥éھ¤8: ه؛”ç”¨ه¤ڑç»´ه؛¦ه¸‚هœ؛ه› ç´ ه¢‍ه¼؛é¢„وµ‹...")
-        enhanced_pred_df, enhancement_info = enhance_prediction_with_market_factors(
-            df.loc[-lookback:].reset_index(drop=True),
-            pred_df,
-            stock_code,
-            market_analyzer
-        )
-
-        # ه°†ه¢‍ه¼؛é¢„وµ‹ç»“و‍œو·»هٹ هˆ°ن؟،وپ¯ن¸­
-        enhancement_info['enhanced_prediction'] = enhanced_pred_df
-
-        # 9. هˆ›ه»؛ç»¼هگˆه¸‚هœ؛هˆ†و‍گوٹ¥ه‘ٹ
-        market_report = create_comprehensive_market_report(enhancement_info, output_dir, stock_code)
-
-        # 10. هڈ¯è§†هŒ–ç»“و‍œ
-        print("و­¥éھ¤9: ç”ںوˆگç»¼هگˆç‰ˆهڈ¯è§†هŒ–ه›¾è،¨...")
-        historical_df = df.loc[-lookback:].reset_index(drop=True)
-        hist_prices, base_pred_prices = plot_comprehensive_prediction(
-            historical_df, pred_df, future_dates, stock_code, stock_name, output_dir, enhancement_info
-        )
-
-        # 11. ç”ںوˆگç»¼هگˆé¢„وµ‹وٹ¥ه‘ٹ
-        print("و­¥éھ¤10: ç”ںوˆگç»¼هگˆé¢„وµ‹وٹ¥ه‘ٹ...")
-        if len(enhanced_pred_df) > 0:
-            current_price = hist_prices.iloc[-1]
-            base_predicted_price = base_pred_prices.iloc[-1] if len(base_pred_prices) > 0 else current_price
-            enhanced_predicted_price = enhanced_pred_df.set_index(pd.DatetimeIndex(future_dates))['close'].iloc[-1]
-
-            base_change_pct = (base_predicted_price / current_price - 1) * 100
-            enhanced_change_pct = (enhanced_predicted_price / current_price - 1) * 100
-
-            print(f"\nًں“ˆ ç»¼هگˆç‰ˆKronosو¨،ه‍‹é¢„وµ‹وٹ¥ه‘ٹ")
-            print("=" * 70)
-            print(f"è‚،ç¥¨: {stock_name}({stock_code})")
-            print(f"ه½“ه‰چن»·و ¼: {current_price:.2f} ه…ƒ")
-            print(f"هں؛ç،€é¢„وµ‹ن»·و ¼: {base_predicted_price:.2f} ه…ƒ ({base_change_pct:+.2f}%)")
-            print(f"ه¢‍ه¼؛é¢„وµ‹ن»·و ¼: {enhanced_predicted_price:.2f} ه…ƒ ({enhanced_change_pct:+.2f}%)")
-            print(f"ه¸‚هœ؛ه› ç´ è°ƒو•´ه› ه­گ: {enhancement_info['adjustment_factor']:.4f}")
-            print(f"ه¤§ç›کçٹ¶و€پ: {enhancement_info['market_analysis']['market_status']}")
-            print(
-                f"و‌؟ه‌—ه…±وŒ¯: {enhancement_info['sector_analysis']['main_sector']['sector']} (هˆ†و•°: {enhancement_info['sector_analysis']['resonance_score']:.2f})")
-            print(f"ه®ڈè§‚çژ¯ه¢ƒ: ç¾ژه›½{enhancement_info['macro_analysis']['us_rate_cycle']['trend']}")
-            print(f"ه…¬هڈ¸è¯„ç؛§: {enhancement_info['fundamental_analysis']['investment_rating']}")
-            print(f"é¢„وµ‹وœںé—´: {pred_len} ن¸ھن؛¤وک“و—¥")
-
-            # è¾“ه‡؛ه…³é”®ه› ç´ 
-            print(f"\nًں”‘ ه…³é”®ه½±ه“چه› ç´ :")
-            for driver in enhancement_info['analysis_summary']['key_drivers']:
-                print(f"  âœ… {driver}")
-            for risk in enhancement_info['analysis_summary']['main_risks']:
-                print(f"  âڑ ï¸ڈ  {risk}")
-            print(f"  ًں’، وٹ•èµ„ه»؛è®®: {enhancement_info['analysis_summary']['investment_suggestion']}")
-
-            # ن؟‌ه­کè¯¦ç»†é¢„وµ‹و•°وچ®
-            prediction_details = pd.DataFrame({
-                'و—¥وœں': future_dates,
-                'هں؛ç،€é¢„وµ‹و”¶ç›کن»·': base_pred_prices.values if len(base_pred_prices) > 0 else [current_price] * len(
-                    future_dates),
-                'ه¢‍ه¼؛é¢„وµ‹و”¶ç›کن»·': enhanced_pred_df['close'].values,
-                'é¢„وµ‹وˆگن؛¤é‡ڈ': enhanced_pred_df['volume'].values
-            })
-
-            prediction_file = os.path.join(output_dir, f'{stock_code}_comprehensive_predictions.csv')
-            prediction_details.to_csv(prediction_file, index=False, encoding='utf-8-sig')
-            print(f"ًں’¾ è¯¦ç»†é¢„وµ‹و•°وچ®ه·²ن؟‌ه­ک: {prediction_file}")
-
-        print(f"\nًںژ‰ {stock_name}({stock_code}) ç»¼هگˆç‰ˆKronosو¨،ه‍‹é¢„وµ‹ه®Œوˆگ!")
-
-    except Exception as e:
-        print(f"â‌Œ é¢„وµ‹è؟‡ç¨‹ن¸­ه‡؛çژ°é”™è¯¯: {e}")
-        import traceback
-        traceback.print_exc()
-
-
-# ==================== ن¸»ه‡½و•° ====================
-def main():
-    """
-    ن¸»ه‡½و•°ï¼ڑç»¼هگˆç‰ˆKronosو¨،ه‍‹è‚،ç¥¨é¢„وµ‹ç³»ç»ں
-    """
-    # ==================== é…چç½®هڈ‚و•° ====================
-    STOCK_CONFIG = {
-        "stock_code": "603288",
-        "stock_name": "وµ·ه¤©ه‘³ن¸ڑ",
-        "data_dir": r"D:\lianghuajiaoyi\Kronos\examples\data",
-        "pred_days": 60,
-        "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\yuce",
-        "history_years": 1
-    }
-
-    print("ًں¤– ç»¼هگˆç‰ˆKronosو¨،ه‍‹è‚،ç¥¨ن»·و ¼é¢„وµ‹ç³»ç»ں")
-    print("=" * 50)
-    print("ًں“ٹ و–°ه¢‍هٹںèƒ½: ه¤ڑç»´ه؛¦ه¸‚هœ؛ه› ç´ هˆ†و‍گ")
-    print("ًںژ¯ هŒ…هگ«: ه¤§ç›کè¶‹هٹ؟ + و‌؟ه‌—ه…±وŒ¯ + ه®ڈè§‚و”؟ç­– + ه…¬هڈ¸هں؛وœ¬é‌¢")
-    print("ًںڑ€ ن½؟ç”¨و¨،ه‍‹: Kronos-base (و›´é€‚هگˆ3070Tiوک¾هچ،)")
-    print(f"ه½“ه‰چé¢„وµ‹è‚،ç¥¨: {STOCK_CONFIG['stock_name']}({STOCK_CONFIG['stock_code']})")
-    print(f"é¢„وµ‹ه¤©و•°: {STOCK_CONFIG['pred_days']} ه¤©")
-    print(f"è¾“ه‡؛ç›®ه½•: {STOCK_CONFIG['output_dir']}")
-    print()
-
-    # è؟گè،Œç»¼هگˆç‰ˆKronosو¨،ه‍‹é¢„وµ‹وµپç¨‹
-    run_comprehensive_kronos_prediction(**STOCK_CONFIG)
-
-    print(f"\nًں’، وڈگç¤؛ï¼ڑç»¼هگˆç‰ˆو¨،ه‍‹ه·²و•´هگˆه¤ڑç»´ه؛¦ه¸‚هœ؛çژ¯ه¢ƒهˆ†و‍گه› ه­گ")
-
-
-if __name__ == "__main__":
-    main()
-
-========== Kronos-master\examples\prediction_new_GUI.py ==========
-import pandas as pd
-import matplotlib.pyplot as plt
-import numpy as np
-import sys
-import os
-from datetime import datetime, timedelta
-import warnings
-import requests
-import json
-import time
-import random
-import akshare as ak
-from typing import Dict, List, Tuple, Optional
-import tkinter as tk
-from tkinter import ttk, messagebox, filedialog
-import threading
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-import matplotlib.dates as mdates
-import matplotlib.ticker as ticker
-
-warnings.filterwarnings('ignore')
-
-# و·»هٹ é،¹ç›®è·¯ه¾„ن»¥ن¾؟ه¯¼ه…¥è‡ھه®ڑن¹‰و¨،ه‌—
-sys.path.append("../")
-try:
-    from model import Kronos, KronosTokenizer, KronosPredictor
-except ImportError:
-    print("âڑ ï¸ڈ و— و³•ه¯¼ه…¥Kronosو¨،ه‍‹ï¼Œé¢„وµ‹هٹںèƒ½ه°†ن¸چهڈ¯ç”¨")
-
-# è®¾ç½®ن¸­و–‡ه­—ن½“
-plt.rcParams['font.sans-serif'] = ['SimHei']  # ç”¨و‌¥و­£ه¸¸وک¾ç¤؛ن¸­و–‡و ‡ç­¾
-plt.rcParams['axes.unicode_minus'] = False  # ç”¨و‌¥و­£ه¸¸وک¾ç¤؛è´ںهڈ·
-
-
-class StockPredictorGUI:
-    """è‚،ç¥¨é¢„وµ‹ه›¾ه½¢ç•Œé‌¢"""
-
-    def __init__(self, root):
-        self.root = root
-        self.root.title("Kronosè‚،ç¥¨é¢„وµ‹ç³»ç»ں")
-        self.root.geometry("800x600")
-        self.root.configure(bg='#f0f0f0')
-
-        # هˆ‌ه§‹هŒ–ه¸‚هœ؛هˆ†و‍گه™¨
-        self.market_analyzer = EnhancedMarketFactorAnalyzer()
-
-        # هˆ›ه»؛ç•Œé‌¢
-        self.create_widgets()
-
-        # é»کè®¤é…چç½®
-        self.default_config = {
-            "stock_code": "600580",
-            "stock_name": "هچ§é¾™ç”µé©±",
-            "data_dir": r"D:\lianghuajiaoyi\Kronos\examples\data",
-            "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\yuce",
-            "pred_days": 60,
-            "history_years": 1
-        }
-
-    def create_widgets(self):
-        """هˆ›ه»؛ç•Œé‌¢ç»„ن»¶"""
-        # ن¸»و ‡é¢ک
-        title_label = tk.Label(
-            self.root,
-            text="ًں¤– Kronosè‚،ç¥¨é¢„وµ‹ç³»ç»ں",
-            font=("Arial", 16, "bold"),
-            bg='#f0f0f0',
-            fg='#2c3e50'
-        )
-        title_label.pack(pady=10)
-
-        # è¯´وکژو ‡ç­¾
-        desc_label = tk.Label(
-            self.root,
-            text="هں؛ن؛ژKronosو¨،ه‍‹çڑ„ه¤ڑç»´ه؛¦è‚،ç¥¨ن»·و ¼é¢„وµ‹ç³»ç»ں",
-            font=("Arial", 10),
-            bg='#f0f0f0',
-            fg='#7f8c8d'
-        )
-        desc_label.pack(pady=5)
-
-        # هˆ›ه»؛ن¸»و،†و‍¶
-        main_frame = tk.Frame(self.root, bg='#f0f0f0')
-        main_frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=10)
-
-        # è¾“ه…¥و،†و‍¶
-        input_frame = tk.LabelFrame(main_frame, text="è‚،ç¥¨هڈ‚و•°è®¾ç½®", font=("Arial", 11, "bold"),
-                                    bg='#f0f0f0', fg='#2c3e50')
-        input_frame.pack(fill=tk.X, pady=10)
-
-        # è‚،ç¥¨ن»£ç پè¾“ه…¥
-        tk.Label(input_frame, text="è‚،ç¥¨ن»£ç پ:", bg='#f0f0f0', font=("Arial", 10)).grid(row=0, column=0, sticky=tk.W,
-                                                                                       padx=5, pady=5)
-        self.stock_code_var = tk.StringVar(value="600580")
-        stock_code_entry = tk.Entry(input_frame, textvariable=self.stock_code_var, font=("Arial", 10), width=15)
-        stock_code_entry.grid(row=0, column=1, padx=5, pady=5)
-
-        # è‚،ç¥¨هگچç§°è¾“ه…¥
-        tk.Label(input_frame, text="è‚،ç¥¨هگچç§°:", bg='#f0f0f0', font=("Arial", 10)).grid(row=0, column=2, sticky=tk.W,
-                                                                                       padx=5, pady=5)
-        self.stock_name_var = tk.StringVar(value="هچ§é¾™ç”µé©±")
-        stock_name_entry = tk.Entry(input_frame, textvariable=self.stock_name_var, font=("Arial", 10), width=15)
-        stock_name_entry.grid(row=0, column=3, padx=5, pady=5)
-
-        # é¢„وµ‹ه¤©و•°
-        tk.Label(input_frame, text="é¢„وµ‹ه¤©و•°:", bg='#f0f0f0', font=("Arial", 10)).grid(row=1, column=0, sticky=tk.W,
-                                                                                       padx=5, pady=5)
-        self.pred_days_var = tk.StringVar(value="60")
-        pred_days_entry = tk.Entry(input_frame, textvariable=self.pred_days_var, font=("Arial", 10), width=15)
-        pred_days_entry.grid(row=1, column=1, padx=5, pady=5)
-
-        # هژ†هڈ²و•°وچ®ه¹´é™گ
-        tk.Label(input_frame, text="هژ†هڈ²ه¹´é™گ:", bg='#f0f0f0', font=("Arial", 10)).grid(row=1, column=2, sticky=tk.W,
-                                                                                       padx=5, pady=5)
-        self.history_years_var = tk.StringVar(value="1")
-        history_years_entry = tk.Entry(input_frame, textvariable=self.history_years_var, font=("Arial", 10), width=15)
-        history_years_entry.grid(row=1, column=3, padx=5, pady=5)
-
-        # ç›®ه½•è®¾ç½®و،†و‍¶
-        dir_frame = tk.LabelFrame(main_frame, text="ç›®ه½•è®¾ç½®", font=("Arial", 11, "bold"),
-                                  bg='#f0f0f0', fg='#2c3e50')
-        dir_frame.pack(fill=tk.X, pady=10)
-
-        # و•°وچ®ç›®ه½•
-        tk.Label(dir_frame, text="و•°وچ®ç›®ه½•:", bg='#f0f0f0', font=("Arial", 10)).grid(row=0, column=0, sticky=tk.W,
-                                                                                     padx=5, pady=5)
-        self.data_dir_var = tk.StringVar(value=r"D:\lianghuajiaoyi\Kronos\examples\data")
-        data_dir_entry = tk.Entry(dir_frame, textvariable=self.data_dir_var, font=("Arial", 10), width=40)
-        data_dir_entry.grid(row=0, column=1, padx=5, pady=5)
-        tk.Button(dir_frame, text="وµڈè§ˆ", command=self.browse_data_dir, font=("Arial", 9)).grid(row=0, column=2, padx=5,
-                                                                                                pady=5)
-
-        # è¾“ه‡؛ç›®ه½•
-        tk.Label(dir_frame, text="è¾“ه‡؛ç›®ه½•:", bg='#f0f0f0', font=("Arial", 10)).grid(row=1, column=0, sticky=tk.W,
-                                                                                     padx=5, pady=5)
-        self.output_dir_var = tk.StringVar(value=r"D:\lianghuajiaoyi\Kronos\examples\yuce")
-        output_dir_entry = tk.Entry(dir_frame, textvariable=self.output_dir_var, font=("Arial", 10), width=40)
-        output_dir_entry.grid(row=1, column=1, padx=5, pady=5)
-        tk.Button(dir_frame, text="وµڈè§ˆ", command=self.browse_output_dir, font=("Arial", 9)).grid(row=1, column=2,
-                                                                                                  padx=5, pady=5)
-
-        # هٹںèƒ½وŒ‰é’®و،†و‍¶
-        button_frame = tk.Frame(main_frame, bg='#f0f0f0')
-        button_frame.pack(pady=20)
-
-        # é¢„وµ‹وŒ‰é’®
-        self.predict_button = tk.Button(
-            button_frame,
-            text="ًںڑ€ ه¼€ه§‹é¢„وµ‹",
-            command=self.start_prediction,
-            font=("Arial", 12, "bold"),
-            bg='#3498db',
-            fg='white',
-            width=15,
-            height=2
-        )
-        self.predict_button.pack(side=tk.LEFT, padx=10)
-
-        # é‡چç½®وŒ‰é’®
-        reset_button = tk.Button(
-            button_frame,
-            text="ًں”„ é‡چç½®",
-            command=self.reset_fields,
-            font=("Arial", 10),
-            bg='#95a5a6',
-            fg='white',
-            width=10,
-            height=2
-        )
-        reset_button.pack(side=tk.LEFT, padx=10)
-
-        # é€€ه‡؛وŒ‰é’®
-        exit_button = tk.Button(
-            button_frame,
-            text="â‌Œ é€€ه‡؛",
-            command=self.root.quit,
-            font=("Arial", 10),
-            bg='#e74c3c',
-            fg='white',
-            width=10,
-            height=2
-        )
-        exit_button.pack(side=tk.LEFT, padx=10)
-
-        # è؟›ه؛¦وک¾ç¤؛
-        self.progress_frame = tk.LabelFrame(main_frame, text="é¢„وµ‹è؟›ه؛¦", font=("Arial", 11, "bold"),
-                                            bg='#f0f0f0', fg='#2c3e50')
-        self.progress_frame.pack(fill=tk.X, pady=10)
-
-        self.progress_var = tk.StringVar(value="ç­‰ه¾…ه¼€ه§‹é¢„وµ‹...")
-        progress_label = tk.Label(self.progress_frame, textvariable=self.progress_var, bg='#f0f0f0',
-                                  font=("Arial", 10), wraplength=700, justify=tk.LEFT)
-        progress_label.pack(padx=10, pady=10, fill=tk.X)
-
-        # è؟›ه؛¦و‌،
-        self.progress_bar = ttk.Progressbar(self.progress_frame, mode='indeterminate')
-        self.progress_bar.pack(fill=tk.X, padx=10, pady=5)
-
-        # ç»“و‍œه±•ç¤؛هŒ؛هںں
-        self.result_frame = tk.LabelFrame(main_frame, text="é¢„وµ‹ç»“و‍œ", font=("Arial", 11, "bold"),
-                                          bg='#f0f0f0', fg='#2c3e50')
-        self.result_frame.pack(fill=tk.BOTH, expand=True, pady=10)
-
-        self.result_text = tk.Text(self.result_frame, height=8, font=("Arial", 9), wrap=tk.WORD)
-        scrollbar = tk.Scrollbar(self.result_frame, command=self.result_text.yview)
-        self.result_text.configure(yscrollcommand=scrollbar.set)
-        self.result_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5, pady=5)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y, pady=5)
-
-    def browse_data_dir(self):
-        """وµڈè§ˆو•°وچ®ç›®ه½•"""
-        directory = filedialog.askdirectory()
-        if directory:
-            self.data_dir_var.set(directory)
-
-    def browse_output_dir(self):
-        """وµڈè§ˆè¾“ه‡؛ç›®ه½•"""
-        directory = filedialog.askdirectory()
-        if directory:
-            self.output_dir_var.set(directory)
-
-    def reset_fields(self):
-        """é‡چç½®è¾“ه…¥ه­—و®µ"""
-        self.stock_code_var.set("600580")
-        self.stock_name_var.set("هچ§é¾™ç”µé©±")
-        self.pred_days_var.set("60")
-        self.history_years_var.set("1")
-        self.data_dir_var.set(r"D:\lianghuajiaoyi\Kronos\examples\data")
-        self.output_dir_var.set(r"D:\lianghuajiaoyi\Kronos\examples\yuce")
-        self.result_text.delete(1.0, tk.END)
-        self.progress_var.set("ç­‰ه¾…ه¼€ه§‹é¢„وµ‹...")
-
-    def start_prediction(self):
-        """ه¼€ه§‹é¢„وµ‹"""
-        # éھŒè¯پè¾“ه…¥
-        if not self.validate_inputs():
-            return
-
-        # ç¦پç”¨é¢„وµ‹وŒ‰é’®
-        self.predict_button.config(state=tk.DISABLED)
-
-        # و¸…ç©؛ç»“و‍œهŒ؛هںں
-        self.result_text.delete(1.0, tk.END)
-
-        # ه¼€ه§‹è؟›ه؛¦و‌،
-        self.progress_bar.start()
-
-        # هœ¨و–°ç؛؟ç¨‹ن¸­è؟گè،Œé¢„وµ‹
-        prediction_thread = threading.Thread(target=self.run_prediction)
-        prediction_thread.daemon = True
-        prediction_thread.start()
-
-    def validate_inputs(self):
-        """éھŒè¯پè¾“ه…¥هڈ‚و•°"""
-        try:
-            stock_code = self.stock_code_var.get().strip()
-            stock_name = self.stock_name_var.get().strip()
-            pred_days = int(self.pred_days_var.get())
-            history_years = int(self.history_years_var.get())
-
-            if not stock_code:
-                messagebox.showerror("é”™è¯¯", "è¯·è¾“ه…¥è‚،ç¥¨ن»£ç پ")
-                return False
-
-            if not stock_name:
-                messagebox.showerror("é”™è¯¯", "è¯·è¾“ه…¥è‚،ç¥¨هگچç§°")
-                return False
-
-            if pred_days <= 0 or pred_days > 365:
-                messagebox.showerror("é”™è¯¯", "é¢„وµ‹ه¤©و•°ه؛”هœ¨1-365ه¤©ن¹‹é—´")
-                return False
-
-            if history_years <= 0 or history_years > 10:
-                messagebox.showerror("é”™è¯¯", "هژ†هڈ²ه¹´é™گه؛”هœ¨1-10ه¹´ن¹‹é—´")
-                return False
-
-            return True
-
-        except ValueError:
-            messagebox.showerror("é”™è¯¯", "è¯·è¾“ه…¥وœ‰و•ˆçڑ„و•°ه­—")
-            return False
-
-    def run_prediction(self):
-        """è؟گè،Œé¢„وµ‹وµپç¨‹"""
-        try:
-            # èژ·هڈ–è¾“ه…¥هڈ‚و•°
-            stock_code = self.stock_code_var.get().strip()
-            stock_name = self.stock_name_var.get().strip()
-            pred_days = int(self.pred_days_var.get())
-            history_years = int(self.history_years_var.get())
-            data_dir = self.data_dir_var.get()
-            output_dir = self.output_dir_var.get()
-
-            # و›´و–°è؟›ه؛¦
-            self.update_progress("ًںژ¯ ه¼€ه§‹è‚،ç¥¨é¢„وµ‹وµپç¨‹...")
-
-            # è؟گè،Œé¢„وµ‹
-            success, result = run_comprehensive_prediction_gui(
-                stock_code, stock_name, data_dir, pred_days, output_dir, history_years,
-                progress_callback=self.update_progress,
-                result_callback=self.update_result
-            )
-
-            if success:
-                self.update_progress("âœ… é¢„وµ‹ه®Œوˆگï¼پ")
-                messagebox.showinfo("ه®Œوˆگ", f"{stock_name}({stock_code})é¢„وµ‹ه®Œوˆگï¼پ\nه›¾è،¨ه·²ن؟‌ه­کهˆ°è¾“ه‡؛ç›®ه½•م€‚")
-            else:
-                self.update_progress("â‌Œ é¢„وµ‹ه¤±è´¥")
-                messagebox.showerror("é”™è¯¯", f"é¢„وµ‹ه¤±è´¥: {result}")
-
-        except Exception as e:
-            self.update_progress(f"â‌Œ é¢„وµ‹è؟‡ç¨‹ه‡؛çژ°é”™è¯¯: {str(e)}")
-            messagebox.showerror("é”™è¯¯", f"é¢„وµ‹è؟‡ç¨‹ه‡؛çژ°é”™è¯¯: {str(e)}")
-        finally:
-            # é‡چو–°هگ¯ç”¨é¢„وµ‹وŒ‰é’®
-            self.root.after(0, lambda: self.predict_button.config(state=tk.NORMAL))
-            # هپœو­¢è؟›ه؛¦و‌،
-            self.root.after(0, self.progress_bar.stop)
-
-    def update_progress(self, message):
-        """و›´و–°è؟›ه؛¦ن؟،وپ¯"""
-        self.root.after(0, lambda: self.progress_var.set(message))
-        print(message)  # هگŒو—¶هœ¨وژ§هˆ¶هڈ°è¾“ه‡؛
-
-    def update_result(self, message):
-        """و›´و–°ç»“و‍œن؟،وپ¯"""
-        self.root.after(0, lambda: self.result_text.insert(tk.END, message + "\n"))
-        self.root.after(0, lambda: self.result_text.see(tk.END))
-
-
-# ==================== هں؛ç،€و•°وچ®èژ·هڈ–ه‡½و•° ====================
-def ensure_output_directory(output_dir):
-    """ç،®ن؟‌è¾“ه‡؛ç›®ه½•ه­کهœ¨ï¼Œه¦‚و‍œن¸چه­کهœ¨هˆ™هˆ›ه»؛"""
-    if not os.path.exists(output_dir):
-        os.makedirs(output_dir)
-        print(f"âœ… هˆ›ه»؛è¾“ه‡؛ç›®ه½•: {output_dir}")
-    return output_dir
-
-
-def fetch_real_stock_data(stock_code, period="daily", adjust="qfq"):
-    """
-    ن½؟ç”¨AKShareèژ·هڈ–çœںه®‍è‚،ç¥¨و•°وچ®
-    """
-    try:
-        print(f"ًں“، و­£هœ¨é€ڑè؟‡AKShareèژ·هڈ– {stock_code} çڑ„çœںه®‍è‚،ç¥¨و•°وچ®...")
-
-        # èژ·هڈ–è‚،ç¥¨و•°وچ®
-        df = ak.stock_zh_a_hist(symbol=stock_code, period=period, adjust=adjust)
-
-        if df is None or df.empty:
-            print(f"â‌Œ وœھèژ·هڈ–هˆ° {stock_code} çڑ„و•°وچ®")
-            return None
-
-        # é‡چه‘½هگچهˆ—ن»¥ç»ںن¸€و ¼ه¼ڈ
-        column_mapping = {
-            'و—¥وœں': 'timestamps',
-            'ه¼€ç›ک': 'open',
-            'و”¶ç›ک': 'close',
-            'وœ€é«ک': 'high',
-            'وœ€ن½ژ': 'low',
-            'وˆگن؛¤é‡ڈ': 'volume',
-            'وˆگن؛¤é¢‌': 'amount',
-            'وŒ¯ه¹…': 'amplitude',
-            'و¶¨è·Œه¹…': 'pct_chg',
-            'و¶¨è·Œé¢‌': 'change_amount',
-            'وچ¢و‰‹çژ‡': 'turnover'
-        }
-
-        # هڈھوک ه°„ه­کهœ¨çڑ„هˆ—
-        actual_mapping = {k: v for k, v in column_mapping.items() if k in df.columns}
-        df = df.rename(columns=actual_mapping)
-
-        # ç،®ن؟‌و—¶é—´وˆ³و ¼ه¼ڈو­£ç،®
-        df['timestamps'] = pd.to_datetime(df['timestamps'])
-        df = df.sort_values('timestamps').reset_index(drop=True)
-
-        # و·»هٹ è‚،ç¥¨ن»£ç پهˆ—
-        df['stock_code'] = stock_code
-
-        print(f"âœ… وˆگهٹںèژ·هڈ– {len(df)} و‌،çœںه®‍و•°وچ®")
-        print(f"ًں“ˆ وœ€و–°و”¶ç›کن»·: {df['close'].iloc[-1]:.2f}ه…ƒ, و¶¨è·Œه¹…: {df['pct_chg'].iloc[-1]:.2f}%")
-        print(f"ًں“… و—¶é—´èŒƒه›´: {df['timestamps'].min()} هˆ° {df['timestamps'].max()}")
-
-        return df
-
-    except Exception as e:
-        print(f"â‌Œ AKShareو•°وچ®èژ·هڈ–ه¤±è´¥: {e}")
-        return None
-
-
-def get_stock_data_with_retry_all_history(stock_code="600580", retry_count=2):
-    """
-    ن¼کهŒ–çڑ„و•°وچ®èژ·هڈ–ه‡½و•° - ن¼که…ˆن½؟ç”¨çœںه®‍APIو•°وچ®
-    """
-    print(f"ًں”„ ه°‌è¯•èژ·هڈ–è‚،ç¥¨ {stock_code} çڑ„çœںه®‍هژ†هڈ²و•°وچ®...")
-
-    # ن¼که…ˆن½؟ç”¨AKShareèژ·هڈ–çœںه®‍و•°وچ®
-    df = fetch_real_stock_data(stock_code, "daily", "qfq")
-
-    if df is not None:
-        return df
-    else:
-        print("âڑ ï¸ڈ çœںه®‍و•°وچ®èژ·هڈ–ه¤±è´¥ï¼Œن½؟ç”¨هں؛ن؛ژçœںه®‍ن»·و ¼çڑ„و¨،و‹ںو•°وچ®...")
-        return create_realistic_fallback_data(stock_code)
-
-
-def create_realistic_fallback_data(stock_code="600580"):
-    """
-    هں؛ن؛ژçœںه®‍ن»·و ¼çڑ„ه¤‡ç”¨و•°وچ®ç”ںوˆگه‡½و•°
-    """
-    # هں؛ن؛ژçœںه®‍ه¸‚هœ؛ن»·و ¼çڑ„هڈ‚è€ƒو•°وچ®
-    real_stock_references = {
-        '600580': {'name': 'هچ§é¾™ç”µé©±', 'current_price': 15.20, 'range': (12.0, 20.0)},
-        '300207': {'name': 'و¬£و—؛è¾¾', 'current_price': 33.79, 'range': (28.0, 38.0)},
-        '300418': {'name': 'وک†ن»‘ن¸‡ç»´', 'current_price': 48.59, 'range': (40.0, 55.0)},
-        '002354': {'name': 'ه¤©ه¨±و•°ç§‘', 'current_price': 15.20, 'range': (12.0, 20.0)},
-        '000001': {'name': 'ه¹³ه®‰é“¶è،Œ', 'current_price': 12.50, 'range': (10.0, 16.0)},
-        '600036': {'name': 'و‹›ه•†é“¶è،Œ', 'current_price': 35.80, 'range': (30.0, 42.0)},
-    }
-
-    stock_info = real_stock_references.get(stock_code, {
-        'name': 'وœھçں¥è‚،ç¥¨',
-        'current_price': 20.0,
-        'range': (15.0, 25.0)
-    })
-
-    # ç”ںوˆگوœ€è؟‘1ه¹´çڑ„ن؛¤وک“و—¥و•°وچ®
-    end_date = datetime.now()
-    start_date = end_date - timedelta(days=365)
-    dates = pd.bdate_range(start=start_date, end=end_date, freq='B')
-
-    # ç”ںوˆگهں؛ن؛ژçœںه®‍ن»·و ¼çڑ„ن»·و ¼ه؛ڈهˆ—
-    np.random.seed(42)
-    n_points = len(dates)
-
-    # ن»ژه½“ه‰چن»·و ¼هڈچهگ‘ç”ںوˆگهژ†هڈ²ن»·و ¼
-    current_price = stock_info['current_price']
-    min_price, max_price = stock_info['range']
-
-    # هڈچهگ‘ç”ںوˆگن»·و ¼ه؛ڈهˆ—
-    prices = [current_price]
-    for i in range(1, n_points):
-        volatility = 0.02
-        historical_return = np.random.normal(-0.0002, volatility)
-
-        prev_price = prices[0] * (1 + historical_return)
-        prev_price = max(min_price * 0.9, min(max_price * 1.1, prev_price))
-        prices.insert(0, prev_price)
-
-    # ç”ںوˆگOHLCو•°وچ®
-    stock_data = []
-    for i, date in enumerate(dates):
-        close_price = prices[i]
-
-        daily_volatility = abs(np.random.normal(0, 0.015))
-        open_price = close_price * (1 + np.random.normal(0, 0.005))
-        high_price = max(open_price, close_price) * (1 + daily_volatility)
-        low_price = min(open_price, close_price) * (1 - daily_volatility)
-
-        high_price = max(open_price, close_price, low_price, high_price)
-        low_price = min(open_price, close_price, high_price, low_price)
-
-        volume = int(abs(np.random.normal(1500000, 400000)))
-        amount = volume * close_price
-
-        if i > 0:
-            pct_chg = ((close_price - prices[i - 1]) / prices[i - 1]) * 100
-            change_amount = close_price - prices[i - 1]
-        else:
-            pct_chg = 0
-            change_amount = 0
-
-        stock_data.append({
-            'timestamps': date,
-            'stock_code': stock_code,
-            'open': round(open_price, 2),
-            'close': round(close_price, 2),
-            'high': round(high_price, 2),
-            'low': round(low_price, 2),
-            'volume': volume,
-            'amount': round(amount, 2),
-            'amplitude': round(((high_price - low_price) / open_price) * 100, 2),
-            'pct_chg': round(pct_chg, 2),
-            'change_amount': round(change_amount, 2),
-            'turnover': round(np.random.uniform(3.0, 8.0), 2)
-        })
-
-    df = pd.DataFrame(stock_data)
-    print(f"âœ… ه·²ç”ںوˆگهں؛ن؛ژçœںه®‍ن»·و ¼çڑ„ه¤‡ç”¨و•°وچ® {len(df)} و‌،")
-    return df
-
-
-def save_all_history_stock_data(df, stock_code, save_dir):
-    """
-    ن؟‌ه­کè‚،ç¥¨و•°وچ®هˆ°وŒ‡ه®ڑç›®ه½•
-    """
-    if df is not None and not df.empty:
-        os.makedirs(save_dir, exist_ok=True)
-        csv_file = os.path.join(save_dir, f"{stock_code}_stock_data.csv")
-        df_reset = df.reset_index()
-        df_reset.to_csv(csv_file, encoding='utf-8-sig', index=False)
-        print(f"ًں“پ è‚،ç¥¨و•°وچ®ه·²ن؟‌ه­ک: {csv_file}")
-        return True
-    return False
-
-
-def get_stock_data(stock_code, data_dir):
-    """
-    èژ·هڈ–è‚،ç¥¨و•°وچ®ï¼Œه¦‚و‍œو•°وچ®و–‡ن»¶ن¸چه­کهœ¨هˆ™ن»ژAPIèژ·هڈ–çœںه®‍و•°وچ®
-    """
-    csv_file_path = os.path.join(data_dir, f"{stock_code}_stock_data.csv")
-
-    if os.path.exists(csv_file_path):
-        print(f"ًں“پ ن½؟ç”¨çژ°وœ‰و•°وچ®و–‡ن»¶: {csv_file_path}")
-        return True, csv_file_path
-    else:
-        print(f"ًں“، و•°وچ®و–‡ن»¶ن¸چه­کهœ¨ï¼Œن»ژAPIèژ·هڈ–çœںه®‍و•°وچ®...")
-        df = get_stock_data_with_retry_all_history(stock_code)
-
-        if df is not None and not df.empty:
-            save_all_history_stock_data(df, stock_code, data_dir)
-            return True, csv_file_path
-        else:
-            print(f"â‌Œ و— و³•èژ·هڈ–è‚،ç¥¨و•°وچ®")
-            return False, None
-
-
-def prepare_stock_data(csv_file_path, stock_code, history_years=1):
-    """
-    ه‡†ه¤‡è‚،ç¥¨و•°وچ®ï¼Œè½¬وچ¢ن¸؛Kronosو¨،ه‍‹éœ€è¦پçڑ„و ¼ه¼ڈ
-    """
-    print(f"و­£هœ¨هٹ è½½ه’Œé¢„ه¤„çگ†è‚،ç¥¨ {stock_code} و•°وچ®...")
-
-    # è¯»هڈ–CSVو–‡ن»¶
-    df = pd.read_csv(csv_file_path, encoding='utf-8-sig')
-
-    # و ‡ه‡†هŒ–هˆ—هگچ
-    column_mapping = {
-        'و—¥وœں': 'timestamps',
-        'ه¼€ç›کن»·': 'open',
-        'وœ€é«کن»·': 'high',
-        'وœ€ن½ژن»·': 'low',
-        'و”¶ç›کن»·': 'close',
-        'وˆگن؛¤é‡ڈ': 'volume',
-        'وˆگن؛¤é¢‌': 'amount',
-        'ه¼€ç›ک': 'open',
-        'و”¶ç›ک': 'close',
-        'وœ€é«ک': 'high',
-        'وœ€ن½ژ': 'low'
-    }
-
-    actual_mapping = {k: v for k, v in column_mapping.items() if k in df.columns}
-    df = df.rename(columns=actual_mapping)
-
-    # ç،®ن؟‌و—¶é—´وˆ³هˆ—ه­کهœ¨ه¹¶è½¬وچ¢ن¸؛datetimeو ¼ه¼ڈ
-    if 'timestamps' not in df.columns:
-        if df.index.name == 'و—¥وœں':
-            df = df.reset_index()
-            df = df.rename(columns={'و—¥وœں': 'timestamps'})
-
-    df['timestamps'] = pd.to_datetime(df['timestamps'])
-    df = df.sort_values('timestamps').reset_index(drop=True)
-
-    # و ¹وچ®هژ†هڈ²ه¹´é™گç­›é€‰و•°وچ®
-    if history_years > 0:
-        cutoff_date = datetime.now() - timedelta(days=history_years * 365)
-        original_count = len(df)
-        df = df[df['timestamps'] >= cutoff_date]
-        print(f"ًں“… ن½؟ç”¨وœ€è؟‘ {history_years} ه¹´و•°وچ®: {len(df)} و‌،è®°ه½• (ن»ژ {original_count} و‌،ن¸­ç­›é€‰)")
-
-    # و•°وچ®éھŒè¯پ
-    print(f"ًں”چ و•°وچ®éھŒè¯پ - وœ€è؟‘5ن¸ھن؛¤وک“و—¥و”¶ç›کن»·:")
-    recent_prices = df[['timestamps', 'close']].tail()
-    for _, row in recent_prices.iterrows():
-        print(f"  {row['timestamps'].strftime('%Y-%m-%d')}: {row['close']:.2f}ه…ƒ")
-
-    current_price = df['close'].iloc[-1]
-    print(f"âœ… و•°وچ®هٹ è½½ه®Œوˆگï¼Œه…± {len(df)} و‌،è®°ه½•")
-    print(f"و—¶é—´èŒƒه›´: {df['timestamps'].min()} هˆ° {df['timestamps'].max()}")
-    print(f"ن»·و ¼èŒƒه›´: {df['close'].min():.2f} - {df['close'].max():.2f}")
-    print(f"ه½“ه‰چن»·و ¼: {current_price:.2f}ه…ƒ")
-
-    return df
-
-
-def calculate_prediction_parameters(df, target_days=60):
-    """
-    و ¹وچ®ç›®و ‡é¢„وµ‹ه¤©و•°è®،ç®—هگˆé€‚çڑ„هڈ‚و•°
-    """
-    # è®،ç®—ه¹³ه‌‡ن؛¤وک“و—¥و•°é‡ڈ
-    total_days = (df['timestamps'].max() - df['timestamps'].min()).days
-    trading_days = len(df)
-    trading_ratio = trading_days / total_days if total_days > 0 else 0.7
-
-    # è®،ç®—ç›®و ‡é¢„وµ‹çڑ„ن؛¤وک“و—¥و•°é‡ڈ
-    pred_trading_days = int(target_days * trading_ratio)
-
-    # è®¾ç½®ه›‍çœ‹وœںو•°
-    max_lookback = int(len(df) * 0.7)
-    lookback = min(pred_trading_days * 3, max_lookback, len(df) - pred_trading_days)
-    pred_len = min(pred_trading_days, len(df) - lookback)
-
-    # ç،®ن؟‌هڈ‚و•°هœ¨هگˆçگ†èŒƒه›´ه†…
-    lookback = max(100, min(lookback, 400))
-    pred_len = max(20, min(pred_len, 120))
-
-    print(f"ًں“ٹ هڈ‚و•°è®،ç®—:")
-    print(f"  ç›®و ‡é¢„وµ‹ه¤©و•°: {target_days} ه¤©ï¼ˆè‡ھç„¶و—¥ï¼‰")
-    print(f"  é¢„è®،ن؛¤وک“و—¥و•°é‡ڈ: {pred_trading_days} ه¤©")
-    print(f"  ه›‍çœ‹وœںو•° (lookback): {lookback}")
-    print(f"  é¢„وµ‹وœںو•° (pred_len): {pred_len}")
-
-    return lookback, pred_len
-
-
-def generate_trading_dates_only(last_date, pred_len):
-    """
-    ًںژ¯ ن؟®ه¤چç‰ˆï¼ڑهڈھç”ںوˆگن؛¤وک“و—¥ï¼Œوژ’é™¤ه‘¨وœ«ه’Œو³•ه®ڑèٹ‚هپ‡و—¥
-    """
-    # 2025ه¹´و³•ه®ڑèٹ‚هپ‡و—¥ه®‰وژ’ï¼ˆن؟®و­£ç‰ˆï¼‰
-    holidays_2025 = [
-        '2025-01-01',  # ه…ƒو—¦
-        '2025-01-27', '2025-01-28', '2025-01-29', '2025-01-30', '2025-01-31', '2025-02-01', '2025-02-02',  # وک¥èٹ‚
-        '2025-04-04', '2025-04-05', '2025-04-06',  # و¸…وکژ
-        '2025-05-01', '2025-05-02', '2025-05-03',  # هٹ³هٹ¨èٹ‚
-        '2025-06-08', '2025-06-09', '2025-06-10',  # ç«¯هچˆ
-        '2025-10-01', '2025-10-02', '2025-10-03', '2025-10-04', '2025-10-05', '2025-10-06', '2025-10-07',  # ه›½ه؛†èٹ‚
-    ]
-
-    holidays = [datetime.strptime(date, '%Y-%m-%d').date() for date in holidays_2025]
-
-    trading_dates = []
-    current_date = last_date + timedelta(days=1)
-
-    while len(trading_dates) < pred_len:
-        # وژ’é™¤ه‘¨وœ«ه’Œèٹ‚هپ‡و—¥
-        if current_date.weekday() < 5 and current_date.date() not in holidays:
-            trading_dates.append(current_date)
-        current_date += timedelta(days=1)
-
-    print(f"ًں“… ç”ںوˆگçڑ„ç؛¯ن؛¤وک“و—¥: ه…± {len(trading_dates)} ه¤©")
-    if trading_dates:
-        print(f"   èµ·ه§‹: {trading_dates[0].strftime('%Y-%m-%d')}")
-        print(f"   ç»“و‌ں: {trading_dates[-1].strftime('%Y-%m-%d')}")
-
-    return trading_dates
-
-
-def calculate_optimal_interval(min_val, max_val):
-    """
-    è®،ç®—وœ€ن¼کçڑ„Yè½´هˆ»ه؛¦é—´éڑ”
-    """
-    range_val = max_val - min_val
-    if range_val <= 0:
-        return 1.0
-
-    if range_val < 1:
-        interval = 0.1
-    elif range_val < 5:
-        interval = 0.5
-    elif range_val < 10:
-        interval = 1.0
-    elif range_val < 20:
-        interval = 2.0
-    elif range_val < 50:
-        interval = 5.0
-    elif range_val < 100:
-        interval = 10.0
-    elif range_val < 200:
-        interval = 20.0
-    elif range_val < 500:
-        interval = 50.0
-    else:
-        interval = 100.0
-
-    return interval
-
-
-# ==================== ه¢‍ه¼؛ç‰ˆه¸‚هœ؛ه› ç´ هˆ†و‍گه™¨ ====================
-class EnhancedMarketFactorAnalyzer:
-    """ه¢‍ه¼؛ç‰ˆه¸‚هœ؛ه› ç´ هˆ†و‍گه™¨ - و•´هگˆو›´ه¤ڑç»´ه؛¦çڑ„ه¸‚هœ؛ه› ç´ """
-
-    def __init__(self):
-        self.market_data = {}
-        self.sector_data = {}
-        self.macro_factors = {}
-        self.policy_factors = {}
-
-    def analyze_market_trend(self, index_codes=["000001", "399001"]):
-        """
-        هˆ†و‍گه¤§ç›کè¶‹هٹ؟ - ه¤ڑوŒ‡و•°ç»¼هگˆهˆ†و‍گ
-        """
-        try:
-            print(f"ًں“ٹ ç»¼هگˆهˆ†و‍گه¤§ç›کè¶‹هٹ؟...")
-
-            market_analysis = {}
-
-            for index_code in index_codes:
-                index_name = "ن¸ٹè¯پوŒ‡و•°" if index_code == "000001" else "و·±è¯پوˆگوŒ‡"
-                print(f"  هˆ†و‍گ{index_name}({index_code})...")
-
-                # èژ·هڈ–وŒ‡و•°و•°وچ®
-                index_df = ak.stock_zh_index_hist(symbol=index_code, period="daily")
-
-                if index_df is None or index_df.empty:
-                    print(f"  â‌Œ و— و³•èژ·هڈ–{index_name}و•°وچ®")
-                    continue
-
-                # é‡چه‘½هگچهˆ—
-                index_df = index_df.rename(columns={
-                    'و—¥وœں': 'date', 'و”¶ç›ک': 'close', 'ه¼€ç›ک': 'open',
-                    'وœ€é«ک': 'high', 'وœ€ن½ژ': 'low', 'وˆگن؛¤é‡ڈ': 'volume'
-                })
-                index_df['date'] = pd.to_datetime(index_df['date'])
-                index_df = index_df.sort_values('date').reset_index(drop=True)
-
-                # è®،ç®—وٹ€وœ¯وŒ‡و ‡
-                index_df['ma5'] = index_df['close'].rolling(5).mean()
-                index_df['ma20'] = index_df['close'].rolling(20).mean()
-                index_df['ma60'] = index_df['close'].rolling(60).mean()
-                index_df['vol_ma5'] = index_df['volume'].rolling(5).mean()
-
-                # وٹ€وœ¯هˆ†و‍گ
-                current_data = index_df.iloc[-1]
-                prev_data = index_df.iloc[-2]
-
-                # ه‌‡ç؛؟ه¤ڑه¤´وژ’هˆ—هˆ¤و–­
-                ma_condition = (current_data['ma5'] > current_data['ma20'] > current_data['ma60'])
-
-                # ن»·و ¼ç«™هœ¨20و—¥ه‌‡ç؛؟ن»¥ن¸ٹ
-                price_above_ma20 = current_data['close'] > current_data['ma20']
-
-                # وˆگن؛¤é‡ڈé…چهگˆ
-                volume_condition = current_data['volume'] > current_data['vol_ma5'] * 0.8
-
-                # è¶‹هٹ؟ه¼؛ه؛¦
-                trend_strength = self._calculate_trend_strength(index_df)
-
-                is_main_uptrend = ma_condition and price_above_ma20 and trend_strength > 0.6
-
-                market_analysis[index_name] = {
-                    'is_main_uptrend': is_main_uptrend,
-                    'trend_strength': trend_strength,
-                    'current_close': current_data['close'],
-                    'price_change_pct': ((current_data['close'] - prev_data['close']) / prev_data['close']) * 100,
-                    'market_status': 'ن¸»هچ‡وµھ' if is_main_uptrend else 'éœ‡èچ،è°ƒو•´'
-                }
-
-            # ç»¼هگˆهˆ¤و–­
-            if market_analysis:
-                avg_trend_strength = np.mean([data['trend_strength'] for data in market_analysis.values()])
-                uptrend_count = sum(1 for data in market_analysis.values() if data['is_main_uptrend'])
-                overall_uptrend = uptrend_count >= len(market_analysis) * 0.5
-
-                final_analysis = {
-                    'overall_is_main_uptrend': overall_uptrend,
-                    'overall_trend_strength': avg_trend_strength,
-                    'detailed_analysis': market_analysis,
-                    'market_status': 'ن¸»هچ‡وµھ' if overall_uptrend else 'éœ‡èچ،è°ƒو•´'
-                }
-
-                print(f"âœ… ه¤§ç›کهˆ†و‍گه®Œوˆگ: {final_analysis['market_status']}, ç»¼هگˆè¶‹هٹ؟ه¼؛ه؛¦: {avg_trend_strength:.2f}")
-                return final_analysis
-
-            return self._get_default_market_analysis()
-
-        except Exception as e:
-            print(f"â‌Œ ه¤§ç›کهˆ†و‍گé”™è¯¯: {e}")
-            return self._get_default_market_analysis()
-
-    def analyze_sector_resonance(self, stock_code):
-        """
-        هˆ†و‍گو‌؟ه‌—ه…±وŒ¯و•ˆه؛” - ه¢‍ه¼؛ç‰ˆè،Œن¸ڑهˆ†و‍گ
-        """
-        try:
-            print(f"ًں”„ هˆ†و‍گو‌؟ه‌—ه…±وŒ¯و•ˆه؛”...")
-
-            # èژ·هڈ–è‚،ç¥¨و‰€ه±‍è،Œن¸ڑه’Œو¦‚ه؟µ
-            industry = "وœھçں¥"
-            concepts = []
-
-            try:
-                stock_info = ak.stock_individual_info_em(symbol=stock_code)
-                if not stock_info.empty and 'value' in stock_info.columns:
-                    industry_row = stock_info[stock_info['item'] == 'è،Œن¸ڑ']
-                    if not industry_row.empty:
-                        industry = industry_row['value'].iloc[0]
-            except:
-                pass
-
-            # çƒ­é—¨و‌؟ه‌—ه’Œو¦‚ه؟µوک ه°„
-            hot_sectors = {
-                'وœ؛ه™¨ن؛؛': {'momentum': 0.85, 'limit_up_stocks': 18, 'active': True,
-                           'description': 'ن؛؛ه½¢وœ؛ه™¨ن؛؛م€په·¥ن¸ڑè‡ھهٹ¨هŒ–'},
-                'هچٹه¯¼ن½“': {'momentum': 0.8, 'limit_up_stocks': 15, 'active': True, 'description': 'èٹ¯ç‰‡ه›½ن؛§و›؟ن»£'},
-                'ن؛؛ه·¥و™؛èƒ½': {'momentum': 0.75, 'limit_up_stocks': 12, 'active': True, 'description': 'AIه¤§و¨،ه‍‹م€پç®—هٹ›'},
-                'ن½ژç©؛ç»ڈوµژ': {'momentum': 0.7, 'limit_up_stocks': 10, 'active': True, 'description': 'و— ن؛؛وœ؛م€پeVTOL'},
-                'و–°èƒ½و؛گ': {'momentum': 0.6, 'limit_up_stocks': 8, 'active': True, 'description': 'ه…‰ن¼ڈم€په‚¨èƒ½'},
-                'هŒ»èچ¯': {'momentum': 0.5, 'limit_up_stocks': 5, 'active': False, 'description': 'هˆ›و–°èچ¯'}
-            }
-
-            # هˆ¤و–­ه½“ه‰چè‚،ç¥¨و‰€ه±‍çƒ­é—¨و‌؟ه‌—
-            matched_sectors = []
-            for sector, data in hot_sectors.items():
-                if (sector in industry or
-                        (stock_code == '600580' and sector in ['وœ؛ه™¨ن؛؛', 'ن½ژç©؛ç»ڈوµژ']) or  # هچ§é¾™ç”µé©±ç‰¹و®ٹه¤„çگ†
-                        (stock_code == '300207' and sector in ['و–°èƒ½و؛گ'])):
-                    matched_sectors.append({
-                        'sector': sector,
-                        'momentum': data['momentum'],
-                        'limit_up_stocks': data['limit_up_stocks'],
-                        'is_active': data['active'],
-                        'description': data['description']
-                    })
-
-            # è®،ç®—ç»¼هگˆه…±وŒ¯هˆ†و•°
-            if matched_sectors:
-                resonance_score = np.mean([sector['momentum'] for sector in matched_sectors])
-                is_sector_hot = any(sector['is_active'] for sector in matched_sectors)
-                main_sector = max(matched_sectors, key=lambda x: x['momentum'])
-            else:
-                resonance_score = 0.5
-                is_sector_hot = False
-                main_sector = {'sector': 'ن¼ ç»ںè،Œن¸ڑ', 'momentum': 0.5, 'description': 'و— çƒ­é—¨و¦‚ه؟µ'}
-
-            analysis = {
-                'industry': industry,
-                'matched_sectors': matched_sectors,
-                'main_sector': main_sector,
-                'is_sector_hot': is_sector_hot,
-                'resonance_score': resonance_score,
-                'sector_count': len(matched_sectors)
-            }
-
-            print(f"âœ… و‌؟ه‌—هˆ†و‍گه®Œوˆگ: {industry}, هŒ¹é…چ{len(matched_sectors)}ن¸ھçƒ­é—¨و‌؟ه‌—, ه…±وŒ¯هˆ†و•°: {resonance_score:.2f}")
-            return analysis
-
-        except Exception as e:
-            print(f"â‌Œ و‌؟ه‌—هˆ†و‍گé”™è¯¯: {e}")
-            return self._get_default_sector_analysis()
-
-    def analyze_macro_factors(self):
-        """
-        هˆ†و‍گه®ڈè§‚ه› ç´  - ç»“هگˆه›½ه†…ه¤–و”؟ç­–
-        """
-        try:
-            print(f"ًںŒچ هˆ†و‍گه®ڈè§‚ه› ç´ ...")
-
-            # ç¾ژه›½é™چوپ¯ه‘¨وœںهˆ†و‍گ - هں؛ن؛ژوœ€و–°ن؟،وپ¯
-            us_rate_analysis = {
-                'current_rate': 4.25,  # èپ”é‚¦هں؛é‡‘هˆ©çژ‡ç›®و ‡هŒ؛é—´4.00%-4.25%
-                'trend': 'é™چوپ¯ه‘¨وœں',
-                'recent_cut': '2025ه¹´9وœˆé™چوپ¯25ن¸ھهں؛ç‚¹',
-                'expected_cuts_2025': 2,  # ه¸‚هœ؛é¢„وœں2025ه¹´è؟کوœ‰ن¸¤و¬،é™چوپ¯
-                'expected_cuts_2026': 2,
-                'impact_on_emerging_markets': 'positive',
-                'usd_index_support': 95.0,  # ç¾ژه…ƒوŒ‡و•°çں­وœںو”¯و’‘ن½چ
-                'analysis': 'ç¾ژèپ”ه‚¨ه¼€هگ¯ه®½و‌¾ه‘¨وœںï¼Œهˆ©ه¥½ه…¨çگƒوµپهٹ¨و€§'
-            }
-
-            # ه›½ه†…و”؟ç­–ه› ç´  - هں؛ن؛ژوœ€و–°و”؟ç­–
-            domestic_policy = {
-                'monetary_policy': 'ç¨³هپ¥هپڈو‌¾',
-                'fiscal_policy': 'ç§¯و‍پè´¢و”؟',
-                'market_liquidity': 'هگˆçگ†ه……è£•',
-                'industrial_policy': 'è®¾ه¤‡و›´و–°م€پن»¥و—§وچ¢و–°',  # ه¤§è§„و¨،è®¾ه¤‡و›´و–°و”؟ç­–
-                'employment_policy': 'ç¨³ه°±ن¸ڑو”؟ç­–هٹ هٹ›',  # ه›½هٹ،é™¢ç¨³ه°±ن¸ڑو”؟ç­–
-                'analysis': 'و”؟ç­–ç»„هگˆو‹³هڈ‘هٹ›ï¼Œç»ڈوµژç¨³ن¸­هگ‘ه¥½'
-            }
-
-            # è،Œن¸ڑو”؟ç­–و”¯وŒپ
-            industry_policy = {
-                'robot_policy': 'وœ؛ه™¨ن؛؛ن؛§ن¸ڑو”؟ç­–و”¯وŒپ',
-                'chip_policy': 'ه›½ن؛§و›؟ن»£هٹ é€ںوژ¨è؟›',
-                'AI_policy': 'ن؛؛ه·¥و™؛èƒ½هڈ‘ه±•è§„هˆ’',
-                'low_altitude': 'ن½ژç©؛ç»ڈوµژهڈ‘ه±•è§„هˆ’'
-            }
-
-            macro_analysis = {
-                'us_rate_cycle': us_rate_analysis,
-                'domestic_policy': domestic_policy,
-                'industry_policy': industry_policy,
-                'global_liquidity_outlook': 'و”¹ه–„',
-                'overall_macro_score': 0.75  # ه®ڈè§‚çژ¯ه¢ƒو•´ن½“هپڈç§¯و‍پ
-            }
-
-            print(
-                f"âœ… ه®ڈè§‚هˆ†و‍گه®Œوˆگ: ç¾ژه›½{us_rate_analysis['trend']}, ه›½ه†…و”؟ç­–ç§¯و‍پ, ه®ڈè§‚è¯„هˆ†: {macro_analysis['overall_macro_score']:.2f}")
-            return macro_analysis
-
-        except Exception as e:
-            print(f"â‌Œ ه®ڈè§‚هˆ†و‍گé”™è¯¯: {e}")
-            return self._get_default_macro_analysis()
-
-    def analyze_company_fundamentals(self, stock_code):
-        """
-        هˆ†و‍گه…¬هڈ¸هں؛وœ¬é‌¢ - é’ˆه¯¹ç‰¹ه®ڑè‚،ç¥¨
-        """
-        try:
-            print(f"ًںڈ¢ هˆ†و‍گه…¬هڈ¸هں؛وœ¬é‌¢...")
-
-            # هچ§é¾™ç”µé©±ç‰¹و®ٹهˆ†و‍گ
-            if stock_code == '600580':
-                fundamentals = {
-                    'company_name': 'هچ§é¾™ç”µé©±',
-                    'business_areas': ['ه·¥ن¸ڑç”µوœ؛', 'وœ؛ه™¨ن؛؛ه…³é”®éƒ¨ن»¶', 'èˆھç©؛ç”µوœ؛', 'و–°èƒ½و؛گو±½è½¦é©±هٹ¨'],
-                    'recent_developments': [
-                        'ن¸ژو™؛ه…ƒوœ؛ه™¨ن؛؛ه®‍çژ°هڈŒهگ‘وŒپè‚،ï¼Œوژ¨è؟›ه…·è؛«و™؛èƒ½وœ؛ه™¨ن؛؛وٹ€وœ¯ç ”هڈ‘',
-                        'وˆگç«‹وµ™و±ںé¾™é£‍ç”µé©±ï¼Œن¸“و³¨èˆھç©؛ç”µوœ؛ن¸ڑهٹ،',
-                        'هڈ‘ه¸ƒAIه¤–éھ¨éھ¼وœ؛ه™¨ن؛؛هڈٹçپµه·§و‰‹',
-                        'ه¸ƒه±€é«کçˆ†هڈ‘ه…³èٹ‚و¨،ç»„م€پن¼؛وœچé©±هٹ¨ه™¨ç­‰ن؛؛ه½¢وœ؛ه™¨ن؛؛ه…³é”®éƒ¨ن»¶'
-                    ],
-                    'growth_drivers': [
-                        'è®¾ه¤‡و›´و–°و”؟ç­–وژ¨هٹ¨ه·¥ن¸ڑç”µوœ؛éœ€و±‚',
-                        'وœ؛ه™¨ن؛؛ن؛§ن¸ڑه؟«é€ںهڈ‘ه±•',
-                        'ن½ژç©؛ç»ڈوµژو”؟ç­–و”¯وŒپ',
-                        'ه‡؛وµ·وˆکç•¥هٹ é€ں'
-                    ],
-                    'risk_factors': [
-                        'وœ؛ه™¨ن؛؛ن¸ڑهٹ،èگ¥و”¶هچ و¯”ن»…2.71%ï¼Œهچ و¯”è¾ƒن½ژ',
-                        'ه·¥ن¸ڑéœ€و±‚و™¯و°”ه؛¦و³¢هٹ¨',
-                        'هژںو–™ن»·و ¼و³¢هٹ¨é£ژé™©'
-                    ],
-                    'investment_rating': 'ç§¯و‍په…³و³¨',
-                    'fundamental_score': 0.7
-                }
-            else:
-                # ه…¶ن»–è‚،ç¥¨çڑ„هں؛ç،€هˆ†و‍گ
-                fundamentals = {
-                    'company_name': 'وœھçں¥',
-                    'business_areas': [],
-                    'recent_developments': [],
-                    'growth_drivers': [],
-                    'risk_factors': [],
-                    'investment_rating': 'ن¸­و€§',
-                    'fundamental_score': 0.5
-                }
-
-            print(f"âœ… هں؛وœ¬é‌¢هˆ†و‍گه®Œوˆگ: {fundamentals['company_name']}, è¯„هˆ†: {fundamentals['fundamental_score']:.2f}")
-            return fundamentals
-
-        except Exception as e:
-            print(f"â‌Œ هں؛وœ¬é‌¢هˆ†و‍گé”™è¯¯: {e}")
-            return self._get_default_fundamental_analysis()
-
-    def _calculate_trend_strength(self, df):
-        """è®،ç®—è¶‹هٹ؟ه¼؛ه؛¦"""
-        if len(df) < 20:
-            return 0.5
-
-        ma_slope = (df['ma5'].iloc[-1] - df['ma5'].iloc[-20]) / df['ma5'].iloc[-20]
-        price_slope = (df['close'].iloc[-1] - df['close'].iloc[-20]) / df['close'].iloc[-20]
-
-        volume_trend = df['volume'].iloc[-5:].mean() / df['volume'].iloc[-10:-5].mean()
-
-        strength = (ma_slope * 0.4 + price_slope * 0.4 + min(volume_trend - 1, 0.2) * 0.2)
-        return max(0, min(1, strength * 10))
-
-    def _get_default_market_analysis(self):
-        return {
-            'overall_is_main_uptrend': False,
-            'overall_trend_strength': 0.5,
-            'market_status': 'وœھçں¥',
-            'detailed_analysis': {}
-        }
-
-    def _get_default_sector_analysis(self):
-        return {
-            'industry': 'وœھçں¥',
-            'matched_sectors': [],
-            'main_sector': {'sector': 'وœھçں¥', 'momentum': 0.5, 'description': ''},
-            'is_sector_hot': False,
-            'resonance_score': 0.5,
-            'sector_count': 0
-        }
-
-    def _get_default_macro_analysis(self):
-        return {
-            'us_rate_cycle': {'trend': 'وœھçں¥', 'expected_cuts_2025': 0},
-            'domestic_policy': {'monetary_policy': 'ن¸­و€§'},
-            'overall_macro_score': 0.5
-        }
-
-    def _get_default_fundamental_analysis(self):
-        return {
-            'company_name': 'وœھçں¥',
-            'business_areas': [],
-            'recent_developments': [],
-            'growth_drivers': [],
-            'risk_factors': [],
-            'investment_rating': 'ن¸­و€§',
-            'fundamental_score': 0.5
-        }
-
-
-# ==================== ن¼کهŒ–çڑ„é¢„وµ‹ه¹³و»‘ه‡½و•° ====================
-def smooth_prediction_results(prediction_df, historical_df, smooth_factor=0.3):
-    """
-    ًںژ¯ ن¼کهŒ–é¢„وµ‹ç»“و‍œçڑ„ه¹³و»‘ه¤„çگ†ï¼Œéپ؟ه…چه‰§çƒˆو³¢هٹ¨
-    """
-    print("ًں”„ ه؛”ç”¨é¢„وµ‹ç»“و‍œه¹³و»‘ه¤„çگ†...")
-
-    smoothed_df = prediction_df.copy()
-
-    # èژ·هڈ–هژ†هڈ²و•°وچ®çڑ„è¶‹هٹ؟
-    recent_trend = calculate_recent_trend(historical_df)
-
-    # ه¯¹ن»·و ¼ه؛ڈهˆ—è؟›è،Œه¹³و»‘
-    price_columns = ['close', 'open', 'high', 'low']
-    for col in price_columns:
-        if col in smoothed_df.columns:
-            original_values = smoothed_df[col].values
-
-            # ه؛”ç”¨ç§»هٹ¨ه¹³ه‌‡ه¹³و»‘
-            window_size = max(3, min(7, len(original_values) // 5))
-            smoothed_values = pd.Series(original_values).rolling(
-                window=window_size, center=True, min_periods=1
-            ).mean()
-
-            # ç»“هگˆهژ†هڈ²è¶‹هٹ؟è؟›è،Œه¾®è°ƒ
-            trend_adjusted = smoothed_values * (1 + recent_trend * smooth_factor)
-
-            smoothed_df[col] = trend_adjusted.values
-
-    # ه¯¹وˆگن؛¤é‡ڈè؟›è،Œهگˆçگ†è°ƒو•´
-    if 'volume' in smoothed_df.columns:
-        hist_volume_mean = historical_df['volume'].tail(20).mean()
-        current_volume = smoothed_df['volume'].values
-
-        # ن؟‌وŒپوˆگن؛¤é‡ڈهœ¨هگˆçگ†èŒƒه›´ه†…
-        volume_factor = 0.8 + 0.4 * np.random.random(len(current_volume))
-        adjusted_volume = current_volume * volume_factor
-
-        # ç،®ن؟‌وˆگن؛¤é‡ڈن¸چن¼ڑه¼‚ه¸¸و³¢هٹ¨
-        volume_std = historical_df['volume'].tail(50).std()
-        volume_min = hist_volume_mean * 0.3
-        volume_max = hist_volume_mean * 3.0
-
-        smoothed_df['volume'] = np.clip(adjusted_volume, volume_min, volume_max)
-
-    print("âœ… é¢„وµ‹ç»“و‍œه¹³و»‘ه®Œوˆگ")
-    return smoothed_df
-
-
-def calculate_recent_trend(historical_df, lookback_days=20):
-    """
-    è®،ç®—è؟‘وœںن»·و ¼è¶‹هٹ؟
-    """
-    if len(historical_df) < lookback_days:
-        lookback_days = len(historical_df)
-
-    recent_prices = historical_df['close'].tail(lookback_days).values
-    if len(recent_prices) < 2:
-        return 0
-
-    # è®،ç®—ç؛؟و€§ه›‍ه½’و–œçژ‡ن½œن¸؛è¶‹هٹ؟
-    x = np.arange(len(recent_prices))
-    slope = np.polyfit(x, recent_prices, 1)[0]
-
-    # ه½’ن¸€هŒ–ن¸؛è¶‹هٹ؟ه¼؛ه؛¦ (-1 هˆ° 1)
-    price_range = np.ptp(recent_prices)
-    if price_range > 0:
-        trend_strength = slope / price_range * len(recent_prices)
-    else:
-        trend_strength = 0
-
-    return np.clip(trend_strength, -0.1, 0.1)  # é™گهˆ¶è¶‹هٹ؟ه¼؛ه؛¦
-
-
-def apply_post_holiday_adjustment(prediction_df, future_dates, holiday_periods):
-    """
-    ًںژ¯ ن؟®ه¤چç‰ˆï¼ڑه؛”ç”¨èٹ‚هگژè°ƒو•´ï¼Œéپ؟ه…چه›½ه؛†هگژه¼‚ه¸¸ن¸‹è·Œ
-    """
-    print("ًں”„ ه؛”ç”¨èٹ‚هگژو—¥هژ†و•ˆه؛”è°ƒو•´...")
-
-    adjusted_df = prediction_df.copy()
-
-    for holiday in holiday_periods:
-        holiday_start = pd.Timestamp(holiday['start'])
-        holiday_end = pd.Timestamp(holiday['end'])
-        adjustment_days = holiday['adjustment_days']
-        effect_strength = holiday['effect_strength']
-
-        # è®،ç®—è°ƒو•´وœںç»“و‌ںو—¥وœں
-        adjustment_end = holiday_end + timedelta(days=adjustment_days)
-
-        # و‰¾هˆ°هœ¨èٹ‚هگژè°ƒو•´وœںه†…çڑ„و—¥وœںç´¢ه¼•
-        post_holiday_indices = []
-        for i, date in enumerate(future_dates):
-            if holiday_end <= date < adjustment_end:
-                post_holiday_indices.append(i)
-
-        # ه؛”ç”¨èٹ‚هگژو•ˆه؛”è°ƒو•´
-        if post_holiday_indices:
-            for col in ['close', 'open', 'high', 'low']:
-                if col in adjusted_df.columns:
-                    for idx in post_holiday_indices:
-                        adjusted_df.iloc[idx][col] = adjusted_df.iloc[idx][col] * (1 + effect_strength)
-
-    print("âœ… èٹ‚هگژè°ƒو•´ه®Œوˆگ")
-    return adjusted_df
-
-
-# ==================== ن»·و ¼هگˆçگ†و€§و£€وں¥ه‡½و•° ====================
-def validate_prediction_results(historical_df, prediction_df, max_price_change=0.3):
-    """
-    ًںژ¯ éھŒè¯پé¢„وµ‹ç»“و‍œçڑ„هگˆçگ†و€§ï¼Œéپ؟ه…چه¼‚ه¸¸ن»·و ¼و³¢هٹ¨
-    """
-    print("ًں”چ éھŒè¯پé¢„وµ‹ç»“و‍œهگˆçگ†و€§...")
-
-    validated_df = prediction_df.copy()
-    current_price = historical_df['close'].iloc[-1]
-
-    # و£€وں¥ن»·و ¼هˆ—çڑ„هگˆçگ†و€§
-    price_columns = ['close', 'open', 'high', 'low']
-
-    for col in price_columns:
-        if col in validated_df.columns:
-            # è®،ç®—وœ€ه¤§ه…پè®¸çڑ„ن»·و ¼هڈکهŒ–èŒƒه›´
-            max_allowed_change = current_price * max_price_change
-
-            # و£€وں¥و¯ڈن¸ھé¢„وµ‹ن»·و ¼
-            for i in range(len(validated_df)):
-                predicted_price = validated_df[col].iloc[i]
-
-                # ه¦‚و‍œé¢„وµ‹ن»·و ¼è¶…ه‡؛هگˆçگ†èŒƒه›´ï¼Œè؟›è،Œن؟®و­£
-                if abs(predicted_price - current_price) > max_allowed_change:
-                    # هں؛ن؛ژهژ†هڈ²و³¢هٹ¨çژ‡è؟›è،Œن؟®و­£
-                    correction_factor = 0.8 + 0.4 * np.random.random()
-                    corrected_price = current_price * (1 + (predicted_price / current_price - 1) * correction_factor)
-                    validated_df.iloc[i][col] = corrected_price
-
-                    print(f"âڑ ï¸ڈ  ن؟®و­£ه¼‚ه¸¸{col}ن»·و ¼: {predicted_price:.2f} -> {corrected_price:.2f}")
-
-    print("âœ… é¢„وµ‹ç»“و‍œéھŒè¯په®Œوˆگ")
-    return validated_df
-
-
-# ==================== GUIç‰ˆوœ¬é¢„وµ‹ه‡½و•° ====================
-def run_comprehensive_prediction_gui(stock_code, stock_name, data_dir, pred_days, output_dir, history_years=1,
-                                     progress_callback=None, result_callback=None):
-    """
-    GUIç‰ˆوœ¬çڑ„é¢„وµ‹ه‡½و•°
-    """
-
-    def update_progress(message):
-        if progress_callback:
-            progress_callback(message)
-        print(message)
-
-    def update_result(message):
-        if result_callback:
-            result_callback(message)
-        print(message)
-
-    try:
-        # هˆ‌ه§‹هŒ–ه¸‚هœ؛هˆ†و‍گه™¨
-        market_analyzer = EnhancedMarketFactorAnalyzer()
-
-        update_progress(f"ًںژ¯ ه¼€ه§‹ {stock_name}({stock_code}) é¢„وµ‹وµپç¨‹")
-        update_progress("=" * 50)
-
-        # 1. èژ·هڈ–و•°وچ®
-        update_progress("\nو­¥éھ¤1: èژ·هڈ–è‚،ç¥¨و•°وچ®...")
-        success, csv_file_path = get_stock_data(stock_code, data_dir)
-        if not success:
-            update_result("â‌Œ و— و³•èژ·هڈ–è‚،ç¥¨و•°وچ®ï¼Œé¢„وµ‹ç»ˆو­¢")
-            return False, "و— و³•èژ·هڈ–è‚،ç¥¨و•°وچ®"
-
-        # 2. هٹ è½½و¨،ه‍‹ه’Œهˆ†è¯چه™¨
-        update_progress("\nو­¥éھ¤2: هٹ è½½Kronosو¨،ه‍‹ه’Œهˆ†è¯چه™¨...")
-        try:
-            tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base")
-            model = Kronos.from_pretrained("NeoQuasar/Kronos-base")
-            update_progress("âœ… و¨،ه‍‹هٹ è½½ه®Œوˆگ - ن½؟ç”¨Kronos-baseو¨،ه‍‹")
-        except Exception as e:
-            error_msg = f"â‌Œ و¨،ه‍‹هٹ è½½ه¤±è´¥: {e}"
-            update_result(error_msg)
-            update_progress("âڑ ï¸ڈ é¢„وµ‹هٹںèƒ½ن¸چهڈ¯ç”¨ï¼Œè¯·و£€وں¥و¨،ه‍‹ه®‰è£…")
-            return False, error_msg
-
-        # 3. ه®‍ن¾‹هŒ–é¢„وµ‹ه™¨
-        update_progress("و­¥éھ¤3: هˆ‌ه§‹هŒ–é¢„وµ‹ه™¨...")
-        predictor = KronosPredictor(model, tokenizer, device="cuda:0", max_context=512)
-        update_progress("âœ… é¢„وµ‹ه™¨هˆ‌ه§‹هŒ–ه®Œوˆگ")
-
-        # 4. ه‡†ه¤‡و•°وچ®
-        update_progress("و­¥éھ¤4: ه‡†ه¤‡è‚،ç¥¨و•°وچ®...")
-        df = prepare_stock_data(csv_file_path, stock_code, history_years)
-
-        # 5. è®،ç®—é¢„وµ‹هڈ‚و•°
-        update_progress("و­¥éھ¤5: è®،ç®—é¢„وµ‹هڈ‚و•°...")
-        lookback, pred_len = calculate_prediction_parameters(df, target_days=pred_days)
-
-        if pred_len <= 0:
-            update_result("â‌Œ و•°وچ®é‡ڈن¸چè¶³ï¼Œو— و³•è؟›è،Œé¢„وµ‹")
-            return False, "و•°وچ®é‡ڈن¸چè¶³"
-
-        update_progress(f"âœ… وœ€ç»ˆهڈ‚و•° - ه›‍çœ‹وœں: {lookback}, é¢„وµ‹وœں: {pred_len}")
-
-        # 6. ه‡†ه¤‡è¾“ه…¥و•°وچ®
-        update_progress("و­¥éھ¤6: ه‡†ه¤‡è¾“ه…¥و•°وچ®...")
-        x_df = df.loc[-lookback:, ['open', 'high', 'low', 'close', 'volume', 'amount']].reset_index(drop=True)
-        x_timestamp = df.loc[-lookback:, 'timestamps'].reset_index(drop=True)
-
-        # ç”ںوˆگوœھو‌¥و—¥وœں - ًںژ¯ ن؟®ه¤چï¼ڑهڈھç”ںوˆگن؛¤وک“و—¥
-        last_historical_date = df['timestamps'].iloc[-1]
-        future_dates = generate_trading_dates_only(last_historical_date, pred_len)
-
-        if len(future_dates) < pred_len:
-            update_progress(f"âڑ ï¸ڈ è­¦ه‘ٹï¼ڑهڈھç”ںوˆگن؛† {len(future_dates)} ن¸ھن؛¤وک“و—¥ï¼Œه°‘ن؛ژè¯·و±‚çڑ„ {pred_len} ه¤©")
-            pred_len = len(future_dates)
-
-        update_progress(f"è¾“ه…¥و•°وچ®ه½¢çٹ¶: {x_df.shape}")
-        update_progress(f"هژ†هڈ²و•°وچ®و—¶é—´èŒƒه›´: {x_timestamp.iloc[0]} هˆ° {x_timestamp.iloc[-1]}")
-        if future_dates:
-            update_progress(f"é¢„وµ‹و—¶é—´èŒƒه›´: {future_dates[0]} هˆ° {future_dates[-1]}")
-
-        # 7. و‰§è،Œهں؛ç،€é¢„وµ‹
-        update_progress("و­¥éھ¤7: و‰§è،Œهں؛ç،€ن»·و ¼é¢„وµ‹...")
-        pred_df = predictor.predict(
-            df=x_df,
-            x_timestamp=x_timestamp,
-            y_timestamp=pd.Series(future_dates),
-            pred_len=pred_len,
-            T=1.0,
-            top_p=0.9,
-            sample_count=1,
-            verbose=True
-        )
-
-        update_progress("âœ… هں؛ç،€é¢„وµ‹ه®Œوˆگ")
-
-        # ًںژ¯ و–°ه¢‍ï¼ڑه¯¹هں؛ç،€é¢„وµ‹è؟›è،Œهگˆçگ†و€§و£€وں¥
-        update_progress("و­¥éھ¤7.2: éھŒè¯پé¢„وµ‹ç»“و‍œهگˆçگ†و€§...")
-        historical_df_for_validation = df.loc[-lookback:].reset_index(drop=True)
-        validated_pred_df = validate_prediction_results(historical_df_for_validation, pred_df)
-
-        # ًںژ¯ و–°ه¢‍ï¼ڑه¯¹هں؛ç،€é¢„وµ‹è؟›è،Œه¹³و»‘ه¤„çگ†
-        update_progress("و­¥éھ¤7.5: ه¯¹é¢„وµ‹ç»“و‍œè؟›è،Œه¹³و»‘ن¼کهŒ–...")
-        smoothed_pred_df = smooth_prediction_results(validated_pred_df, historical_df_for_validation)
-
-        # ًںژ¯ ن؟®ه¤چï¼ڑه؛”ç”¨èٹ‚هگژè°ƒو•´ï¼ˆç‰¹هˆ«وک¯ه›½ه؛†èٹ‚هگژï¼‰
-        holiday_periods = [
-            {
-                'start': '2025-10-01',
-                'end': '2025-10-09',  # ه›½ه؛†هگژç¬¬ن¸€ن¸ھن؛¤وک“و—¥ï¼ˆ10وœˆ9و—¥ه‘¨ه››ï¼‰
-                'adjustment_days': 5,
-                'effect_strength': 0.03  # èٹ‚هگژé€ڑه¸¸وœ‰و­£é‌¢و•ˆه؛”
-            }
-        ]
-
-        adjusted_pred_df = apply_post_holiday_adjustment(smoothed_pred_df, future_dates, holiday_periods)
-
-        # 8. ن½؟ç”¨ه¤ڑç»´ه؛¦ه¸‚هœ؛ه› ç´ ه¢‍ه¼؛é¢„وµ‹
-        update_progress("و­¥éھ¤8: ه؛”ç”¨ه¤ڑç»´ه؛¦ه¸‚هœ؛ه› ç´ ه¢‍ه¼؛é¢„وµ‹...")
-        enhanced_pred_df, enhancement_info = enhance_prediction_with_market_factors(
-            df.loc[-lookback:].reset_index(drop=True),
-            adjusted_pred_df,  # ن½؟ç”¨ه¹³و»‘è°ƒو•´هگژçڑ„é¢„وµ‹ç»“و‍œ
-            stock_code,
-            market_analyzer
-        )
-
-        # ه°†ه¢‍ه¼؛é¢„وµ‹ç»“و‍œو·»هٹ هˆ°ن؟،وپ¯ن¸­
-        enhancement_info['enhanced_prediction'] = enhanced_pred_df
-
-        # 9. هˆ›ه»؛ç»¼هگˆه¸‚هœ؛هˆ†و‍گوٹ¥ه‘ٹ
-        update_progress("و­¥éھ¤9: هˆ›ه»؛ه¸‚هœ؛هˆ†و‍گوٹ¥ه‘ٹ...")
-        market_report = create_comprehensive_market_report(enhancement_info, output_dir, stock_code)
-
-        # 10. ç”ںوˆگé¢„وµ‹ه›¾è،¨
-        update_progress("و­¥éھ¤10: ç”ںوˆگé¢„وµ‹ه›¾è،¨...")
-        historical_df = df.loc[-lookback:].reset_index(drop=True)
-        chart_path = plot_optimized_prediction_gui(
-            historical_df, adjusted_pred_df, enhanced_pred_df, future_dates,
-            stock_code, stock_name, output_dir, enhancement_info
-        )
-
-        # 11. ç”ںوˆگé¢„وµ‹وٹ¥ه‘ٹ
-        update_progress("و­¥éھ¤11: ç”ںوˆگé¢„وµ‹وٹ¥ه‘ٹ...")
-        if len(enhanced_pred_df) > 0:
-            current_price = historical_df['close'].iloc[-1]
-            base_predicted_price = adjusted_pred_df['close'].iloc[-1] if len(adjusted_pred_df) > 0 else current_price
-            enhanced_predicted_price = enhanced_pred_df['close'].iloc[-1]
-
-            base_change_pct = (base_predicted_price / current_price - 1) * 100
-            enhanced_change_pct = (enhanced_predicted_price / current_price - 1) * 100
-
-            # è¾“ه‡؛é¢„وµ‹ç»“و‍œ
-            update_result(f"\nًں“ˆ {stock_name}({stock_code}) é¢„وµ‹وٹ¥ه‘ٹ")
-            update_result("=" * 50)
-            update_result(f"ه½“ه‰چن»·و ¼: {current_price:.2f} ه…ƒ")
-            update_result(f"ه¹³و»‘é¢„وµ‹ن»·و ¼: {base_predicted_price:.2f} ه…ƒ ({base_change_pct:+.2f}%)")
-            update_result(f"ه¢‍ه¼؛é¢„وµ‹ن»·و ¼: {enhanced_predicted_price:.2f} ه…ƒ ({enhanced_change_pct:+.2f}%)")
-            update_result(f"ه¸‚هœ؛ه› ç´ è°ƒو•´ه› ه­گ: {enhancement_info['adjustment_factor']:.4f}")
-            update_result(f"ه¤§ç›کçٹ¶و€پ: {enhancement_info['market_analysis']['market_status']}")
-            update_result(f"و‌؟ه‌—ه…±وŒ¯: {enhancement_info['sector_analysis']['main_sector']['sector']}")
-            update_result(f"ه®ڈè§‚çژ¯ه¢ƒ: ç¾ژه›½{enhancement_info['macro_analysis']['us_rate_cycle']['trend']}")
-            update_result(f"ه…¬هڈ¸è¯„ç؛§: {enhancement_info['fundamental_analysis']['investment_rating']}")
-
-            # ن؟‌ه­کè¯¦ç»†é¢„وµ‹و•°وچ®
-            prediction_details = pd.DataFrame({
-                'و—¥وœں': future_dates,
-                'ه¹³و»‘é¢„وµ‹و”¶ç›کن»·': adjusted_pred_df['close'].values if len(
-                    adjusted_pred_df) > 0 else [current_price] * len(future_dates),
-                'ه¢‍ه¼؛é¢„وµ‹و”¶ç›کن»·': enhanced_pred_df['close'].values,
-                'é¢„وµ‹وˆگن؛¤é‡ڈ': enhanced_pred_df['volume'].values
-            })
-
-            prediction_file = os.path.join(output_dir, f'{stock_code}_comprehensive_predictions.csv')
-            prediction_details.to_csv(prediction_file, index=False, encoding='utf-8-sig')
-            update_progress(f"ًں’¾ è¯¦ç»†é¢„وµ‹و•°وچ®ه·²ن؟‌ه­ک: {prediction_file}")
-
-        update_progress(f"\nًںژ‰ {stock_name}({stock_code}) é¢„وµ‹ه®Œوˆگ!")
-        update_progress(f"ًں“ٹ é¢„وµ‹ه›¾è،¨: {chart_path}")
-
-        return True, "é¢„وµ‹ه®Œوˆگ"
-
-    except Exception as e:
-        error_msg = f"â‌Œ é¢„وµ‹è؟‡ç¨‹ن¸­ه‡؛çژ°é”™è¯¯: {e}"
-        update_result(error_msg)
-        import traceback
-        traceback.print_exc()
-        return False, error_msg
-
-
-def enhance_prediction_with_market_factors(historical_df, prediction_df, stock_code, market_analyzer):
-    """
-    ن½؟ç”¨ه¸‚هœ؛ه› ç´ ه¢‍ه¼؛é¢„وµ‹ç»“و‍œ
-    """
-    print("\nًںژ¯ ن½؟ç”¨ه¸‚هœ؛ه› ç´ ه¢‍ه¼؛é¢„وµ‹...")
-
-    # èژ·هڈ–هگ„ç±»ه¸‚هœ؛هˆ†و‍گ
-    market_analysis = market_analyzer.analyze_market_trend()
-    sector_analysis = market_analyzer.analyze_sector_resonance(stock_code)
-    macro_analysis = market_analyzer.analyze_macro_factors()
-    fundamental_analysis = market_analyzer.analyze_company_fundamentals(stock_code)
-
-    # è®،ç®—ç»¼هگˆè°ƒو•´ه› ه­گ
-    adjustment_factor = calculate_enhanced_adjustment_factor(
-        market_analysis, sector_analysis, macro_analysis, fundamental_analysis
-    )
-
-    print(f"ًں“ˆ ç»¼هگˆè°ƒو•´ه› ه­گ: {adjustment_factor:.4f}")
-
-    # ه؛”ç”¨è°ƒو•´هˆ°é¢„وµ‹ç»“و‍œ
-    enhanced_prediction = prediction_df.copy()
-
-    # ه¯¹ن»·و ¼é¢„وµ‹è؟›è،Œè°ƒو•´
-    price_columns = ['close', 'open', 'high', 'low']
-    for col in price_columns:
-        if col in enhanced_prediction.columns:
-            enhanced_prediction[col] = enhanced_prediction[col] * adjustment_factor
-
-    # ه¯¹وˆگن؛¤é‡ڈè؟›è،Œè°ƒو•´
-    if 'volume' in enhanced_prediction.columns:
-        volume_adjustment = 1 + (adjustment_factor - 1) * 0.3
-        enhanced_prediction['volume'] = enhanced_prediction['volume'] * volume_adjustment
-
-    return enhanced_prediction, {
-        'market_analysis': market_analysis,
-        'sector_analysis': sector_analysis,
-        'macro_analysis': macro_analysis,
-        'fundamental_analysis': fundamental_analysis,
-        'adjustment_factor': adjustment_factor
-    }
-
-
-def calculate_enhanced_adjustment_factor(market_analysis, sector_analysis, macro_analysis, fundamental_analysis):
-    """
-    è®،ç®—هں؛ن؛ژه¤ڑç»´ه؛¦ه¸‚هœ؛ه› ç´ çڑ„è°ƒو•´ه› ه­گ
-    """
-    base_factor = 1.0
-
-    # 1. ه¤§ç›کè¶‹هٹ؟ه½±ه“چ (و‌ƒé‡چ25%)
-    if market_analysis['overall_is_main_uptrend']:
-        trend_strength = market_analysis['overall_trend_strength']
-        base_factor *= (1 + trend_strength * 0.08)
-    else:
-        trend_strength = market_analysis['overall_trend_strength']
-        base_factor *= (1 + (trend_strength - 0.5) * 0.04)
-
-    # 2. و‌؟ه‌—ه…±وŒ¯ه½±ه“چ (و‌ƒé‡چ25%)
-    resonance_score = sector_analysis['resonance_score']
-    sector_count = sector_analysis['sector_count']
-
-    if sector_analysis['is_sector_hot']:
-        base_factor *= (1 + resonance_score * 0.06 + min(sector_count * 0.01, 0.03))
-    else:
-        base_factor *= (1 + (resonance_score - 0.5) * 0.02)
-
-    # 3. ه®ڈè§‚ه› ç´ ه½±ه“چ (و‌ƒé‡چ20%)
-    macro_score = macro_analysis['overall_macro_score']
-    base_factor *= (1 + (macro_score - 0.5) * 0.06)
-
-    # 4. ç¾ژه›½é™چوپ¯ه‘¨وœںç‰¹و®ٹه½±ه“چ (و‌ƒé‡چ10%)
-    us_rate_trend = macro_analysis['us_rate_cycle']['trend']
-    if us_rate_trend == 'é™چوپ¯ه‘¨وœں':
-        expected_cuts = macro_analysis['us_rate_cycle']['expected_cuts_2025']
-        base_factor *= (1 + expected_cuts * 0.015)
-
-    # 5. ه…¬هڈ¸هں؛وœ¬é‌¢ه½±ه“چ (و‌ƒé‡چ20%)
-    fundamental_score = fundamental_analysis['fundamental_score']
-    base_factor *= (1 + (fundamental_score - 0.5) * 0.08)
-
-    # ًںژ¯ é™گهˆ¶è°ƒو•´ه¹…ه؛¦هœ¨و›´هگˆçگ†èŒƒه›´ه†… (0.9 ~ 1.1)ï¼Œéپ؟ه…چè؟‡ه؛¦è°ƒو•´
-    return max(0.9, min(1.1, base_factor))
-
-
-def create_comprehensive_market_report(enhancement_info, output_dir, stock_code):
-    """
-    هˆ›ه»؛ç»¼هگˆه¸‚هœ؛هˆ†و‍گوٹ¥ه‘ٹ
-    """
-    report = {
-        'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-        'stock_code': stock_code,
-        'market_analysis': enhancement_info['market_analysis'],
-        'sector_analysis': enhancement_info['sector_analysis'],
-        'macro_analysis': enhancement_info['macro_analysis'],
-        'fundamental_analysis': enhancement_info['fundamental_analysis'],
-        'adjustment_factor': enhancement_info['adjustment_factor']
-    }
-
-    # ن؟‌ه­کوٹ¥ه‘ٹ
-    report_file = os.path.join(output_dir, f'{stock_code}_comprehensive_analysis_report.json')
-    with open(report_file, 'w', encoding='utf-8') as f:
-        json.dump(report, f, ensure_ascii=False, indent=2)
-
-    print(f"ًں“‹ ç»¼هگˆهˆ†و‍گوٹ¥ه‘ٹه·²ن؟‌ه­ک: {report_file}")
-    return report
-
-
-def plot_optimized_prediction_gui(historical_df, base_pred_df, enhanced_pred_df, future_trading_dates,
-                                  stock_code, stock_name, output_dir, enhancement_info=None):
-    """
-    ًںژ¯ ن¼کهŒ–ç‰ˆï¼ڑو¸…و™°وک¾ç¤؛و¯ڈن¸ھن؛¤وک“و—¥çڑ„é¢„وµ‹ه›¾è،¨
-    """
-    ensure_output_directory(output_dir)
-
-    # è®¾ç½®é…چè‰²
-    colors = {
-        'historical': '#1f77b4',
-        'prediction': '#ff7f0e',
-        'enhanced': '#2ca02c',
-        'background': '#f8f9fa',
-        'grid': '#e9ecef'
-    }
-
-    # هˆ›ه»؛ه›¾è،¨
-    fig, ((ax1, ax2), (ax3, ax4)) = plt.subplots(2, 2, figsize=(16, 12))
-    fig.suptitle(f'{stock_name}({stock_code}) - ن¼کهŒ–ç‰ˆن؛¤وک“و—¥é¢„وµ‹ه›¾è،¨', fontsize=16, fontweight='bold')
-
-    # è®¾ç½®èƒŒو™¯è‰²
-    fig.patch.set_facecolor('white')
-    for ax in [ax1, ax2, ax3, ax4]:
-        ax.set_facecolor(colors['background'])
-
-    # ًںژ¯ ن¼کهŒ–1: ن½؟ç”¨ه®‍é™…و—¥وœںن½œن¸؛xè½´ï¼Œن½†هڈھوک¾ç¤؛ن؛¤وک“و—¥
-    all_dates = list(historical_df['timestamps']) + future_trading_dates
-
-    # 1. ن¸»ن»·و ¼ه›¾è،¨
-    current_price = historical_df['close'].iloc[-1]
-
-    # ç»کهˆ¶هژ†هڈ²ن»·و ¼
-    ax1.plot(historical_df['timestamps'], historical_df['close'],
-             color=colors['historical'], linewidth=2.5, label='هژ†هڈ²ن»·و ¼')
-
-    # ç»کهˆ¶é¢„وµ‹ن»·و ¼
-    if len(future_trading_dates) > 0:
-        # ç»کهˆ¶هں؛ç،€é¢„وµ‹
-        ax1.plot(future_trading_dates, base_pred_df['close'],
-                 color=colors['prediction'], linewidth=2, label='ه¹³و»‘é¢„وµ‹', linestyle='--')
-
-        # ç»کهˆ¶ه¢‍ه¼؛é¢„وµ‹
-        ax1.plot(future_trading_dates, enhanced_pred_df['close'],
-                 color=colors['enhanced'], linewidth=2.5, label='ه¢‍ه¼؛é¢„وµ‹')
-
-        # ًںژ¯ ن؟®ه¤چï¼ڑن½؟ç”¨و›´ه®‰ه…¨çڑ„ه…³é”®و—¥وœںو ‡è®°
-        mark_key_dates_safe(ax1, future_trading_dates, enhanced_pred_df)
-
-    ax1.set_ylabel('و”¶ç›کن»· (ه…ƒ)', fontsize=12, fontweight='bold')
-    ax1.legend(loc='upper left', fontsize=10)
-    ax1.grid(True, color=colors['grid'], alpha=0.7)
-    ax1.set_title(f'ن»·و ¼èµ°هٹ؟é¢„وµ‹ - ه½“ه‰چن»·: {current_price:.2f}ه…ƒ', fontweight='bold', fontsize=13)
-
-    # ًںژ¯ ن¼کهŒ–2: ن½؟ç”¨و¯ڈه‘¨و ‡è®°ï¼Œéپ؟ه…چè؟‡ن؛ژه¯†é›†
-    ax1.xaxis.set_major_formatter(mdates.DateFormatter('%m-%d'))
-    ax1.xaxis.set_major_locator(mdates.WeekdayLocator(byweekday=mdates.MO, interval=2))  # و¯ڈن¸¤ه‘¨ن¸€ن¸ھو ‡è®°
-    plt.setp(ax1.xaxis.get_majorticklabels(), rotation=45, fontsize=9)
-
-    # 2. وˆگن؛¤é‡ڈه›¾è،¨
-    ax2.bar(historical_df['timestamps'], historical_df['volume'],
-            alpha=0.6, color=colors['historical'], label='هژ†هڈ²وˆگن؛¤é‡ڈ')
-
-    if len(future_trading_dates) > 0:
-        ax2.bar(future_trading_dates, enhanced_pred_df['volume'],
-                alpha=0.6, color=colors['enhanced'], label='é¢„وµ‹وˆگن؛¤é‡ڈ')
-
-    ax2.set_ylabel('وˆگن؛¤é‡ڈ', fontsize=12, fontweight='bold')
-    ax2.legend(loc='upper left', fontsize=10)
-    ax2.grid(True, color=colors['grid'], alpha=0.7)
-    ax2.set_title('وˆگن؛¤é‡ڈé¢„وµ‹', fontweight='bold', fontsize=13)
-    ax2.xaxis.set_major_formatter(mdates.DateFormatter('%m-%d'))
-    ax2.xaxis.set_major_locator(mdates.WeekdayLocator(byweekday=mdates.MO, interval=2))
-    plt.setp(ax2.xaxis.get_majorticklabels(), rotation=45, fontsize=9)
-
-    # 3. ن»·و ¼هڈکهŒ–çژ‡ه›¾è،¨
-    ax3.plot(historical_df['timestamps'], historical_df['close'].pct_change() * 100,
-             color=colors['historical'], linewidth=1.5, label='هژ†هڈ²و¶¨è·Œه¹…', alpha=0.7)
-
-    if len(future_trading_dates) > 0:
-        pred_returns = enhanced_pred_df['close'].pct_change() * 100
-        ax3.plot(future_trading_dates, pred_returns,
-                 color=colors['enhanced'], linewidth=2, label='é¢„وµ‹و¶¨è·Œه¹…')
-
-        # و·»هٹ é›¶ç؛؟هڈ‚è€ƒ
-        ax3.axhline(y=0, color='red', linestyle='-', alpha=0.3, linewidth=1)
-
-    ax3.set_ylabel('و—¥و¶¨è·Œه¹… (%)', fontsize=12, fontweight='bold')
-    ax3.legend(loc='upper left', fontsize=10)
-    ax3.grid(True, color=colors['grid'], alpha=0.7)
-    ax3.set_title('ن»·و ¼هڈکهŒ–çژ‡هˆ†و‍گ', fontweight='bold', fontsize=13)
-    ax3.xaxis.set_major_formatter(mdates.DateFormatter('%m-%d'))
-    ax3.xaxis.set_major_locator(mdates.WeekdayLocator(byweekday=mdates.MO, interval=2))
-    plt.setp(ax3.xaxis.get_majorticklabels(), rotation=45, fontsize=9)
-
-    # 4. ه¸‚هœ؛ه› ç´ هˆ†و‍گ
-    if enhancement_info:
-        factors = ['ه¤§ç›کè¶‹هٹ؟', 'و‌؟ه‌—ه…±وŒ¯', 'ه®ڈè§‚çژ¯ه¢ƒ', 'ç¾ژه›½é™چوپ¯', 'هں؛وœ¬é‌¢']
-        scores = [
-            enhancement_info['market_analysis']['overall_trend_strength'],
-            enhancement_info['sector_analysis']['resonance_score'],
-            enhancement_info['macro_analysis']['overall_macro_score'],
-            0.7 if enhancement_info['macro_analysis']['us_rate_cycle']['trend'] == 'é™چوپ¯ه‘¨وœں' else 0.3,
-            enhancement_info['fundamental_analysis']['fundamental_score']
-        ]
-
-        colors_bars = [colors['historical'], colors['prediction'], colors['enhanced'], '#f39c12', '#9b59b6']
-
-        bars = ax4.bar(factors, scores, color=colors_bars, alpha=0.8, edgecolor='black', linewidth=1)
-        ax4.set_ylim(0, 1)
-        ax4.set_ylabel('è¯„هˆ†', fontsize=12, fontweight='bold')
-        ax4.set_title('ه¸‚هœ؛ه› ç´ è¯„هˆ†هˆ†و‍گ', fontweight='bold', fontsize=13)
-        ax4.grid(True, alpha=0.3, axis='y')
-
-        # هœ¨وں±çٹ¶ه›¾ن¸ٹوک¾ç¤؛ه…·ن½“و•°ه€¼
-        for i, (bar, score) in enumerate(zip(bars, scores)):
-            height = bar.get_height()
-            ax4.text(bar.get_x() + bar.get_width() / 2., height + 0.02,
-                     f'{score:.2f}', ha='center', va='bottom', fontsize=10, fontweight='bold')
-
-        # و·»هٹ ه¹³ه‌‡ç؛؟
-        avg_score = np.mean(scores)
-        ax4.axhline(y=avg_score, color='red', linestyle='--', alpha=0.7,
-                    label=f'ه¹³ه‌‡هˆ†: {avg_score:.2f}')
-        ax4.legend(loc='upper right', fontsize=9)
-
-    plt.tight_layout()
-
-    # ن؟‌ه­که›¾ç‰‡
-    chart_filename = os.path.join(output_dir, f'{stock_code}_optimized_prediction.png')
-    plt.savefig(chart_filename, dpi=300, bbox_inches='tight', facecolor='white')
-    plt.close()
-
-    print(f"ًں“ٹ ن¼کهŒ–ç‰ˆé¢„وµ‹ه›¾è،¨ه·²ن؟‌ه­ک: {chart_filename}")
-    return chart_filename
-
-
-def mark_key_dates_safe(ax, future_dates, pred_df):
-    """
-    ًںژ¯ ه®‰ه…¨ç‰ˆï¼ڑو ‡è®°ه…³é”®و—¥وœںه’Œن»·و ¼ç‚¹ï¼Œéپ؟ه…چç±»ه‍‹é”™è¯¯
-    """
-    if len(future_dates) == 0 or len(pred_df) == 0:
-        return
-
-    try:
-        # é‡چç½®ç´¢ه¼•ç،®ن؟‌ن½؟ç”¨و•´و•°ç´¢ه¼•
-        pred_df_reset = pred_df.reset_index(drop=True)
-
-        # èژ·هڈ–وœ€é«کç‚¹ه’Œوœ€ن½ژç‚¹çڑ„و•´و•°ç´¢ه¼•
-        if hasattr(pred_df_reset['close'], 'idxmax'):
-            max_idx = pred_df_reset['close'].idxmax()
-            min_idx = pred_df_reset['close'].idxmin()
-        else:
-            # ه¤‡ç”¨و–¹و³•
-            max_idx = np.argmax(pred_df_reset['close'].values)
-            min_idx = np.argmin(pred_df_reset['close'].values)
-
-        # ç،®ن؟‌ç´¢ه¼•هœ¨وœ‰و•ˆèŒƒه›´ه†…
-        max_idx = min(int(max_idx), len(future_dates) - 1)
-        min_idx = min(int(min_idx), len(future_dates) - 1)
-
-        # و ‡è®°وœ€é«کç‚¹
-        if 0 <= max_idx < len(future_dates):
-            max_price = pred_df_reset['close'].iloc[max_idx]
-            ax.plot(future_dates[max_idx], max_price,
-                    'v', color='red', markersize=8, label=f'وœ€é«کç‚¹: {max_price:.2f}')
-
-        # و ‡è®°وœ€ن½ژç‚¹
-        if 0 <= min_idx < len(future_dates):
-            min_price = pred_df_reset['close'].iloc[min_idx]
-            ax.plot(future_dates[min_idx], min_price,
-                    '^', color='green', markersize=8, label=f'وœ€ن½ژç‚¹: {min_price:.2f}')
-
-        # و ‡è®°é¢„وµ‹ç»“و‌ںç‚¹
-        if len(future_dates) > 0:
-            final_price = pred_df_reset['close'].iloc[-1]
-            ax.plot(future_dates[-1], final_price,
-                    's', color='blue', markersize=6, label=f'وœ€ç»ˆé¢„وµ‹: {final_price:.2f}')
-
-    except Exception as e:
-        print(f"âڑ ï¸ڈ و ‡è®°ه…³é”®و—¥وœںو—¶ه‡؛çژ°é”™è¯¯: {e}")
-        # ه¦‚و‍œه‡؛é”™ï¼Œè·³è؟‡و ‡è®°ن½†ن¸چه½±ه“چو•´ن½“وµپç¨‹
-
-
-# ==================== ن¸»ه‡½و•° ====================
-def main():
-    """ن¸»ه‡½و•°ï¼ڑهگ¯هٹ¨GUIç•Œé‌¢"""
-    root = tk.Tk()
-    app = StockPredictorGUI(root)
-    root.mainloop()
-
-
-if __name__ == "__main__":
-    main()
-
-========== Kronos-master\examples\prediction_wo_vol_example.py ==========
-import pandas as pd
-import matplotlib.pyplot as plt
-import sys
-sys.path.append("../")
-from model import Kronos, KronosTokenizer, KronosPredictor
-
-
-def plot_prediction(kline_df, pred_df):
-    pred_df.index = kline_df.index[-pred_df.shape[0]:]
-    sr_close = kline_df['close']
-    sr_pred_close = pred_df['close']
-    sr_close.name = 'Ground Truth'
-    sr_pred_close.name = "Prediction"
-
-    close_df = pd.concat([sr_close, sr_pred_close], axis=1)
-
-    fig, ax = plt.subplots(1, 1, figsize=(8, 4))
-
-    ax.plot(close_df['Ground Truth'], label='Ground Truth', color='blue', linewidth=1.5)
-    ax.plot(close_df['Prediction'], label='Prediction', color='red', linewidth=1.5)
-    ax.set_ylabel('Close Price', fontsize=14)
-    ax.legend(loc='lower left', fontsize=12)
-    ax.grid(True)
-
-    plt.tight_layout()
-    plt.show()
-
-
-# 1. Load Model and Tokenizer
-tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base")
-model = Kronos.from_pretrained("NeoQuasar/Kronos-small")
-
-# 2. Instantiate Predictor
-predictor = KronosPredictor(model, tokenizer, device="cuda:0", max_context=512)
-
-# 3. Prepare Data
-df = pd.read_csv("./data/XSHG_5min_600977.csv")
-df['timestamps'] = pd.to_datetime(df['timestamps'])
-
-lookback = 400
-pred_len = 120
-
-x_df = df.loc[:lookback-1, ['open', 'high', 'low', 'close']]
-x_timestamp = df.loc[:lookback-1, 'timestamps']
-y_timestamp = df.loc[lookback:lookback+pred_len-1, 'timestamps']
-
-# 4. Make Prediction
-pred_df = predictor.predict(
-    df=x_df,
-    x_timestamp=x_timestamp,
-    y_timestamp=y_timestamp,
-    pred_len=pred_len,
-    T=1.0,
-    top_p=0.9,
-    sample_count=1,
-    verbose=True
-)
-
-# 5. Visualize Results
-print("Forecasted Data Head:")
-print(pred_df.head())
-
-# Combine historical and forecasted data for plotting
-kline_df = df.loc[:lookback+pred_len-1]
-
-# visualize
-plot_prediction(kline_df, pred_df)
-
-
-========== Kronos-master\finetune\train_predictor.py ==========
-import os
-import sys
-import json
-import time
-from time import gmtime, strftime
-import torch.distributed as dist
-import torch
-from torch.utils.data import DataLoader
-from torch.utils.data.distributed import DistributedSampler
-from torch.nn.parallel import DistributedDataParallel as DDP
-
-import comet_ml
-
-# Ensure project root is in path
-sys.path.append('../')
-from config import Config
-from dataset import QlibDataset
-from model.kronos import KronosTokenizer, Kronos
-# Import shared utilities
-from utils.training_utils import (
-    setup_ddp,
-    cleanup_ddp,
-    set_seed,
-    get_model_size,
-    format_time
-)
-
-
-def create_dataloaders(config: dict, rank: int, world_size: int):
-    """
-    Creates and returns distributed dataloaders for training and validation.
-
-    Args:
-        config (dict): A dictionary of configuration parameters.
-        rank (int): The global rank of the current process.
-        world_size (int): The total number of processes.
-
-    Returns:
-        tuple: (train_loader, val_loader, train_dataset, valid_dataset).
-    """
-    print(f"[Rank {rank}] Creating distributed dataloaders...")
-    train_dataset = QlibDataset('train')
-    valid_dataset = QlibDataset('val')
-    print(f"[Rank {rank}] Train dataset size: {len(train_dataset)}, Validation dataset size: {len(valid_dataset)}")
-
-    train_sampler = DistributedSampler(train_dataset, num_replicas=world_size, rank=rank, shuffle=True)
-    val_sampler = DistributedSampler(valid_dataset, num_replicas=world_size, rank=rank, shuffle=False)
-
-    train_loader = DataLoader(
-        train_dataset, batch_size=config['batch_size'], sampler=train_sampler,
-        num_workers=config.get('num_workers', 2), pin_memory=True, drop_last=True
-    )
-    val_loader = DataLoader(
-        valid_dataset, batch_size=config['batch_size'], sampler=val_sampler,
-        num_workers=config.get('num_workers', 2), pin_memory=True, drop_last=False
-    )
-    return train_loader, val_loader, train_dataset, valid_dataset
-
-
-def train_model(model, tokenizer, device, config, save_dir, logger, rank, world_size):
-    """
-    The main training and validation loop for the predictor.
-    """
-    start_time = time.time()
-    if rank == 0:
-        effective_bs = config['batch_size'] * world_size
-        print(f"Effective BATCHSIZE per GPU: {config['batch_size']}, Total: {effective_bs}")
-
-    train_loader, val_loader, train_dataset, valid_dataset = create_dataloaders(config, rank, world_size)
-
-    optimizer = torch.optim.AdamW(
-        model.parameters(),
-        lr=config['predictor_learning_rate'],
-        betas=(config['adam_beta1'], config['adam_beta2']),
-        weight_decay=config['adam_weight_decay']
-    )
-    scheduler = torch.optim.lr_scheduler.OneCycleLR(
-        optimizer, max_lr=config['predictor_learning_rate'],
-        steps_per_epoch=len(train_loader), epochs=config['epochs'],
-        pct_start=0.03, div_factor=10
-    )
-
-    best_val_loss = float('inf')
-    dt_result = {}
-    batch_idx_global = 0
-
-    for epoch_idx in range(config['epochs']):
-        epoch_start_time = time.time()
-        model.train()
-        train_loader.sampler.set_epoch(epoch_idx)
-
-        train_dataset.set_epoch_seed(epoch_idx * 10000 + rank)
-        valid_dataset.set_epoch_seed(0)
-
-        for i, (batch_x, batch_x_stamp) in enumerate(train_loader):
-            batch_x = batch_x.to(device, non_blocking=True)
-            batch_x_stamp = batch_x_stamp.to(device, non_blocking=True)
-
-            # Tokenize input data on-the-fly
-            with torch.no_grad():
-                token_seq_0, token_seq_1 = tokenizer.encode(batch_x, half=True)
-
-            # Prepare inputs and targets for the language model
-            token_in = [token_seq_0[:, :-1], token_seq_1[:, :-1]]
-            token_out = [token_seq_0[:, 1:], token_seq_1[:, 1:]]
-
-            # Forward pass and loss calculation
-            logits = model(token_in[0], token_in[1], batch_x_stamp[:, :-1, :])
-            loss, s1_loss, s2_loss = model.module.head.compute_loss(logits[0], logits[1], token_out[0], token_out[1])
-
-            # Backward pass and optimization
-            optimizer.zero_grad()
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=3.0)
-            optimizer.step()
-            scheduler.step()
-
-            # Logging (Master Process Only)
-            if rank == 0 and (batch_idx_global + 1) % config['log_interval'] == 0:
-                lr = optimizer.param_groups[0]['lr']
-                print(
-                    f"[Rank {rank}, Epoch {epoch_idx + 1}/{config['epochs']}, Step {i + 1}/{len(train_loader)}] "
-                    f"LR {lr:.6f}, Loss: {loss.item():.4f}"
-                )
-            if rank == 0 and logger:
-                lr = optimizer.param_groups[0]['lr']
-                logger.log_metric('train_predictor_loss_batch', loss.item(), step=batch_idx_global)
-                logger.log_metric('train_S1_loss_each_batch', s1_loss.item(), step=batch_idx_global)
-                logger.log_metric('train_S2_loss_each_batch', s2_loss.item(), step=batch_idx_global)
-                logger.log_metric('predictor_learning_rate', lr, step=batch_idx_global)
-
-            batch_idx_global += 1
-
-        # --- Validation Loop ---
-        model.eval()
-        tot_val_loss_sum_rank = 0.0
-        val_batches_processed_rank = 0
-        with torch.no_grad():
-            for batch_x, batch_x_stamp in val_loader:
-                batch_x = batch_x.to(device, non_blocking=True)
-                batch_x_stamp = batch_x_stamp.to(device, non_blocking=True)
-
-                token_seq_0, token_seq_1 = tokenizer.encode(batch_x, half=True)
-                token_in = [token_seq_0[:, :-1], token_seq_1[:, :-1]]
-                token_out = [token_seq_0[:, 1:], token_seq_1[:, 1:]]
-
-                logits = model(token_in[0], token_in[1], batch_x_stamp[:, :-1, :])
-                val_loss, _, _ = model.module.head.compute_loss(logits[0], logits[1], token_out[0], token_out[1])
-
-                tot_val_loss_sum_rank += val_loss.item()
-                val_batches_processed_rank += 1
-
-        # Reduce validation metrics
-        val_loss_sum_tensor = torch.tensor(tot_val_loss_sum_rank, device=device)
-        val_batches_tensor = torch.tensor(val_batches_processed_rank, device=device)
-        dist.all_reduce(val_loss_sum_tensor, op=dist.ReduceOp.SUM)
-        dist.all_reduce(val_batches_tensor, op=dist.ReduceOp.SUM)
-
-        avg_val_loss = val_loss_sum_tensor.item() / val_batches_tensor.item() if val_batches_tensor.item() > 0 else 0
-
-        # --- End of Epoch Summary & Checkpointing (Master Process Only) ---
-        if rank == 0:
-            print(f"\n--- Epoch {epoch_idx + 1}/{config['epochs']} Summary ---")
-            print(f"Validation Loss: {avg_val_loss:.4f}")
-            print(f"Time This Epoch: {format_time(time.time() - epoch_start_time)}")
-            print(f"Total Time Elapsed: {format_time(time.time() - start_time)}\n")
-            if logger:
-                logger.log_metric('val_predictor_loss_epoch', avg_val_loss, epoch=epoch_idx)
-
-            if avg_val_loss < best_val_loss:
-                best_val_loss = avg_val_loss
-                save_path = f"{save_dir}/checkpoints/best_model"
-                model.module.save_pretrained(save_path)
-                print(f"Best model saved to {save_path} (Val Loss: {best_val_loss:.4f})")
-
-        dist.barrier()
-
-    dt_result['best_val_loss'] = best_val_loss
-    return dt_result
-
-
-def main(config: dict):
-    """Main function to orchestrate the DDP training process."""
-    rank, world_size, local_rank = setup_ddp()
-    device = torch.device(f"cuda:{local_rank}")
-    set_seed(config['seed'], rank)
-
-    save_dir = os.path.join(config['save_path'], config['predictor_save_folder_name'])
-
-    # Logger and summary setup (master process only)
-    comet_logger, master_summary = None, {}
-    if rank == 0:
-        os.makedirs(os.path.join(save_dir, 'checkpoints'), exist_ok=True)
-        master_summary = {
-            'start_time': strftime("%Y-%m-%dT%H-%M-%S", gmtime()),
-            'save_directory': save_dir,
-            'world_size': world_size,
-        }
-        if config['use_comet']:
-            comet_logger = comet_ml.Experiment(
-                api_key=config['comet_config']['api_key'],
-                project_name=config['comet_config']['project_name'],
-                workspace=config['comet_config']['workspace'],
-            )
-            comet_logger.add_tag(config['comet_tag'])
-            comet_logger.set_name(config['comet_name'])
-            comet_logger.log_parameters(config)
-            print("Comet Logger Initialized.")
-
-    dist.barrier()
-
-    # Model Initialization
-    tokenizer = KronosTokenizer.from_pretrained(config['finetuned_tokenizer_path'])
-    tokenizer.eval().to(device)
-
-    model = Kronos.from_pretrained(config['pretrained_predictor_path'])
-    model.to(device)
-    model = DDP(model, device_ids=[local_rank], find_unused_parameters=False)
-
-    if rank == 0:
-        print(f"Predictor Model Size: {get_model_size(model.module)}")
-
-    # Start Training
-    dt_result = train_model(
-        model, tokenizer, device, config, save_dir, comet_logger, rank, world_size
-    )
-
-    if rank == 0:
-        master_summary['final_result'] = dt_result
-        with open(os.path.join(save_dir, 'summary.json'), 'w') as f:
-            json.dump(master_summary, f, indent=4)
-        print('Training finished. Summary file saved.')
-        if comet_logger: comet_logger.end()
-
-    cleanup_ddp()
-
-
-if __name__ == '__main__':
-    # Usage: torchrun --standalone --nproc_per_node=NUM_GPUS train_predictor.py
-    if "WORLD_SIZE" not in os.environ:
-        raise RuntimeError("This script must be launched with `torchrun`.")
-
-    config_instance = Config()
-    main(config_instance.__dict__)
-
-========== lstm_forecaster.py ==========
-# lstm_forecaster.py
-"""LSTM OHLC forecaster with leakage-safe chronological training and safe checkpoints."""
-import json
-import os
-import urllib.request
-
-import numpy as np
-import torch
-import torch.nn as nn
-from torch.utils.data import DataLoader, TensorDataset
-
-
-class LSTMPredictor(nn.Module):
-    def __init__(self, input_size=5, hidden_size=64, num_layers=2, output_size=4):
-        super().__init__()
-        self.lstm = nn.LSTM(input_size, hidden_size, num_layers, batch_first=True, dropout=0.2)
-        self.fc = nn.Linear(hidden_size, output_size)
-
-    def forward(self, x):
-        out, _ = self.lstm(x)
-        return self.fc(out[:, -1, :])
-
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-MODEL_PATH = os.path.join(BASE_DIR, "lstm_model.pth")
-SEQ_LEN = 30
-DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-
-def fetch_training_data(symbol="BTCUSDT", limit=1000):
-    """Fetch public 15m futures candles. No exchange account credentials are used."""
-    try:
-        url = f"https://fapi.binance.com/fapi/v1/klines?symbol={symbol}&interval=15m&limit={limit}"
-        req = urllib.request.Request(url, headers={"User-Agent": "BitKingPro/1.0"})
-        with urllib.request.urlopen(req, timeout=15) as response:
-            data = json.loads(response.read().decode())
-        return [{"open": float(k[1]), "high": float(k[2]), "low": float(k[3]),
-                 "close": float(k[4]), "volume": float(k[5])} for k in data]
-    except Exception as exc:
-        print(f"[LSTM] Training-data fetch failed: {exc}", flush=True)
-        return []
-
-
-def _price_matrix(candles):
-    required = ("open", "high", "low", "close", "volume")
-    rows = []
-    for candle in candles:
-        row = [float(candle[k]) for k in required]
-        if not np.all(np.isfinite(row)):
-            raise ValueError("Non-finite OHLCV value in training data")
-        if row[1] < max(row[0], row[3]) or row[2] > min(row[0], row[3]) or row[1] < row[2]:
-            raise ValueError("Invalid OHLC candle geometry in training data")
-        rows.append(row)
-    return np.asarray(rows, dtype=np.float64)
-
-
-def _fit_norm(prices):
-    min_val = prices.min(axis=0)
-    max_val = prices.max(axis=0)
-    range_val = max_val - min_val
-    range_val[range_val == 0] = 1.0
-    return (min_val, max_val, range_val)
-
-
-def _make_windows(prices, seq_len, norm):
-    min_val, _max_val, range_val = norm
-    normalized = (prices - min_val) / range_val
-    X, y = [], []
-    for target_idx in range(seq_len, len(normalized)):
-        X.append(normalized[target_idx-seq_len:target_idx])
-        y.append(normalized[target_idx, :4])
-    if not X:
-        return None, None
-    return np.asarray(X, dtype=np.float32), np.asarray(y, dtype=np.float32)
-
-
-def prepare_data(candles, seq_len=SEQ_LEN):
-    """Compatibility helper; fits a scaler on the supplied dataset.
-
-    Training code below deliberately does NOT use this full-dataset fit for its
-    test split. It fits on the training period only.
-    """
-    if len(candles) < seq_len + 1:
-        return None, None, None
-    prices = _price_matrix(candles)
-    norm = _fit_norm(prices)
-    X, y = _make_windows(prices, seq_len, norm)
-    return X, y, norm
-
-
-def _prepare_chronological_split(candles, seq_len=SEQ_LEN, train_fraction=0.8):
-    """Fit normalization only on the training period; test labels start after split."""
-    prices = _price_matrix(candles)
-    split_idx = int(len(prices) * train_fraction)
-    if split_idx <= seq_len or len(prices) - split_idx < 1:
-        raise ValueError("Insufficient candles for chronological train/test split")
-    train_prices = prices[:split_idx]
-    norm = _fit_norm(train_prices)
-    X_train, y_train = _make_windows(train_prices, seq_len, norm)
-    # Prior training candles are valid historical context for the first test target.
-    test_context = prices[split_idx-seq_len:]
-    X_test, y_test = _make_windows(test_context, seq_len, norm)
-    if X_train is None or X_test is None or len(X_train) < 1 or len(X_test) < 1:
-        raise ValueError("Could not construct train/test windows")
-    return X_train, y_train, X_test, y_test, norm, split_idx
-
-
-def train_model():
-    print("[LSTM] Fetching 15m training data...", flush=True)
-    candles = fetch_training_data()
-    if len(candles) < SEQ_LEN + 150:
-        print(f"[LSTM] Insufficient training candles: {len(candles)}", flush=True)
-        return False
-    try:
-        X_train, y_train, X_test, y_test, norm, split_idx = _prepare_chronological_split(candles)
-    except Exception as exc:
-        print(f"[LSTM] Data preparation failed: {exc}", flush=True)
-        return False
-
-    print(f"[LSTM] Train windows={len(X_train)}, test windows={len(X_test)}, raw split={split_idx}/{len(candles)}", flush=True)
-    train_loader = DataLoader(TensorDataset(torch.from_numpy(X_train), torch.from_numpy(y_train)), batch_size=32, shuffle=True)
-    test_loader = DataLoader(TensorDataset(torch.from_numpy(X_test), torch.from_numpy(y_test)), batch_size=32, shuffle=False)
-
-    model = LSTMPredictor().to(DEVICE)
-    criterion = nn.MSELoss()
-    optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
-    best_loss = float("inf")
-    for epoch in range(20):
-        model.train()
-        for xb, yb in train_loader:
-            xb, yb = xb.to(DEVICE), yb.to(DEVICE)
-            optimizer.zero_grad(set_to_none=True)
-            loss = criterion(model(xb), yb)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-            optimizer.step()
-
-        model.eval()
-        losses = []
-        with torch.no_grad():
-            for xb, yb in test_loader:
-                losses.append(criterion(model(xb.to(DEVICE)), yb.to(DEVICE)).item())
-        val_loss = float(np.mean(losses)) if losses else float("inf")
-        if (epoch + 1) % 5 == 0:
-            print(f"[LSTM] Epoch {epoch+1}/20 آ· chronological test loss={val_loss:.6f}", flush=True)
-        if np.isfinite(val_loss) and val_loss < best_loss:
-            best_loss = val_loss
-            # Store normalization as primitive lists, avoiding NumPy pickle globals.
-            temp_path = MODEL_PATH + ".tmp"
-            torch.save({
-                "model_state": model.state_dict(),
-                "norm": [np.asarray(v, dtype=np.float64).tolist() for v in norm],
-                "seq_len": SEQ_LEN,
-                "checkpoint_version": 2,
-                "train_cutoff_index": split_idx,
-                "validation_loss": best_loss,
-            }, temp_path)
-            os.replace(temp_path, MODEL_PATH)
-    print(f"[LSTM] Model saved: {MODEL_PATH}", flush=True)
-    return os.path.exists(MODEL_PATH)
-
-
-def _safe_torch_load(path):
-    """Load legacy NumPy-containing checkpoints without disabling weights_only."""
-    # New checkpoints contain only tensors and primitive lists. Older supplied
-    # checkpoints contain NumPy arrays; allowlist only the exact NumPy globals
-    # needed to reconstruct ndarray/dtype values. Never fall back to unsafe pickle.
-    if not hasattr(torch, "serialization") or not hasattr(torch.serialization, "safe_globals"):
-        raise RuntimeError("This PyTorch version lacks safe_globals; upgrade PyTorch to >=2.6")
-    multiarray = getattr(getattr(np, "_core", None), "multiarray", None)
-    if multiarray is None:
-        multiarray = np.core.multiarray
-    safe = [multiarray._reconstruct, np.ndarray, np.dtype, type(np.dtype(np.float64)), type(np.dtype(np.float32))]
-    with torch.serialization.safe_globals(safe):
-        return torch.load(path, map_location=DEVICE, weights_only=True)
-
-
-def _normalize_checkpoint_norm(norm):
-    if not isinstance(norm, (tuple, list)) or len(norm) != 3:
-        raise ValueError("Checkpoint normalization metadata is malformed")
-    arrays = tuple(np.asarray(v, dtype=np.float64) for v in norm)
-    if any(a.shape != (5,) or not np.all(np.isfinite(a)) for a in arrays):
-        raise ValueError("Checkpoint normalization metadata has invalid shape or values")
-    if np.any(arrays[2] <= 0):
-        raise ValueError("Checkpoint normalization ranges must be positive")
-    return arrays
-
-
-def load_model():
-    if not os.path.exists(MODEL_PATH):
-        print(f"[LSTM] Checkpoint not found: {MODEL_PATH}; training required", flush=True)
-        if not train_model():
-            return None
-    try:
-        checkpoint = _safe_torch_load(MODEL_PATH)
-        if not isinstance(checkpoint, dict) or "model_state" not in checkpoint:
-            raise ValueError("Checkpoint is missing model_state")
-        seq_len = int(checkpoint.get("seq_len", SEQ_LEN))
-        if seq_len != SEQ_LEN:
-            raise ValueError(f"Checkpoint seq_len={seq_len} does not match runtime seq_len={SEQ_LEN}")
-        norm = _normalize_checkpoint_norm(checkpoint.get("norm"))
-        model = LSTMPredictor().to(DEVICE)
-        model.load_state_dict(checkpoint["model_state"], strict=True)
-        model.eval()
-        print(f"[LSTM] Checkpoint loaded safely (version={checkpoint.get('checkpoint_version', 'legacy')})", flush=True)
-        return model, norm, seq_len
-    except Exception as exc:
-        print(f"[LSTM] Safe checkpoint load failed: {exc}", flush=True)
-        return None
-
-
-def predict_with_lstm(candles):
-    loaded = load_model()
-    if loaded is None:
-        return {"ok": False, "status": "unavailable", "error": "model_not_loaded"}
-    model, norm, seq_len = loaded
-    if len(candles) < seq_len:
-        return {"ok": False, "status": "unavailable", "error": "not_enough_candles"}
-    try:
-        prices = _price_matrix(candles[-seq_len:])
-        min_val, _max_val, range_val = norm
-        normalized = (prices - min_val) / range_val
-        # Refuse extrapolation far outside the checkpoint's training domain.
-        # The supplied legacy weights were trained around 75k-81k BTC, while
-        # the included current cache is around 60k; returning that forecast as
-        # valid would be materially misleading.
-        price_domain = normalized[:, :4]
-        if np.any(price_domain < -0.05) or np.any(price_domain > 1.05):
-            return {
-                "ok": False,
-                "status": "out_of_training_domain",
-                "error": "input_prices_outside_checkpoint_training_range",
-                "training_price_range": {
-                    "low": float(min_val[2]),
-                    "high": float(_max_val[1]),
-                },
-                "observed_price_range": {
-                    "low": float(np.min(prices[:, 2])),
-                    "high": float(np.max(prices[:, 1])),
-                },
-                "action": "retrain_and_validate_lstm_on_recent_15m_data",
-            }
-        x = torch.from_numpy(normalized.astype(np.float32)).reshape(1, seq_len, 5).to(DEVICE)
-        with torch.no_grad():
-            output = model(x).cpu().numpy()[0]
-        predicted = output * range_val[:4] + min_val[:4]
-        o, h, low, c = map(float, predicted)
-        # Preserve valid OHLC geometry in the returned candle.
-        h = max(h, o, c)
-        low = min(low, o, c)
-        if not np.all(np.isfinite([o, h, low, c])) or low <= 0:
-            raise ValueError("Model produced invalid OHLC values")
-        return {"ok": True, "status": "ok", "forecast": {"open": o, "high": h, "low": low, "close": c}, "source": "lstm"}
-    except Exception as exc:
-        return {"ok": False, "status": "error", "error": str(exc)}
-
-
-if __name__ == "__main__":
-    result = predict_with_lstm(fetch_training_data(limit=100))
-    print(json.dumps(result, indent=2, ensure_ascii=False))
-
-========== tests\test_phase3_signal_integrity.py ==========
-from pathlib import Path
-import unittest
-
-ROOT = Path(__file__).resolve().parents[1]
-
-class Phase3SignalIntegrityTests(unittest.TestCase):
-    def test_strict_requires_valid_oos_evidence(self):
-        src = (ROOT / "js/lab/strict-quality.js").read_text(encoding="utf-8")
-        self.assertIn("oosAcc == null || !Number.isFinite(oosAcc)", src)
-        self.assertIn("oosN < 18", src)
-
-    def test_strict_block_cannot_be_rescued(self):
-        src = (ROOT / "js/lab/lab-core.js").read_text(encoding="utf-8")
-        self.assertIn("let strictBlocked = false", src)
-        self.assertIn("const oosAcc = wfOosAcc != null ? wfOosAcc", src)
-        self.assertIn("strictBlocked = true", src)
-        self.assertIn("if (!strictBlocked && !(isStrictOn && isStrictOn())", src)
-        self.assertIn("if (strictBlocked) {", src)
-        self.assertIn("Strict آ· filter execution error; fail-closed", src)
-        self.assertIn("unifiedSignal.signal = 'HOLD'", src)
-
-    def test_walkforward_error_uses_residual(self):
-        src = (ROOT / "js/lab/lab-walkforward.js").read_text(encoding="utf-8")
-        self.assertIn("const residualPct = (actualRet - predRet) * 100", src)
-        self.assertIn("totalMae += errPct", src)
-        self.assertIn("totalRmse += residualPct * residualPct", src)
-        self.assertNotIn("totalMae += Math.abs(actualRet) * 100", src)
-        self.assertIn("external_pipeline_provenance", src)
-        self.assertIn("tradeability_status: 'NOT_EVALUATED'", src)
-        self.assertIn("heuristicProxyMaeRet: mae", src)
-
-if __name__ == "__main__":
-    unittest.main()
-# WhitePanel-UIe
