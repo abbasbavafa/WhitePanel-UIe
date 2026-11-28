@@ -1,12436 +1,68 @@
 
 
 ================================================================================
-FILE: js\market\websocket.js
-SIZE: 5685
-SHA256: F39BAE11ABB5EB3ECB5CFDD24B7ECD6DC0738AA63AA33FC21854F72798C7A8FC
+FILE: Kronos-master\finetune_csv\finetune_tokenizer.py
+SIZE: 13741
+SHA256: 4177A6C2CB537B2221490957B6C691E13990547C8E70C5B759FCE859D59266C3
 ================================================================================
-/**
- * js/market/websocket.js
- * Tabdeal Pro Terminal — WebSocket
- * ⚠️ در Live غیرفعال
- */
-
-import { S } from '../core/state.js';
-import { API } from '../config/constants.js';
-import { updateLiveCandle } from './candles.js';
-import { TD } from '../api/tabdeal-client-v2.js';
-
-let reconnectTimer = null;
-let currentIdx = 0;
-let wsGeneration = 0;
-
-function isLive() {
-  return (TD && TD.connected) || (S && S.mode === 'live');
-}
-
-export function openWs() {
-  if (isLive()) {
-    console.log('🚫 [WS] Binance WebSocket disabled (Live mode)');
-    return;
-  }
-
-  closeWs();
-  const generation = ++wsGeneration;
-
-  let _sym = S.symbol;
-  if (typeof _sym === 'object' && _sym) _sym = _sym.symbol || 'BTCUSDT';
-  const sym = String(_sym || 'BTCUSDT').toLowerCase();
-  const streams = [
-    API.WS_SPOT + sym + '@kline_' + S.tf,
-    API.WS_SPOT + sym + '@trade',
-    API.WS_FUT  + sym + '@kline_' + S.tf
-  ];
-
-  currentIdx = 0;
-
-  function connect() {
-    if (generation !== wsGeneration) return;
-    if (isLive()) {
-      console.log('🚫 [WS] Live شد — قطع شد');
-      return;
-    }
-
-    if (currentIdx >= streams.length) {
-      reconnectTimer = setTimeout(() => {
-        currentIdx = 0;
-        connect();
-      }, 3000);
-      return;
-    }
-
-    try {
-      const url = streams[currentIdx++];
-      const socket = new WebSocket(url);
-      S.ws = socket;
-
-      S.ws.onopen = () => {
-        if (generation !== wsGeneration || S.ws !== socket) return;
-        S._wsOk = true;
-        S._wsFailCount = 0;
-        console.log('[WS] connected:', url);
-      };
-
-      S.ws.onmessage = (ev) => {
-        if (generation !== wsGeneration || S.ws !== socket) return;
-        if (isLive()) return;
-        try {
-          const msg = JSON.parse(ev.data);
-          handleWsMessage(msg);
-        } catch (e) {}
-      };
-
-      S.ws.onerror = () => {
-        // onclose performs the retry; avoid calling close twice during teardown.
-        try { if (S.ws === socket) socket.close(); } catch (e) {}
-      };
-
-      S.ws.onclose = () => {
-        if (generation !== wsGeneration || S.ws !== socket) return;
-        S._wsOk = false;
-        if (isLive()) return;
-        S._wsFailCount = (S._wsFailCount || 0) + 1;
-        if (S._wsFailCount <= 2 || S._wsFailCount % 10 === 0) {
-          console.warn('[WS] closed · retry', S._wsFailCount, '·', sym);
-        }
-        const delay = currentIdx < streams.length ? 600 : Math.min(15000, 2000 + S._wsFailCount * 500);
-        if (currentIdx < streams.length) {
-          reconnectTimer = setTimeout(connect, delay);
-        } else {
-          reconnectTimer = setTimeout(() => {
-            currentIdx = 0;
-            connect();
-          }, delay);
-        }
-      };
-    } catch (e) {
-      reconnectTimer = setTimeout(connect, 500);
-    }
-  }
-
-  connect();
-}
-
-function handleWsMessage(msg) {
-  if (isLive()) return;
-
-  if (msg.k) {
-    const k = msg.k;
-    const candle = {
-      time:   Math.floor(k.t / 1000),
-      open:   +k.o,
-      high:   +k.h,
-      low:    +k.l,
-      close:  +k.c,
-      volume: +k.v || 0
-    };
-
-    if (!isLive()) S.last = +k.c;
-
-    if (S.candles.length) {
-      const last = S.candles[S.candles.length - 1];
-      if (last.time === candle.time) {
-        S.candles[S.candles.length - 1] = candle;
-        try { S.series && S.series.update(candle); } catch (e) {}
-        try { S.focusSeries && S.focusSeries.update(candle); } catch (e) {}
-      } else if (candle.time > last.time) {
-        // کندل قبلی بسته شد → جابه‌جایی پیش‌بینی
-        S.candles.push(candle);
-        if (S.candles.length > 200) {
-          S.candles.shift();
-          try { S.series.setData(S.candles); } catch (e) {}
-        } else {
-          try { S.series && S.series.update(candle); } catch (e) {}
-        }
-        try { S.focusSeries && S.focusSeries.update(candle); } catch (e) {}
-        try {
-          const st = (window.TF_SEC && window.TF_SEC[S.tf]) || (candle.time - last.time) || 60;
-          if (typeof window.shiftPredictionOnNewBar === 'function') {
-            window.shiftPredictionOnNewBar(candle.time, st);
-          }
-        } catch (eSh) { console.warn('ws shift', eSh); }
-      }
-    }
-
-    // اگر صرافی اعلام کرد کندل بسته شده (k.x)
-    try {
-      if (k.x === true || k.x === 'true') {
-        const st = (candle.time - (S.candles.length > 1 ? S.candles[S.candles.length - 2].time : candle.time)) || 60;
-        if (typeof window.shiftPredictionOnNewBar === 'function') {
-          window.shiftPredictionOnNewBar(candle.time, Math.abs(st));
-        }
-      }
-    } catch (eX) {}
-
-    S._lastTickAt = Date.now();
-    updatePriceLabel();
-    if (window.updTick) window.updTick();
-    return;
-  }
-
-  // تیک trade — حداکثر سرعت قیمت + کندل زنده
-  if (msg.p != null || msg.price != null || (msg.data && (msg.data.p || msg.data.price))) {
-    const raw = msg.data || msg;
-    const p = +(raw.p || raw.price);
-    if (p > 0) {
-      updateLiveCandle(p);
-      updatePriceLabel(p);
-      if (window.updTick) window.updTick();
-    }
-  }
-}
-
-function updatePriceLabel(p) {
-  const price = p != null ? p : S.last;
-  const el = document.getElementById('lastPrice');
-  if (el) el.textContent = price < 10 ? price.toFixed(4) : price.toFixed(2);
-}
-
-export function closeWs() {
-  wsGeneration++;
-  if (reconnectTimer) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-  }
-  if (S.ws) {
-    try {
-      S.ws.onclose = null;
-      S.ws.close();
-    } catch (e) {}
-    S.ws = null;
-  }
-  S._wsOk = false;
-}
-
-if (typeof window !== 'undefined') {
-  window.openWs = openWs;
-  window.closeWs = closeWs;
-}
-
-
-
-================================================================================
-FILE: js\trading\orders.js
-SIZE: 15296
-SHA256: 08C6219BA0D1ADFD90AEC9E39F717B461D28640D4DD93CC6349BE3EB227C4D3B
-================================================================================
-/**
- * js/trading/orders.js
- * Tabdeal Pro Terminal — ثبت سفارش (دمو + Live)
- */
-
-import { S } from '../core/state.js';
-import { fmt, toast, baseAsset, calcTradeFee } from '../core/utils.js';
-import { CFG } from '../config/constants.js';
-import { riskCheckOrder } from './risk.js';
-import { attachTPSL } from './tpsl.js';
-import { fillFut, fillSpotLimit, renderAll } from './positions.js';
-import {
-  placeOrder as tdPlaceOrder,
-  setLeverage as tdSetLeverage
-} from '../api/tabdeal-order.js';
-import { refreshAccount } from '../api/tabdeal-account.js';
-import { TD } from '../api/tabdeal-client-v2.js';
-
-/** موجودی آزاد فیوچرز (Live یا دمو) */
-function getFutFree() {
-  if (S.mode === 'live' && S.assets && S.assets.USDT) {
-    const x = S.assets.USDT;
-    const vals = [
-      Number(x.availableBalance),
-      Number(x.futures),
-      Number(x.free),
-      Number(x.walletBalance),
-      Number(x.crossWalletBalance)
-    ].filter(v => !isNaN(v) && v > 0);
-    if (vals.length) return Math.max(...vals);
-  }
-  return Number(S.wallet) || 0;
-}
-
-/**
- * تابع اصلی ثبت سفارش
- */
-export async function placeOrder() {
-  const qty = parseFloat(document.getElementById('orderQty').value);
-  if (!qty || qty <= 0) {
-    toast('مقدار نامعتبر', 'er');
-    return;
-  }
-
-  // تشخیص مطمئن نوع سفارش از UI (اگر S.type جا مانده باشد)
-  let typeStr = String(S.type || 'LIMIT').toUpperCase();
-  const onBtn = document.querySelector('#typeTabs button.on');
-  if (onBtn) {
-    const t = (onBtn.textContent || '').trim().toUpperCase();
-    if (t === 'MARKET' || t.includes('MARKET')) typeStr = 'MARKET';
-    else if (t === 'LIMIT') typeStr = 'LIMIT';
-  }
-  S.type = typeStr;
-
-  const isMarket = typeStr.includes('MARKET');
-  // برای Market همیشه از last/mark استفاده کن — فیلد قیمت را نادیده بگیر
-  let price = isMarket
-    ? (S.last || S.mark || 0)
-    : parseFloat(document.getElementById('orderPrice')?.value);
-  if (!isMarket && (!price || price <= 0)) {
-    price = S.last || S.mark || 0;
-  }
-  const stop = parseFloat(document.getElementById('stopPrice')?.value) || 0;
-
-  if (!isMarket && (!price || price <= 0)) {
-    toast('قیمت Limit نامعتبر — Market بزن یا قیمت نزدیک مارک بگذار', 'er');
-    return;
-  }
-  if (isMarket && !(S.last || S.mark)) {
-    toast('قیمت زنده هنوز لود نشده — چند ثانیه صبر کن', 'er');
-    return;
-  }
-
-  // دروازه ریسک (Live) — اگر کمی بیش از سقف بود مقدار را clamp کن
-  let liveQty = qty;
-  if (S.mode === 'live') {
-    const rc = riskCheckOrder(S.side, liveQty, price || S.last, S.market);
-    if (!rc.ok) {
-      if (rc.softOnly && rc.clampQty && rc.clampQty > 0) {
-        liveQty = rc.clampQty;
-        const qtyEl = document.getElementById('orderQty');
-        if (qtyEl) {
-          qtyEl.value = liveQty >= 0.01 ? liveQty.toFixed(4) : liveQty.toFixed(6);
-        }
-        toast('مقدار به سقف مجاز تنظیم شد: ' +
-          (liveQty >= 0.01 ? liveQty.toFixed(4) : liveQty.toFixed(6)), 'ok');
-      } else {
-        toast('ریسک: ' + rc.issues.join(' · '), 'er');
-        return;
-      }
-    }
-  }
-
-  // چک تریگر برای سفارش‌های Stop
-  if (['STOP', 'STOP_MARKET', 'TAKE_PROFIT_MARKET'].includes(S.type) && !stop) {
-    toast('تریگر لازم است', 'er');
-    return;
-  }
-
-  if (S.market === 'spot') {
-    return placeSpot(qty, price);
-  }
-
-  // فیوچرز — از liveQty (ممکن است clamp شده باشد)
-  const useQty = (S.mode === 'live') ? liveQty : qty;
-  const notional = useQty * (price || S.last);
-  const reduceOnly = document.getElementById('reduceOnly')?.checked;
-  const closePosFlag = document.getElementById('closePos')?.checked;
-  const futBal = getFutFree();
-  const marginNeeded = notional / (S.leverage || 1);
-
-  // 🆕 محاسبه مارجین درگیر در پوزیشن‌های باز فعلی
-  const usedMargin = (S.positions || []).reduce((sum, p) => {
-    return sum + (Math.abs(p.qty * p.entry) / (p.leverage || 1));
-  }, 0);
-
-  // 🆕 موجودی آزاد واقعی (موجودی کل منهای مارجین قفل شده)
-  const freeMargin = futBal - usedMargin;
-
-  // 🆕 بررسی قانون مدیریت ریسک (آیا مارجین مورد نیاز از موجودی آزاد کمتر است؟)
-  if (marginNeeded > freeMargin * 0.99 && !reduceOnly && !closePosFlag) {
-    toast(
-      'موجودی کافی نیست · آزاد: ' + fmt(freeMargin, 4) +
-      ' · نیاز (مارجین): ' + fmt(marginNeeded, 4) +
-      ' · اهرم: ' + (S.leverage || 1) + 'x' +
-      ' · مقدار را کمتر کن',
-      'er'
-    );
-    return;
-  }
-
-  const tp = parseFloat(document.getElementById('tpPrice')?.value) || 0;
-  const sl = parseFloat(document.getElementById('slPrice')?.value) || 0;
-
-  // ═══════════════════════════════════════════
-  // ─── Live → Tabdeal FAPI ───
-  // ═══════════════════════════════════════════
-  if (S.mode === 'live') {
-    if (!TD.connected) {
-      toast('ابتدا به API متصل شو', 'er');
-      return;
-    }
-    // ⭐ چک مجوز ترید فیوچرز
-    if (S.permissions && S.permissions.canTrade === false) {
-      toast('مجوز ترید غیرفعال است (canTrade=false) — از پنل Tabdeal Futures را فعال کن', 'er');
-      return;
-    }
-    try {
-      toast('ارسال سفارش Live · ' + (isMarket ? 'MARKET' : 'LIMIT') + '...');
-
-      // اهرم — خطا را لاگ کن و ادامه بده
-      if (!S._levSkip) {
-        try {
-          await tdSetLeverage(S.symbol, S.leverage || 1);
-        } catch (e) {
-          const m = String(e.message || e);
-          console.warn('[live] setLeverage:', m);
-          if (/read-only|500|Internal/i.test(m)) S._levSkip = true;
-        }
-      }
-
-      const orderType = isMarket ? 'MARKET' : 'LIMIT';
-      let limitPx = price || S.last || S.mark;
-      if (!isMarket && (!limitPx || limitPx <= 0)) {
-        toast('قیمت Limit نامعتبر', 'er');
-        return;
-      }
-
-      console.log('[live] placing', {
-        type: orderType, side: S.side, qty: useQty,
-        price: isMarket ? '(none)' : limitPx,
-        canTrade: S.permissions ? S.permissions.canTrade : 'unknown'
-      });
-
-      const res = await tdPlaceOrder({
-        symbol: S.symbol,
-        side: S.side,
-        type: orderType,
-        qty: useQty,
-        price: isMarket ? undefined : limitPx,
-        reduceOnly: false
-      });
-
-      console.log('[live] order result:', res);
-
-      const filled = res && (
-        res.status === 'FILLED' ||
-        res.status === 'PARTIALLY_FILLED' ||
-        res.avgPrice || res.executedQty
-      );
-
-      if (filled || (res && (res.orderId || res.clientOrderId))) {
-        const fillPx = parseFloat(res.avgPrice || res.price || price || S.last) || S.last;
-        const fillQty = parseFloat(res.executedQty || qty) || qty;
-
-        if (orderType === 'MARKET' || filled) {
-          fillFut({
-            id: res.orderId || (++S.oid),
-            symbol: S.symbol,
-            side: S.side,
-            type: orderType,
-            price: fillPx,
-            qty: fillQty,
-            leverage: S.leverage,
-            reduceOnly: !!reduceOnly || !!closePosFlag,
-            closePos: !!closePosFlag,
-            status: 'FILLED',
-            time: Date.now()
-          });
-          if (tp || sl) attachTPSL(S.symbol, tp, sl, S.side, fillQty);
-          toast((S.side === 'BUY' ? 'Long' : 'Short') + ' Live @ ' + fmt(fillPx));
-        } else {
-          S.orders.push({
-            id: res.orderId || (++S.oid),
-            market: 'futures',
-            symbol: S.symbol,
-            side: S.side,
-            type: orderType,
-            price: limitPx,
-            qty,
-            leverage: S.leverage,
-            status: res.status || 'NEW',
-            time: Date.now()
-          });
-          toast('Limit Live #' + (res.orderId || '') + ' ثبت شد');
-        }
-
-        try {
-          await refreshAccount();
-          syncLiveWallet();
-        } catch (e) {
-          console.warn('[live] refreshAccount after order:', e);
-        }
-        renderAll();
-      } else {
-        toast('پاسخ نامشخص از صرافی', 'er');
-        console.warn('[live] unexpected response', res);
-      }
-    } catch (e) {
-      console.error('[live] placeOrder error:', e);
-      const msg = String(e.message || e);
-      if (/read-only|1290/i.test(msg)) {
-        toast('سرور Tabdeal فقط‌خواندنی است — از پنل وب صرافی هم تست کن؛ اگر آنجا هم خطا داد مشکل سرور است', 'er');
-      } else if (/canTrade|permission|مجوز|not.*allow|FUTURES.*not.*active/i.test(msg)) {
-        toast('مجوز فیوچرز فعال نیست — در تنظیمات API Key تیک Futures/Trade را بزن', 'er');
-      } else if (/قیمت سفارش نامعتبر|invalid.*price/i.test(msg)) {
-        toast('صرافی قیمت را رد کرد — Market بزن یا قیمت Limit را نزدیک مارک بگذار', 'er');
-      } else if (/مقدار|quantity|LOT_SIZE|MIN_NOTIONAL|step/i.test(msg)) {
-        toast('مقدار نامعتبر — مثلاً ۰.۰۰۱ برای BTC', 'er');
-      } else if (/signature|API.?key|auth|401|403/i.test(msg)) {
-        toast('احراز هویت ناموفق — API Key/Secret را دوباره چک کن', 'er');
-      } else {
-        toast('خطای Live: ' + msg, 'er');
-      }
-    }
-    return;
-  }
-
-  // ═══════════════════════════════════════════
-  // ─── دمو ───
-  // ═══════════════════════════════════════════
-  const o = {
-    id: ++S.oid,
-    market: 'futures',
-    symbol: S.symbol,
-    side: S.side,
-    type: S.type,
-    price: price || S.last,
-    stop, qty,
-    leverage: S.leverage,
-    reduceOnly, closePos: closePosFlag,
-    status: 'NEW',
-    time: Date.now()
-  };
-
-  if (
-    S.type === 'MARKET' ||
-    (S.type === 'STOP_MARKET' && trig(o.side, stop, S.last)) ||
-    (S.type === 'TAKE_PROFIT_MARKET' && trigTP(o.side, stop, S.last))
-  ) {
-    o.status = 'FILLED';
-    o.price = S.last;
-    fillFut(o);
-    if (tp || sl) attachTPSL(o.symbol, tp, sl, o.side, qty);
-    toast((S.side === 'BUY' ? 'Long' : 'Short') + ' اجرا @ ' + fmt(S.last));
-  } else if (S.type === 'LIMIT') {
-    S.orders.push(o);
-    if (tp || sl) attachTPSL(o.symbol, tp, sl, o.side, qty);
-    toast('Limit #' + o.id + ' ثبت');
-  } else {
-    S.orders.push(o);
-    toast(S.type + ' #' + o.id + ' در انتظار');
-  }
-
-  renderAll();
-}
-
-/** همگام‌سازی S.wallet با موجودی Live */
-export function syncLiveWallet() {
-  if (S.mode !== 'live' || !S.assets || !S.assets.USDT) return;
-  const x = S.assets.USDT;
-  const total = Math.max(
-    Number(x.walletBalance) || 0,
-    Number(x.marginBalance) || 0,
-    Number(x.futures) || 0,
-    Number(x.free) || 0,
-    Number(x.total) || 0
-  );
-  if (total > 0) S.wallet = total;
-}
-
-/**
- * ثبت سفارش اسپات
- */
-export async function placeSpot(qty, price) {
-  const px = price || S.last || 0;
-  const base = baseAsset(S.symbol);
-  const baseFree = S.baseBal[base] || 0;
-  const quoteFree = S.wallet;
-
-  if (!px || px <= 0) { toast('قیمت نامعتبر', 'er'); return; }
-
-  const cost = qty * px;
-
-  // چک حداقل‌ها
-  if (cost < CFG.MIN_NOTIONAL_USDT && S.side === 'BUY') {
-    toast('ارزش سفارش کم است (حداقل ' + CFG.MIN_NOTIONAL_USDT + ' USDT)', 'er');
-    return;
-  }
-  if (S.side === 'SELL' && qty > baseFree * 1.001) {
-    toast('موجودی ' + base + ' کافی نیست · آزاد: ' + fmt(baseFree, 8), 'er');
-    return;
-  }
-  if (S.side === 'BUY' && cost > quoteFree * 1.002) {
-    toast('USDT کافی نیست · آزاد: ' + fmt(quoteFree, 4) + ' · نیاز: ' + fmt(cost, 4), 'er');
-    return;
-  }
-
-  // Live — در مرحله API
-  if (S.mode === 'live') {
-    toast('حالت Live — در مرحله بعدی پیاده‌سازی می‌شود');
-    return;
-  }
-
-  // دمو — با کارمزد صرافی (اسپات ۰.۱٪)
-  const isMaker = S.type === 'LIMIT';
-  const fee = calcTradeFee(cost, 'spot', isMaker);
-
-  if (S.side === 'BUY') {
-    // BUY: پرداخت cost + fee از USDT، دریافت qty پایه
-    if (cost + fee > quoteFree * 0.999) {
-      toast('USDT کافی نیست (با کارمزد) · نیاز: ' + fmt(cost + fee, 4), 'er');
-      return;
-    }
-
-    if (S.type === 'MARKET') {
-      S.wallet = +(S.wallet - cost - fee).toFixed(8);
-      S.baseBal[base] = +((S.baseBal[base] || 0) + qty).toFixed(8);
-      S.history.unshift({
-        time: Date.now(), symbol: S.symbol, market: 'spot',
-        side: 'BUY', price: px, qty, pnl: -(cost + fee), fee
-      });
-      toast('خرید اسپات @ ' + fmt(px) + ' · کارمزد ' + fmt(fee, 4));
-    } else {
-      S.orders.push({
-        id: ++S.oid, market: 'spot', symbol: S.symbol,
-        side: 'BUY', type: S.type, price: px, stop: 0, qty,
-        status: 'NEW', time: Date.now()
-      });
-      toast('Limit خرید اسپات ثبت');
-    }
-  } else {
-    if (qty > baseFree * 1.0001) { toast('موجودی ' + base + ' کافی نیست', 'er'); return; }
-
-    if (S.type === 'MARKET') {
-      // SELL: کم کردن qty، دریافت cost - fee
-      S.baseBal[base] = +((S.baseBal[base] || 0) - qty).toFixed(8);
-      S.wallet = +(S.wallet + cost - fee).toFixed(8);
-      S.history.unshift({
-        time: Date.now(), symbol: S.symbol, market: 'spot',
-        side: 'SELL', price: px, qty, pnl: cost - fee, fee
-      });
-      toast('فروش اسپات @ ' + fmt(px) + ' · کارمزد ' + fmt(fee, 4));
-    } else {
-      S.orders.push({
-        id: ++S.oid, market: 'spot', symbol: S.symbol,
-        side: 'SELL', type: S.type, price: px, stop: 0, qty,
-        status: 'NEW', time: Date.now()
-      });
-      toast('Limit فروش اسپات ثبت');
-    }
-  }
-
-  renderAll();
-}
-
-/**
- * لغو سفارش
- */
-export function cancelOrder(id) {
-  S.orders = S.orders.filter(o => o.id !== id);
-  toast('لغو شد');
-  renderAll();
-}
-
-// ─── helpers ───
-function trig(side, stop, px) {
-  return side === 'BUY' ? px >= stop : px <= stop;
-}
-function trigTP(side, stop, px) {
-  return side === 'BUY' ? px <= stop : px >= stop;
-}
-
-// ─── window injection ───
-window.placeOrder = placeOrder;
-window.cancelOrder = cancelOrder;
-
-
-================================================================================
-FILE: js\trading\position-alerts.js
-SIZE: 8531
-SHA256: A83A8F98241411F51EF292EEDFBAE508B3AF35812903F9F937A6760CDBC3939C
-================================================================================
-/**
- * position-alerts.js
- * — هشدار مکرر وقتی ≤۱۰٪ تا لیکویید: صدا + چشمک «خطر بدبخت شدی موجودیت رفت»
- * — بعد از لیکویید دمو: استیکر گریه + موجودی صفر
- * — تبریک TP
- */
-import { S } from '../core/state.js';
-
-const LIQ_WARN_KEY = {};
-const TP_CELEB_KEY = {};
-const LIQ_COOLDOWN = 8000; // تکرار مکرر نزدیک لیکویید
-const TP_COOLDOWN = 60000;
-
-function ensureStyle() {
-  if (document.getElementById('posAlertStyle')) return;
-  const st = document.createElement('style');
-  st.id = 'posAlertStyle';
-  st.textContent = [
-    '@keyframes posAlertBlink{0%,100%{opacity:1;transform:translateX(-50%) scale(1)}50%{opacity:.5;transform:translateX(-50%) scale(1.04)}}',
-    '@keyframes cryShake{0%,100%{transform:translateX(-50%) rotate(0)}25%{transform:translateX(-50%) rotate(-2deg)}75%{transform:translateX(-50%) rotate(2deg)}}',
-    '#posAlertGlass{position:fixed;top:78px;left:50%;transform:translateX(-50%);z-index:9999;min-width:320px;max-width:94vw;',
-    'padding:16px 22px;border-radius:16px;backdrop-filter:blur(14px);font-weight:900;font-size:16px;text-align:center;',
-    'pointer-events:none;display:none;box-shadow:0 14px 44px rgba(0,0,0,.55);line-height:1.5;animation:posAlertBlink .55s ease-in-out infinite}',
-    '#posCryGlass{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:10000;min-width:300px;max-width:92vw;',
-    'padding:28px 24px;border-radius:20px;background:rgba(20,10,20,.95);border:3px solid #f87171;color:#fecaca;',
-    'font-weight:900;font-size:18px;text-align:center;display:none;box-shadow:0 20px 60px rgba(0,0,0,.7);line-height:1.6}'
-  ].join('');
-  document.head.appendChild(st);
-}
-
-function showGlass(html, kind) {
-  ensureStyle();
-  let el = document.getElementById('posAlertGlass');
-  if (!el) {
-    el = document.createElement('div');
-    el.id = 'posAlertGlass';
-    document.body.appendChild(el);
-  }
-  if (kind === 'tp') {
-    el.style.background = 'rgba(6,78,59,.94)';
-    el.style.border = '2px solid #22c55e';
-    el.style.color = '#bbf7d0';
-  } else {
-    el.style.background = 'rgba(127,29,29,.95)';
-    el.style.border = '3px solid #ef4444';
-    el.style.color = '#fecaca';
-  }
-  el.innerHTML = html;
-  el.style.display = 'block';
-  clearTimeout(showGlass._t);
-  showGlass._t = setTimeout(function () { el.style.display = 'none'; }, kind === 'tp' ? 10000 : 7000);
-}
-
-function beep(kind) {
-  try {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return;
-    if (!window.__posAlertCtx) window.__posAlertCtx = new AC();
-    const ctx = window.__posAlertCtx;
-    if (ctx.state === 'suspended') ctx.resume();
-    const now = ctx.currentTime;
-    function tone(freq, t0, dur, type, gain) {
-      const o = ctx.createOscillator();
-      const g = ctx.createGain();
-      o.type = type || 'sine';
-      o.frequency.value = freq;
-      g.gain.setValueAtTime(gain || 0.12, t0);
-      g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
-      o.connect(g); g.connect(ctx.destination);
-      o.start(t0); o.stop(t0 + dur + 0.02);
-    }
-    if (kind === 'tp') {
-      tone(523, now, 0.12, 'sine', 0.14);
-      tone(659, now + 0.12, 0.12, 'sine', 0.14);
-      tone(784, now + 0.24, 0.22, 'sine', 0.16);
-    } else if (kind === 'cry') {
-      tone(180, now, 0.25, 'sawtooth', 0.1);
-      tone(140, now + 0.28, 0.35, 'sawtooth', 0.12);
-      tone(110, now + 0.65, 0.4, 'square', 0.08);
-    } else {
-      // خطر لیکویید — سه بوق تند
-      tone(240, now, 0.12, 'square', 0.12);
-      tone(200, now + 0.15, 0.12, 'square', 0.12);
-      tone(160, now + 0.30, 0.22, 'square', 0.14);
-    }
-  } catch (e) {}
-}
-
-function posLiqPrice(p) {
-  if (!p) return 0;
-  if (p.liq > 0) return +p.liq;
-  if (p.liquidationPrice > 0) return +p.liquidationPrice;
-  const entry = +p.entry || 0;
-  const lev = Math.max(1, +p.leverage || 10);
-  const mmr = 0.004;
-  if (!(entry > 0)) return 0;
-  if (p.qty > 0) return entry * (1 - 1 / lev + mmr);
-  return entry * (1 + 1 / lev - mmr);
-}
-
-/** استیکر گریه بعد از لیکویید کامل دمو */
-export function showLiquidationCry(info) {
-  ensureStyle();
-  info = info || {};
-  let el = document.getElementById('posCryGlass');
-  if (!el) {
-    el = document.createElement('div');
-    el.id = 'posCryGlass';
-    document.body.appendChild(el);
-  }
-  const before = info.before != null ? Number(info.before).toFixed(2) : '—';
-  el.innerHTML =
-    '<div style="font-size:64px;line-height:1;margin-bottom:8px">😭</div>' +
-    '<div style="font-size:22px;color:#fca5a5">لیکویید شدی</div>' +
-    '<div style="margin-top:10px;font-size:16px">تمام موجودی دمو سوخت</div>' +
-    '<div style="margin-top:6px;font-size:13px;opacity:.9">قبل: ' + before + ' USDT → الان: 0</div>' +
-    '<div style="margin-top:12px;font-size:14px;color:#fde68a">از منوی موجودی دوباره شارژ کن</div>';
-  el.style.display = 'block';
-  el.style.animation = 'cryShake 0.4s ease-in-out 4';
-  beep('cry');
-  clearTimeout(showLiquidationCry._t);
-  showLiquidationCry._t = setTimeout(function () { el.style.display = 'none'; }, 14000);
-}
-
-/**
- * فاصله باقی‌مانده تا لیکویید ≤ ۱۰٪ → هشدار مکرر صوتی/تصویری
- */
-export function checkNearLiquidation(price) {
-  const px = price || S.mark || S.last;
-  if (!(px > 0) || !S.positions || !S.positions.length) return;
-
-  S.positions.forEach(function (p) {
-    if (!p || !p.qty) return;
-    const mark = (p.symbol === S.symbol) ? px : (S.mark || S.last || p.entry);
-    const entry = +p.entry || 0;
-    const liq = posLiqPrice(p);
-    if (!(entry > 0) || !(liq > 0)) return;
-
-    const totalDist = Math.abs(entry - liq);
-    if (!(totalDist > 0)) return;
-    const remain = p.qty > 0 ? (mark - liq) : (liq - mark);
-    if (remain <= 0) return;
-    const remainPct = remain / totalDist;
-
-    if (remainPct <= 0.10) {
-      const id = String(p.id || p.symbol);
-      const now = Date.now();
-      if (LIQ_WARN_KEY[id] && now - LIQ_WARN_KEY[id] < LIQ_COOLDOWN) return;
-      LIQ_WARN_KEY[id] = now;
-
-      const pctShow = Math.max(1, Math.round(remainPct * 100));
-      const html =
-        '<div style="font-size:28px;margin-bottom:4px">😱⚠</div>' +
-        '<div style="font-size:18px;color:#fecaca">خطر بدبخت شدی</div>' +
-        '<div style="margin-top:6px">موجودیت داره می‌ره · فقط <span style="color:#fde68a;font-size:22px">' + pctShow + '%</span> تا لیکویید</div>' +
-        '<div style="font-size:12px;opacity:.9;margin-top:6px">' + (p.symbol || '') +
-        ' · قیمت ' + mark.toFixed(2) + ' → لیق ' + liq.toFixed(2) + '</div>';
-
-      showGlass(html, 'liq');
-      beep('liq');
-      try {
-        if (typeof window.toast === 'function') {
-          window.toast('⚠ خطر بدبخت شدی · ' + pctShow + '% تا لیکویید · موجودیت می‌سوزد', 'er');
-        }
-      } catch (e) {}
-      console.warn('[POS-ALERT] near-liq DANGER', id, pctShow + '%', { mark: mark, liq: liq });
-    }
-  });
-}
-
-export function celebrateTP(posOrSym, tpPrice, pnlHint) {
-  const sym = (posOrSym && posOrSym.symbol) || posOrSym || (S.symbol || '');
-  const key = String(sym) + '_' + String(tpPrice || '');
-  const now = Date.now();
-  if (TP_CELEB_KEY[key] && now - TP_CELEB_KEY[key] < TP_COOLDOWN) return;
-  TP_CELEB_KEY[key] = now;
-
-  const pnlTxt = (pnlHint != null && isFinite(pnlHint))
-    ? (' · PnL ' + (pnlHint >= 0 ? '+' : '') + Number(pnlHint).toFixed(2) + ' USDT')
-    : '';
-
-  const html =
-    '<div style="font-size:24px;margin-bottom:4px">🎉 مبارک باشه</div>' +
-    '<div style="font-size:18px;color:#86efac">نوش جانت · TP خورد</div>' +
-    '<div style="font-size:13px;margin-top:6px;opacity:.95">' + sym +
-    (tpPrice ? (' @ ' + Number(tpPrice).toFixed(2)) : '') + pnlTxt + '</div>';
-
-  showGlass(html, 'tp');
-  beep('tp');
-  try {
-    if (typeof window.toast === 'function') {
-      window.toast('🎉 مبارک باشه · TP · نوش جانت', 'ok');
-    }
-  } catch (e) {}
-  console.log('[POS-ALERT] TP celebrate', sym, tpPrice);
-}
-
-export function onPriceTick(price) {
-  try { checkNearLiquidation(price); } catch (e) {}
-}
-
-if (typeof window !== 'undefined') {
-  window.checkNearLiquidation = checkNearLiquidation;
-  window.celebrateTP = celebrateTP;
-  window.onPosAlertTick = onPriceTick;
-  window.showLiquidationCry = showLiquidationCry;
-}
-
-
-
-================================================================================
-FILE: js\trading\positions.js
-SIZE: 30217
-SHA256: DFE025601FA4611283F58A2C6768CBDDB9DEC8932C09CAF457CACD79422F99DB
-================================================================================
-/**
- * js/trading/positions.js
- * Tabdeal Pro Terminal — مدیریت پوزیشن‌ها (نسخه نهایی)
- */
-
-import { S } from '../core/state.js';
-import { fmt, toast, saveDemoWallet, calcTradeFee } from '../core/utils.js';
-import { emit, EV } from '../core/events.js';
-import { cancelOrder as cancelTdOrder } from '../api/tabdeal-order.js';
-import { attachTPSL, cancelTPSL } from './tpsl.js';
-
-// ═══════════════════════════════════════════
-// ─── State ───
-// ═══════════════════════════════════════════
-let currentTab = 'pos';
-
-// ═══════════════════════════════════════════
-// ─── رندر اصلی ───
-// ═══════════════════════════════════════════
-export function renderAll() {
-  renderPositions();
-  renderOrders();
-  renderHistory();
-  renderTPSL();
-  updateWalletInfo();
-  // ⭐ ذخیره خودکار وضعیت دمو بعد از هر تغییر
-  try { saveDemoWallet(); } catch (e) {}
-  try {
-    if (typeof window.schedulePositionLinesRefresh === 'function') window.schedulePositionLinesRefresh();
-    else if (typeof window.refreshAllPositionLines === 'function') window.refreshAllPositionLines();
-  } catch (e) {}
-}
-
-function updateWalletInfo() {
-  const w = document.getElementById('walletBalance');
-  const a = document.getElementById('availableBalance');
-
-  let total = Number(S.wallet) || 0;
-  let avail = total;
-
-  if (S.mode === 'live') {
-    const x = (S.assets && S.assets.USDT) ? S.assets.USDT : {};
-    total = Math.max(
-      Number(x.walletBalance) || 0,
-      Number(x.marginBalance) || 0,
-      Number(x.availableBalance) || 0,
-      Number(x.futures) || 0,
-      Number(x.total) || 0,
-      Number(x.free) || 0,
-      Number(S.wallet) || 0
-    );
-    avail = Math.max(
-      Number(x.availableBalance) || 0,
-      Number(x.available) || 0,
-      Number(x.futures) || 0,
-      Number(x.free) || 0,
-      total
-    );
-    S.wallet = total;
-  } else {
-    // دمو: قابل استفاده = موجودی − مارجین پوزیشن‌ها
-    const usedMargin = (S.positions || []).reduce((sum, p) => {
-      return sum + Math.abs(p.qty * p.entry) / (p.leverage || 1);
-    }, 0);
-    avail = Math.max(0, total - usedMargin);
-  }
-
-  if (w) {
-    w.textContent = fmt(total, 2);
-    w.style.color = total > 0 ? 'var(--ac)' : 'var(--rd)';
-  }
-  if (a) {
-    a.textContent = fmt(avail, 2);
-    a.style.color = avail > 0 ? 'var(--tx)' : 'var(--rd)';
-  }
-
-  const usedMargin = (S.positions || []).reduce((sum, p) => {
-    return sum + Math.abs(p.qty * p.entry) / (p.leverage || 1);
-  }, 0);
-  const mEl = document.getElementById('marginUsed');
-  if (mEl) mEl.textContent = fmt(usedMargin, 2);
-  const pnlEl = document.getElementById('unrealizedPnl');
-  if (pnlEl) {
-    const upnl = (S.positions || []).reduce((s, p) => s + posPnl(p), 0);
-    pnlEl.textContent = (upnl >= 0 ? '+' : '') + fmt(upnl, 2);
-    pnlEl.className = upnl >= 0 ? 'sig-buy' : 'sig-sell';
-  }
-}
-
-// ═══════════════════════════════════════════
-// ─── PNL / ROE ───
-// ═══════════════════════════════════════════
-function posPnl(p) {
-  const mark = (p.symbol === S.symbol ? S.mark : S.last) || p.entry;
-  return p.qty * (mark - p.entry);
-}
-
-function posRoe(p) {
-  const pnl = posPnl(p);
-  const margin = Math.abs(p.qty * p.entry) / p.leverage;
-  return margin > 0 ? (pnl / margin) * 100 : 0;
-}
-
-function posLiq(p) {
-  if (!p.qty || !p.entry) return 0;
-  const lev = p.leverage || 10;
-  const mmr = 0.005; // maintenance margin ratio ~0.5%
-  if (p.qty > 0) {
-    return p.entry * (1 - 1 / lev + mmr);
-  } else {
-    return p.entry * (1 + 1 / lev - mmr);
-  }
-}
-
-/** آیا قیمت فعلی به لیکویید رسیده؟ */
-function isLiquidated(p, mark) {
-  if (!p || !p.qty || !mark) return false;
-  const liq = posLiq(p);
-  if (!(liq > 0)) return false;
-  if (p.qty > 0) return mark <= liq;   // Long
-  return mark >= liq;                  // Short
-}
-
-/**
- * بررسی لیکویید همه پوزیشن‌ها — با هر آپدیت قیمت
- * قانون: اگر mark به قیمت لیکویید برسد → بستن اجباری با کارمزد
- */
-export function checkLiquidations(price) {
-  const px = price || S.mark || S.last;
-  if (!(px > 0)) return;
-  if (!S.positions || !S.positions.length) return;
-
-  const toLiq = [];
-  S.positions.forEach(p => {
-    // برای نماد فعلی از px، برای بقیه از last/mark همان نماد (فعلاً همان S.last)
-    const mark = (p.symbol === S.symbol) ? px : (S.mark || S.last || p.entry);
-    if (isLiquidated(p, mark)) toLiq.push({ p, mark });
-  });
-
-  toLiq.forEach(({ p, mark }) => {
-    liquidatePosition(p, mark);
-  });
-}
-
-function liquidatePosition(pos, mark) {
-  if (!pos || !pos.id) {
-    // fallback find by symbol
-    const idx = (S.positions || []).findIndex(x => x === pos || (x.symbol === pos.symbol && x.entry === pos.entry));
-    if (idx < 0) return;
-    pos = S.positions[idx];
-  }
-  const fillPx = mark || S.last || pos.entry;
-  const pnl = pos.qty > 0
-    ? Math.abs(pos.qty) * (fillPx - pos.entry)
-    : Math.abs(pos.qty) * (pos.entry - fillPx);
-  let fee = 0;
-  if (S.mode === 'demo') {
-    fee = calcTradeFee(Math.abs(pos.qty) * fillPx, 'futures', false) || 0;
-    fee += Math.abs(pos.qty * pos.entry) * 0.0005;
-  }
-  const before = S.wallet;
-
-  S.history.unshift({
-    ts: Date.now(),
-    symbol: pos.symbol,
-    side: pos.qty > 0 ? 'SELL' : 'BUY',
-    price: fillPx,
-    qty: Math.abs(pos.qty),
-    pnl: pnl - fee,
-    fee,
-    market: 'futures',
-    note: 'LIQUIDATION'
-  });
-
-  // حذف این پوزیشن + TP/SL مرتبط
-  S.positions = (S.positions || []).filter(x => x.id !== pos.id);
-  S.tpsl = (S.tpsl || []).filter(t => !(t.posId === pos.id || (t.symbol === pos.symbol && t.status === 'ACTIVE' && !t.posId)));
-
-  // ═══ دمو: لیکویید = باخت تمام موجودی ═══
-  if (S.mode === 'demo') {
-    // بستن همه پوزیشن‌های باقی‌مانده بدون برگرداندن مارجین
-    S.positions = [];
-    S.tpsl = (S.tpsl || []).filter(t => t.status !== 'ACTIVE');
-    S.wallet = 0;
-    try { if (typeof saveDemoWallet === 'function') saveDemoWallet(); } catch (eW) {}
-    console.log('💀 LIQUIDATED DEMO TOTAL · before=', before, '→ wallet=0');
-    try {
-      toast('💀 لیکویید · تمام موجودی دمو سوخت · از نو شارژ کنید', 'err');
-    } catch (e) {}
-    try {
-      if (typeof window.showLiquidationCry === 'function') {
-        window.showLiquidationCry({ symbol: pos.symbol, before: before, mark: fillPx });
-      }
-    } catch (eC) {}
-  } else {
-    S.wallet = +(S.wallet + pnl - fee).toFixed(8);
-    if (S.wallet < 0) S.wallet = 0;
-    console.log('💀 LIQUIDATED', pos.symbol, 'id=', pos.id, 'mark=', fillPx, 'liq=', posLiq(pos), 'pnl=', pnl, 'fee=', fee, before, '→', S.wallet);
-    try {
-      toast('💀 لیکویید شد · ' + (pos.symbol || '').replace('USDT', '') +
-        ' · ' + (pos.qty > 0 ? 'Long' : 'Short') +
-        ' @ ' + fmt(fillPx) + ' · PnL ' + (pnl >= 0 ? '+' : '') + fmt(pnl - fee, 4), 'err');
-    } catch (e) {}
-  }
-
-  // یادگیری
-  try {
-    if (typeof window.recordTradeResult === 'function') {
-      window.recordTradeResult({
-        symbol: pos.symbol, side: pos.qty > 0 ? 'BUY' : 'SELL',
-        pnl: S.mode === 'demo' ? -Math.abs(before || 0) : (pnl - fee),
-        win: false, decision: 'LIQUIDATION'
-      });
-    }
-  } catch (e) {}
-
-  renderAll();
-
-}
-
-// ═══════════════════════════════════════════
-// ─── جدول پوزیشن‌ها ───
-// ═══════════════════════════════════════════
-function renderPositions() {
-  const body = document.getElementById('posBody');
-  if (!body) return;
-
-  const positions = S.positions || [];
-  if (!positions.length) {
-    body.innerHTML = '<tr><td colspan="11" style="text-align:center;color:var(--tx2);padding:20px">بدون پوزیشن</td></tr>';
-    return;
-  }
-
-  body.innerHTML = positions.map(p => {
-    const mark = (p.symbol === S.symbol ? S.mark : S.last) || p.entry;
-    const pnl = p.qty * (mark - p.entry);
-    const roe = posRoe(p);
-    const liq = posLiq(p);
-    const sideCls = p.qty > 0 ? 'sig-buy' : 'sig-sell';
-    const sideTxt = p.qty > 0 ? 'Long' : 'Short';
-
-    const symStr = typeof p.symbol === 'string' ? p.symbol : (p.symbol?.symbol || '???');
-    const pid = p.id || symStr;
-    const manageBtn = `<button class="btn" style="padding:2px 6px;font-size:10px;margin-right:4px" onclick="openPosDrawer('${pid}')">مدیریت</button>`;
-    const closeBtn = `<button class="btn btn-rd" style="padding:2px 6px;font-size:10px" onclick="closePos('${pid}')">بستن</button>`;
-
-    return `<tr>
-      <td><b>${symStr.replace('USDT','')}</b><span style="opacity:.5;font-size:9px"> #${String(pid).slice(-4)}</span></td>
-      <td class="${sideCls}">${sideTxt} ${fmt(Math.abs(p.qty), 4)}</td>
-      <td>${fmt(p.entry)}</td>
-      <td>${fmt(mark)}</td>
-      <td style="color:var(--rd)">${fmt(liq)}</td>
-      <td class="${pnl >= 0 ? 'sig-buy' : 'sig-sell'}">${pnl >= 0 ? '+' : ''}${fmt(pnl, 4)}</td>
-      <td class="${roe >= 0 ? 'sig-buy' : 'sig-sell'}">${roe >= 0 ? '+' : ''}${fmt(roe, 2)}%</td>
-      <td>${p.leverage}x</td>
-      <td class="sig-buy">${p.tp ? fmt(p.tp) : '—'}</td>
-      <td class="sig-sell">${p.sl ? fmt(p.sl) : '—'}</td>
-      <td style="white-space:nowrap">${manageBtn}${closeBtn}</td>
-    </tr>`;
-  }).join('');
-}
-
-// ═══════════════════════════════════════════
-// ─── جدول سفارشات باز ───
-// ═══════════════════════════════════════════
-function renderOrders() {
-  const body = document.getElementById('ordBody');
-  if (!body) return;
-
-  const orders = S.orders || [];
-  if (!orders.length) {
-    body.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--tx2);padding:20px">بدون سفارش باز</td></tr>';
-    return;
-  }
-
-  body.innerHTML = orders.map(o => {
-    const sideCls = o.side === 'BUY' ? 'sig-buy' : 'sig-sell';
-    const sideTxt = o.side === 'BUY' ? 'خرید' : 'فروش';
-    const typeTxt = o.type;
-    const statusTxt = o.status || 'NEW';
-
-    return `<tr>
-      <td><b>${(o.symbol || '').replace('USDT','')}</b></td>
-      <td>${o.market === 'spot' ? 'اسپات' : 'فیوچرز'}</td>
-      <td>${typeTxt}</td>
-      <td class="${sideCls}">${sideTxt}</td>
-      <td>${o.price ? fmt(o.price) : '—'}</td>
-      <td>${o.stopPrice ? fmt(o.stopPrice) : '—'}</td>
-      <td>${fmt(o.qty, 4)}</td>
-      <td>${statusTxt}</td>
-      <td>
-        <button class="btn" style="padding:4px 8px;font-size:11px" onclick="cancelOrder('${o.id || o.orderId}')">لغو</button>
-      </td>
-    </tr>`;
-  }).join('');
-}
-
-// ═══════════════════════════════════════════
-// ─── جدول تاریخچه ───
-// ═══════════════════════════════════════════
-function renderHistory() {
-  const body = document.getElementById('hisBody');
-  if (!body) return;
-
-  const history = (S.history || []).slice(0, 50);
-  if (!history.length) {
-    body.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--tx2);padding:20px">بدون تاریخچه</td></tr>';
-    return;
-  }
-
-  body.innerHTML = history.map(h => {
-    const sideCls = h.side === 'BUY' ? 'sig-buy' : 'sig-sell';
-    const sideTxt = h.side === 'BUY' ? 'خرید' : 'فروش';
-    const pnl = h.pnl || 0;
-    const pnlCls = pnl >= 0 ? 'sig-buy' : 'sig-sell';
-
-    return `<tr>
-      <td>${new Date(h.ts).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })}</td>
-      <td><b>${(h.symbol || '').replace('USDT','')}</b></td>
-      <td>${h.market === 'spot' ? 'اسپات' : 'فیوچرز'}</td>
-      <td class="${sideCls}">${sideTxt}</td>
-      <td>${fmt(h.price)}</td>
-      <td>${fmt(h.qty, 4)}</td>
-      <td class="${pnlCls}">${pnl !== 0 ? (pnl > 0 ? '+' : '') + fmt(pnl, 4) : '—'}</td>
-    </tr>`;
-  }).join('');
-}
-
-// ═══════════════════════════════════════════
-// ─── جدول TP/SL ───
-// ═══════════════════════════════════════════
-function renderTPSL() {
-  const body = document.getElementById('tpslBody');
-  if (!body) return;
-
-  const tpsl = (S.tpsl || []).filter(t => t.status === 'ACTIVE');
-  if (!tpsl.length) {
-    body.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--tx2);padding:20px">بدون TP/SL فعال</td></tr>';
-    return;
-  }
-
-  body.innerHTML = tpsl.map(t => {
-    const typeTxt = t.type === 'TP' ? 'Take Profit' : 'Stop Loss';
-    const typeCls = t.type === 'TP' ? 'sig-buy' : 'sig-sell';
-    const sideTxt = t.side === 'BUY' ? 'خرید' : 'فروش';
-
-    return `<tr>
-      <td><b>${(t.symbol || '').replace('USDT','')}</b></td>
-      <td class="${typeCls}">${typeTxt}</td>
-      <td>${fmt(t.trigger)}</td>
-      <td>${sideTxt}</td>
-      <td>${fmt(t.qty, 4)}</td>
-      <td>
-        <button class="btn" style="padding:4px 8px;font-size:11px" onclick="cancelTPSL('${t.id}')">لغو</button>
-      </td>
-    </tr>`;
-  }).join('');
-}
-
-// ═══════════════════════════════════════════
-// ─── Drawer پوزیشن ───
-// ═══════════════════════════════════════════
-export function openPosDrawer(symOrId) {
-  let key = symOrId;
-  if (typeof key === 'object' && key !== null) {
-    key = key.id || key.symbol;
-  }
-  if (key == null || key === '') {
-    console.error('openPosDrawer: invalid key', symOrId);
-    return;
-  }
-  key = String(key);
-
-  // اول با id، بعد با symbol (آخرین)
-  let pos = (S.positions || []).find(p => String(p.id) === key);
-  if (!pos) {
-    const list = (S.positions || []).filter(p => p.symbol === key);
-    pos = list.length ? list[list.length - 1] : null;
-  }
-  if (!pos) {
-    toast('پوزیشن پیدا نشد: ' + key, 'er');
-    return;
-  }
-
-  const sym = pos.symbol;
-  S.selectedPos = pos;
-
-  const drawer = document.getElementById('drawer');
-  if (!drawer) {
-    console.error('❌ Drawer not found! Check index.html for <div class="drawer" id="drawer">');
-    toast('خطا: Drawer پیدا نشد', 'er');
-    return;
-  }
-
-  const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
-  setTxt('drawerSym', (sym || '').replace('USDT', ''));
-  setTxt('drawerSide', pos.qty > 0 ? 'Long' : 'Short');
-  const sideEl = document.getElementById('drawerSide');
-  if (sideEl) sideEl.className = pos.qty > 0 ? 'sig-buy' : 'sig-sell';
-  setTxt('drawerQty', fmt(Math.abs(pos.qty), 4));
-  setTxt('drawerEntry', fmt(pos.entry));
-  setTxt('drawerMark', fmt((sym === S.symbol ? S.mark : S.last) || pos.entry));
-  setTxt('drawerLev', (pos.leverage || 10) + 'x');
-
-  const pnl = posPnl(pos);
-  const roe = posRoe(pos);
-  document.getElementById('drawerPnl').textContent = (pnl >= 0 ? '+' : '') + fmt(pnl, 4);
-  document.getElementById('drawerPnl').className = pnl >= 0 ? 'sig-buy' : 'sig-sell';
-  document.getElementById('drawerRoe').textContent = (roe >= 0 ? '+' : '') + fmt(roe, 2) + '%';
-  document.getElementById('drawerRoe').className = roe >= 0 ? 'sig-buy' : 'sig-sell';
-
-  const tpInput = document.getElementById('drawerTP');
-  const slInput = document.getElementById('drawerSL');
-  const applyBtn = document.getElementById('drawerApplyTPSL');
-  const closeBtn = document.getElementById('drawerCloseBtn');
-  const partialBtn = document.getElementById('drawerPartialBtn');
-
-  if (tpInput) { tpInput.value = pos.tp || ''; tpInput.disabled = false; }
-  if (slInput) { slInput.value = pos.sl || ''; slInput.disabled = false; }
-  if (applyBtn) { applyBtn.disabled = false; applyBtn.onclick = () => applyDrawerTPSL(); }
-  if (closeBtn) { closeBtn.disabled = false; closeBtn.onclick = () => closePosFromDrawer(); }
-  if (partialBtn) { partialBtn.disabled = false; partialBtn.onclick = () => partialClose(); }
-
-  drawer.classList.add('open');
-  console.log('✅ Drawer opened for:', sym);
-}
-
-export function closeDrawer() {
-  const drawer = document.getElementById('drawer');
-  if (drawer) drawer.classList.remove('open');
-  S.selectedPos = null;
-}
-
-export function applyDrawerTPSL() {
-  const pos = S.selectedPos;
-  if (!pos) return;
-
-  const tpEl = document.getElementById('drawerTP');
-  const slEl = document.getElementById('drawerSL');
-  const tp = tpEl ? parseFloat(tpEl.value) : 0;
-  const sl = slEl ? parseFloat(slEl.value) : 0;
-
-  // پاک کردن TP/SL قبلی این نماد
-  S.tpsl = (S.tpsl || []).filter(t => !(t.symbol === pos.symbol && t.status === 'ACTIVE'));
-
-  if (tp > 0) {
-    pos.tp = tp;
-  } else {
-    pos.tp = null;
-  }
-  if (sl > 0) {
-    pos.sl = sl;
-  } else {
-    pos.sl = null;
-  }
-
-  // attachTPSL(sym, tp, sl, side, qty) — side = جهت پوزیشن اصلی
-  const side = pos.qty > 0 ? 'BUY' : 'SELL';
-  attachTPSL(pos.symbol, tp || 0, sl || 0, side, Math.abs(pos.qty));
-
-  toast('TP/SL تنظیم شد');
-  renderAll();
-}
-
-export function closePosFromDrawer() {
-  const pos = S.selectedPos;
-  if (!pos) return;
-  if (confirm('پوزیشن ' + pos.symbol + ' بسته شود؟')) {
-    closePos(pos.id || pos.symbol);
-    closeDrawer();
-  }
-}
-
-/** قیمت زنده برای تسویه — هرگز 0 برنگرداند */
-function liveMark(sym, fallbackEntry) {
-  let px = 0;
-  if (sym === S.symbol) {
-    px = S.last || S.mark || 0;
-  } else {
-    px = S.last || S.mark || 0;
-  }
-  if (!px || px <= 0) px = fallbackEntry || 0;
-  return px;
-}
-
-/** PnL محقق‌شده: qty مثبت = Long */
-function realizedPnl(pos, exitPrice) {
-  // Long:  (exit - entry) * qty
-  // Short: (entry - exit) * |qty|  ≡ qty * (exit - entry) وقتی qty منفی است
-  return pos.qty * (exitPrice - pos.entry);
-}
-
-export function partialClose() {
-  const pos = S.selectedPos;
-  if (!pos) return;
-  const maxQ = Math.abs(pos.qty);
-  const qtyStr = prompt('مقدار برای بستن (از ' + fmt(maxQ, 4) + '):', String(maxQ / 2));
-  if (!qtyStr) return;
-  let qty = parseFloat(qtyStr);
-  if (isNaN(qty) || qty <= 0) {
-    toast('مقدار نامعتبر', 'er');
-    return;
-  }
-  qty = Math.min(qty, maxQ);
-
-  const exitPx = liveMark(pos.symbol, pos.entry);
-  const closeSigned = pos.qty > 0 ? qty : -qty;
-  const pnl = pos.qty > 0
-    ? qty * (exitPx - pos.entry)
-    : qty * (pos.entry - exitPx);
-
-  const before = S.wallet;
-  S.wallet = +(S.wallet + pnl).toFixed(8);
-
-  if (qty >= maxQ - 1e-12) {
-    // بستن کامل
-    S.positions = (S.positions || []).filter(p => p.symbol !== pos.symbol);
-    (S.tpsl || []).filter(t => t.symbol === pos.symbol && t.status === 'ACTIVE')
-      .forEach(t => { t.status = 'CANCELLED'; });
-  } else {
-    pos.qty = pos.qty > 0 ? pos.qty - qty : pos.qty + qty;
-  }
-
-  S.history.unshift({
-    ts: Date.now(),
-    symbol: pos.symbol,
-    side: pos.qty > 0 || closeSigned > 0 ? 'SELL' : 'BUY',
-    price: exitPx,
-    qty,
-    pnl,
-    market: 'futures'
-  });
-
-  console.log('💰 partialClose · pnl=', pnl, 'wallet', before, '→', S.wallet);
-  toast('بستن جزئی · PnL: ' + (pnl >= 0 ? '+' : '') + fmt(pnl, 4) +
-    ' · موجودی: ' + fmt(S.wallet, 2));
-  closeDrawer();
-  renderAll();
-}
-
-export function closePos(symOrId) {
-  let sym = symOrId;
-  if (typeof sym === 'object' && sym !== null) sym = sym.id || sym.symbol;
-  sym = String(sym || '');
-  if (!sym) {
-    toast('نماد نامعتبر', 'er');
-    return;
-  }
-
-  let idx = (S.positions || []).findIndex(p => String(p.id) === sym);
-  if (idx < 0) idx = (S.positions || []).findIndex(p => p.symbol === sym);
-  if (idx < 0) {
-    toast('پوزیشن پیدا نشد: ' + sym, 'er');
-    return;
-  }
-
-  const pos = S.positions[idx];
-  const exitPx = liveMark(pos.symbol, pos.entry);
-  const pnl = realizedPnl(pos, exitPx);
-  const before = S.wallet;
-
-  S.history.unshift({
-    ts: Date.now(),
-    symbol: sym,
-    side: pos.qty > 0 ? 'SELL' : 'BUY',
-    price: exitPx,
-    qty: Math.abs(pos.qty),
-    pnl,
-    market: S.market || 'futures'
-  });
-
-  S.positions.splice(idx, 1);
-  S.wallet = +(S.wallet + pnl).toFixed(8);
-
-  // یادگیری از برد/باخت
-  try {
-    if (typeof window.recordTradeResult === 'function') {
-      const side0 = pos.qty > 0 ? 'BUY' : 'SELL';
-      window.recordTradeResult({
-        symbol: sym,
-        side: side0,
-        pnl: pnl,
-        entry: pos.entry,
-        exit: exitPx,
-        tf: S.tf,
-        decision: (S.labSignal && S.labSignal.state) || (S.labSignal && S.labSignal.signal) || '',
-        regime: (window.Precision && window.Precision.regime) || '',
-        metaAccept: !!(S.labSignal && S.labSignal.meta && S.labSignal.meta.accept)
-      });
-    }
-    if (typeof window.recordForwardOutcome === 'function') {
-      window.recordForwardOutcome({
-        symbol: sym,
-        side: pos.qty > 0 ? 'BUY' : 'SELL',
-        pnl: pnl,
-        entry: pos.entry,
-        exit: exitPx,
-        tf: S.tf,
-        score: S.labSignal && S.labSignal.booktScore,
-        confirms: S.labSignal && S.labSignal.bookt && S.labSignal.bookt.confirms,
-        regime: window.Precision && window.Precision.regime
-      });
-    }
-    // آزاد کردن قفل STRONG بعد از بستن
-    try { if (window.Advanced) window.Advanced.strongLock = null; } catch (e) {}
-  } catch (eLearn) { console.warn('learn', eLearn); }
-
-
-  // لغو TP/SL
-  (S.tpsl || []).filter(t => t.symbol === sym && t.status === 'ACTIVE')
-    .forEach(t => {
-      try { cancelTPSL(t.id); } catch (e) { t.status = 'CANCELLED'; }
-    });
-
-  console.log('💰 closePos', sym,
-    'entry=', pos.entry, 'exit=', exitPx,
-    'qty=', pos.qty, 'pnl=', pnl,
-    'wallet', before, '→', S.wallet);
-
-  toast('پوزیشن بسته شد · PnL: ' + (pnl >= 0 ? '+' : '') + fmt(pnl, 4) +
-    ' · موجودی: ' + fmt(S.wallet, 2));
-  renderAll();
-}
-
-export function showTab(tab, btn) {
-  currentTab = tab;
-  document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('on'));
-  if (btn) btn.classList.add('on');
-  ['pos', 'ord', 'his', 'tpsl'].forEach(t => {
-    const el = document.getElementById('tab-' + t);
-    if (el) el.classList.toggle('on', t === tab);
-  });
-}
-
-/**
- * پر کردن پوزیشن از سفارش (order object) یا فقط تغییر نماد (string)
- * ⚠️ قبلاً فقط symbol را ست می‌کرد و object می‌گرفت → S.symbol = [object Object]
- */
-export function fillFut(orderOrSym) {
-  // ─── حالت ۱: فقط تغییر نماد (string) ───
-  if (typeof orderOrSym === 'string') {
-    const sym = orderOrSym;
-    const hidden = document.getElementById('symbolSelect');
-    const input = document.getElementById('symbolSearch');
-    if (hidden) hidden.value = sym;
-    if (input) input.value = sym;
-    S.symbol = sym;
-    toast('نماد: ' + sym.replace('USDT', ''));
-    return;
-  }
-
-  // ─── حالت ۲: پر کردن پوزیشن از order object ───
-  const o = orderOrSym;
-  if (!o || typeof o !== 'object' || !o.symbol) {
-    console.error('fillFut: invalid order', o);
-    toast('خطا در پر کردن پوزیشن', 'er');
-    return;
-  }
-
-  const sym = String(o.symbol);
-  const qty = parseFloat(o.qty) || 0;
-  if (!qty) {
-    toast('مقدار نامعتبر', 'er');
-    return;
-  }
-
-  const side = (o.side || 'BUY').toUpperCase();
-  const signedQty = side === 'BUY' ? qty : -qty;
-  const entry = parseFloat(o.price) || S.last || 0;
-  const lev = parseFloat(o.leverage) || S.leverage || 10;
-  const reduceOnly = !!o.reduceOnly || !!o.closePos;
-
-  // ─── حالت چندپوزیشنی: هر سفارش باز = پوزیشن جدا (id یکتا)
-  // reduceOnly / closePos → بستن یک پوزیشن (با id یا آخرین هم‌نماد)
-
-  const fillPx = entry > 0 ? entry : liveMark(sym, 0);
-  if (!fillPx || fillPx <= 0) {
-    toast('قیمت نامعتبر برای تسویه', 'er');
-    return;
-  }
-
-  const isMaker = (o.type === 'LIMIT');
-  const applyFee = (tradeQty) => {
-    if (S.mode !== 'demo') return 0;
-    const fee = calcTradeFee(Math.abs(tradeQty) * fillPx, 'futures', isMaker);
-    if (fee > 0) S.wallet = +(S.wallet - fee).toFixed(8);
-    return fee;
-  };
-
-  if (!Array.isArray(S.positions)) S.positions = [];
-
-  // بستن / کاهش
-  if (reduceOnly || o.closePos) {
-    let pos = null;
-    if (o.posId) pos = S.positions.find(p => String(p.id) === String(o.posId));
-    if (!pos) {
-      // آخرین پوزیشن هم‌نماد با جهت مخالف سفارش بستن
-      const cands = S.positions.filter(p => p.symbol === sym);
-      // ترجیح: خلاف جهت signedQty
-      pos = cands.slice().reverse().find(p => (p.qty > 0) !== (signedQty > 0)) || cands[cands.length - 1];
-    }
-    if (!pos) {
-      toast('پوزیشنی برای بستن وجود ندارد', 'er');
-      return;
-    }
-    const closeQty = Math.min(Math.abs(signedQty), Math.abs(pos.qty));
-    const pnl = pos.qty > 0
-      ? closeQty * (fillPx - pos.entry)
-      : closeQty * (pos.entry - fillPx);
-    const beforeW = S.wallet;
-    const fee = applyFee(closeQty);
-    S.wallet = +(S.wallet + pnl).toFixed(8);
-
-    if (Math.abs(pos.qty) <= closeQty + 1e-12) {
-      S.history.unshift({
-        ts: Date.now(), symbol: sym,
-        side: pos.qty > 0 ? 'SELL' : 'BUY',
-        price: fillPx, qty: Math.abs(pos.qty), pnl: pnl - fee, fee, market: 'futures'
-      });
-      S.positions = S.positions.filter(p => p.id !== pos.id);
-      (S.tpsl || []).filter(t => t.posId === pos.id || (t.symbol === sym && t.status === 'ACTIVE'))
-        .forEach(t => { t.status = 'CANCELED'; });
-      console.log('💰 fillFut close full · pnl=', pnl, 'fee=', fee, beforeW, '→', S.wallet);
-      try {
-        if (typeof window.onAutoTradeClosed === 'function') {
-          window.onAutoTradeClosed(pnl, (pos.side || (qty > 0 ? 'BUY' : 'SELL')));
-        }
-      } catch (eLearn) {}
-      toast('پوزیشن بسته شد · PnL: ' + (pnl >= 0 ? '+' : '') + fmt(pnl, 4) +
-        (fee ? ' · کارمزد ' + fmt(fee, 4) : '') +
-        ' · موجودی: ' + fmt(S.wallet, 2));
-    } else {
-      pos.qty = pos.qty > 0 ? pos.qty - closeQty : pos.qty + closeQty;
-      S.history.unshift({
-        ts: Date.now(), symbol: sym,
-        side: pos.qty > 0 ? 'SELL' : 'BUY',
-        price: fillPx, qty: closeQty, pnl: pnl - fee, fee, market: 'futures'
-      });
-      console.log('💰 fillFut close partial · pnl=', pnl, 'fee=', fee, beforeW, '→', S.wallet);
-      toast('بستن جزئی · PnL: ' + (pnl >= 0 ? '+' : '') + fmt(pnl, 4));
-    }
-    renderAll();
-    return;
-  }
-
-  // باز کردن پوزیشن جدید (همیشه جدا — بدون ادغام)
-  const fee = applyFee(Math.abs(signedQty));
-  const newPos = {
-    id: 'P' + Date.now() + '_' + Math.floor(Math.random() * 1e6),
-    symbol: sym,
-    qty: signedQty,
-    entry: fillPx,
-    leverage: lev,
-    margin: Math.abs(signedQty * fillPx) / lev,
-    tp: o.tp || null,
-    sl: o.sl || null,
-    openedAt: Date.now()
-  };
-  // چک مارجین دمو
-  if (S.mode === 'demo') {
-    const used = S.positions.reduce((s, p) => s + Math.abs(p.qty * p.entry) / (p.leverage || 1), 0);
-    const need = newPos.margin;
-    if (need > (S.wallet - used) + 1e-8) {
-      toast('مارجین کافی نیست · نیاز ' + fmt(need, 2) + ' · آزاد ' + fmt(Math.max(0, S.wallet - used), 2), 'er');
-      // بازگردانی کارمزد
-      if (fee > 0) S.wallet = +(S.wallet + fee).toFixed(8);
-      return;
-    }
-  }
-  S.positions.push(newPos);
-  // TP/SL اگر در سفارش بود
-  if (newPos.tp || newPos.sl) {
-    try {
-      attachTPSL(sym, newPos.tp || 0, newPos.sl || 0, side, Math.abs(signedQty));
-      // لینک به posId
-      (S.tpsl || []).slice(-2).forEach(t => { t.posId = newPos.id; });
-    } catch (e) {}
-  }
-  console.log('💰 fillFut OPEN multi · id=', newPos.id, side, '@', fillPx, 'qty=', signedQty, 'positions=', S.positions.length);
-  toast((side === 'BUY' ? 'Long' : 'Short') + ' باز شد @ ' + fmt(fillPx) +
-    ' · #' + String(newPos.id).slice(-4) +
-    (fee ? ' · کارمزد ' + fmt(fee, 4) : '') +
-    ' · پوزیشن‌ها: ' + S.positions.length);
-  renderAll();
-}
-
-export function fillSpotLimit(orderOrSym) {
-  // اگر string بود فقط نماد را ست کن
-  if (typeof orderOrSym === 'string') {
-    fillFut(orderOrSym);
-    const priceInput = document.getElementById('orderPrice');
-    if (priceInput) priceInput.value = (S.last || 0).toFixed(S.last < 10 ? 4 : 2);
-    return;
-  }
-  // اگر order بود، فعلاً مثل قبل نماد را ست می‌کنیم (منطق اسپات در placeSpot است)
-  fillFut(orderOrSym.symbol || orderOrSym);
-}
-
-// ─── تزریق به window ───
-Object.assign(window, {
-  renderAll,
-  openPosDrawer,
-  closeDrawer,
-  applyDrawerTPSL,
-  closePosFromDrawer,
-  partialClose,
-  closePos,
-  showTab,
-  fillFut,
-  fillSpotLimit
-});
-if (typeof window !== 'undefined') {
-  window.checkLiquidations = checkLiquidations;
-  window.closePos = closePos;
-  window.openPosDrawer = openPosDrawer;
-}
-
-
-
-================================================================================
-FILE: js\trading\risk.js
-SIZE: 3889
-SHA256: F55C8BB37478C76E26A445D412AB2B9867CB49AAC32523AD8C2AAD88A717A56A
-================================================================================
-/**
- * js/trading/risk.js
- * Tabdeal Pro Terminal — دروازه ریسک
- */
-
-import { S } from '../core/state.js';
-import { CFG } from '../config/constants.js';
-import { fmt } from '../core/utils.js';
-
-/**
- * چک ریسک قبل از ارسال سفارش واقعی
- * @returns {{ok: boolean, issues: string[], bal: number, notional: number, maxNotional: number, maxQty: number, clampQty: number|null}}
- */
-export function riskCheckOrder(side, qty, price, market) {
-  const issues = [];
-  const px = price || S.last || S.mark || 0;
-  const notional = qty * px;
-
-  if (!qty || qty <= 0) issues.push('مقدار نامعتبر');
-  if (!px || px <= 0) issues.push('قیمت نامعتبر');
-
-  const bal = market === 'spot'
-    ? getSpotQuoteFree()
-    : getFuturesAvail();
-
-  // 95٪ از ظرفیت اهرم — کمی فضای امن
-  const maxNotional = market === 'futures'
-    ? bal * (S.leverage || 1) * 0.95
-    : bal * 0.95;
-
-  const maxQty = px > 0 ? maxNotional / px : 0;
-  let clampQty = null;
-
-  if (notional > maxNotional && maxQty > 0) {
-    // اگر فقط کمی بیشتر است → پیشنهاد clamp
-    const overPct = (notional - maxNotional) / maxNotional;
-    clampQty = maxQty * 0.98;
-
-    if (overPct <= 0.08) {
-      // تا ۸٪ بیشتر → فقط هشدار نرم، قابل clamp خودکار
-      issues.push(
-        'مقدار کمی بیش از سقف · حداکثر ≈ ' +
-        (clampQty >= 0.01 ? clampQty.toFixed(4) : clampQty.toFixed(6)) +
-        ' (آزاد ' + fmt(bal, 2) + ' · اهرم ' + (S.leverage || 1) + 'x)'
-      );
-    } else {
-      issues.push(
-        'حجم بیش از موجودی · سقف ≈ ' + fmt(maxNotional, 2) +
-        ' USDT · آزاد: ' + fmt(bal, 2) +
-        ' · اهرم: ' + (S.leverage || 1) + 'x' +
-        ' · حداکثر مقدار ≈ ' + (maxQty >= 0.01 ? maxQty.toFixed(4) : maxQty.toFixed(6)) +
-        ' · مقدار را کم کن'
-      );
-    }
-  }
-
-  if (notional < CFG.MIN_NOTIONAL_USDT && side === 'BUY' && notional > 0) {
-    issues.push('ارزش سفارش کمتر از حداقل ' + CFG.MIN_NOTIONAL_USDT + ' USDT');
-  }
-
-  if (S._lastTickAt && Date.now() - S._lastTickAt > 180000) {
-    issues.push('قیمت کهنه — معامله مسدود');
-  }
-
-  const statusEl = document.getElementById('priceStatus');
-  if (statusEl && statusEl.textContent === 'آفلاین') {
-    issues.push('بازار آفلاین — سفارش واقعی مجاز نیست');
-  }
-
-  // soft = فقط نیاز به clamp دارد (نه خطای سخت)
-  const softOnly = issues.length === 1 && clampQty != null &&
-    notional > maxNotional && ((notional - maxNotional) / maxNotional) <= 0.08;
-
-  return {
-    ok: issues.length === 0,
-    softOnly,
-    issues,
-    bal,
-    notional,
-    maxNotional,
-    maxQty,
-    clampQty
-  };
-}
-
-function getSpotQuoteFree() {
-  if (S.assets && S.assets.USDT) {
-    const x = S.assets.USDT;
-    const v = Number(x.spot);
-    if (!isNaN(v) && v > 0) return v;
-    if (S.market === 'spot' && x.spot != null) return Number(x.spot) || 0;
-    return Number(x.free) || 0;
-  }
-  return Number(S.wallet) || 0;
-}
-
-function getFuturesAvail() {
-  // اولویت: availableBalance واقعی
-  if (S.assets && S.assets.USDT) {
-    const x = S.assets.USDT;
-    const prefer = ['availableBalance', 'available', 'futures', 'free'];
-    for (const k of prefer) {
-      const v = Number(x[k]);
-      if (!isNaN(v) && v > 0) return v;
-    }
-    // fallback
-    for (const k of ['walletBalance', 'crossWalletBalance', 'marginBalance', 'total']) {
-      const v = Number(x[k]);
-      if (!isNaN(v) && v > 0) return v;
-    }
-  }
-  if (S.mode !== 'live') {
-    const w = Number(S.wallet);
-    if (!isNaN(w) && w > 0) return w;
-  }
-  return 0;
-}
-
-
-
-================================================================================
-FILE: js\trading\tpsl.js
-SIZE: 3966
-SHA256: EE0EA6E946B71AB69868D604485A82E03BE35D337B08E90350F1B3BD23995938
-================================================================================
-/**
- * js/trading/tpsl.js
- * Tabdeal Pro Terminal — مدیریت TP/SL
- */
-
-import { S } from '../core/state.js';
-import { fmt, toast } from '../core/utils.js';
-import { fillFut } from './positions.js';
-import { checkNearLiquidation, celebrateTP } from './position-alerts.js';
-
-/**
- * اتصال TP و SL به یک سفارش
- */
-export function attachTPSL(sym, tp, sl, side, qty) {
-  const closeSide = side === 'BUY' ? 'SELL' : 'BUY';
-
-  if (tp > 0) {
-    S.tpsl.push({
-      id: ++S.oid,
-      symbol: sym,
-      type: 'TP',
-      trigger: tp,
-      side: closeSide,
-      qty,
-      status: 'ACTIVE'
-    });
-  }
-  if (sl > 0) {
-    S.tpsl.push({
-      id: ++S.oid,
-      symbol: sym,
-      type: 'SL',
-      trigger: sl,
-      side: closeSide,
-      qty,
-      status: 'ACTIVE'
-    });
-  }
-}
-
-/**
- * بررسی فعال شدن TP/SL و سفارش‌های معطل
- * از ticker با هر آپدیت صدا زده می‌شه
- */
-export function checkStops() {
-  const price = S.last;
-  if (!price) return;
-
-  // قانون لیکویید
-  try {
-    if (typeof window.checkLiquidations === 'function') window.checkLiquidations(price);
-  } catch (e) {}
-  try { checkNearLiquidation(price); } catch (e2) {}
-
-  // چک سفارش‌های معطل
-  S.orders.slice().forEach(o => {
-    if (o.status !== 'NEW') return;
-
-    // اسپات Limit
-    if (o.market === 'spot') {
-      if (o.type === 'LIMIT') {
-        const hitBuy = o.side === 'BUY' && price <= o.price;
-        const hitSell = o.side === 'SELL' && price >= o.price;
-        if (hitBuy || hitSell) {
-          o.price = price;
-          if (typeof fillSpotLimit === 'function') fillSpotLimit(o);
-          renderAll();
-        }
-      }
-      return;
-    }
-
-    // فیوچرز
-    if (o.type === 'LIMIT') {
-      const hitBuy = o.side === 'BUY' && price <= o.price;
-      const hitSell = o.side === 'SELL' && price >= o.price;
-      if (hitBuy || hitSell) {
-        o.price = price;
-        o.status = 'FILLED';
-        fillFut(o);
-        toast('Limit #' + o.id + ' اجرا');
-        renderAll();
-      }
-    } else if (o.type === 'STOP' || o.type === 'STOP_MARKET') {
-      if (trig(o.side, o.stop, price)) {
-        o.price = price;
-        o.status = 'FILLED';
-        fillFut(o);
-        toast('Stop تریگر');
-        renderAll();
-      }
-    } else if (o.type === 'TAKE_PROFIT_MARKET') {
-      if (trigTP(o.side, o.stop, price)) {
-        o.price = price;
-        o.status = 'FILLED';
-        fillFut(o);
-        try { celebrateTP(o.symbol, o.stop || price); } catch (eC) {}
-        toast('🎉 TP اجرا · مبارک باشه');
-        renderAll();
-      }
-    }
-  });
-
-  // چک TP/SL
-  S.tpsl.slice().forEach(t => {
-    if (t.status !== 'ACTIVE') return;
-    const hit = t.type === 'TP'
-      ? (t.side === 'SELL' ? price >= t.trigger : price <= t.trigger)
-      : (t.side === 'SELL' ? price <= t.trigger : price >= t.trigger);
-
-    if (hit) {
-      fillFut({
-        id: t.id, symbol: t.symbol, side: t.side, type: 'MARKET',
-        price, qty: t.qty, leverage: 10,
-        reduceOnly: true, closePos: true,
-        status: 'FILLED', time: Date.now()
-      });
-      t.status = 'FILLED';
-      if (t.type === 'TP') {
-        try { celebrateTP(t.symbol, t.trigger); } catch (eC) {}
-        toast('🎉 TP اجرا · مبارک باشه');
-      } else {
-        toast(t.type + ' اجرا');
-      }
-      renderAll();
-    }
-  });
-}
-
-/**
- * حذف TP/SL
- */
-export function cancelTPSL(id) {
-  S.tpsl = S.tpsl.filter(t => t.id !== id);
-  toast('حذف شد');
-  renderAll();
-}
-
-// ─── helpers ───
-function trig(side, stop, px) {
-  return side === 'BUY' ? px >= stop : px <= stop;
-}
-
-function trigTP(side, stop, px) {
-  return side === 'BUY' ? px <= stop : px >= stop;
-}
-
-// برای onclick در HTML
-window.cancelTPSL = cancelTPSL;
-if (typeof window !== "undefined") { window.attachTPSL = attachTPSL; window.checkStops = checkStops; window.cancelTPSL = cancelTPSL; }
-
-
-
-================================================================================
-FILE: js\ui\analysis-modal.js
-SIZE: 22436
-SHA256: D13B871F9B3CCBEEA9C28C5FB3C1498A3EBB1B84AE6E3C726963D6D05476B124
-================================================================================
-/**
- * js/ui/analysis-modal.js
- * Tabdeal Pro Terminal — مودال تحلیل (نسخه 5.5)
- * ⭐ نمایش Confidence Score
- */
-
-import { S } from '../core/state.js';
-import { fmt } from '../core/utils.js';
-import { toast } from '../core/utils.js';
-import { sma, ema, rsi, macdCalc, stochastic, atr, bollinger } from '../chart/indicators.js';
-import { buildAdvancedTA2 } from '../chart/advanced-ta2.js';
-
-// ═══════════════════════════════════════════
-// ─── اندیکاتورها → سیگنال ───
-// ═══════════════════════════════════════════
-function indicatorSignals(data) {
-  if (!data || data.length < 60) return [];
-
-  const n = data.length;
-  const last = data[n - 1];
-
-  const ma7   = sma(data, 7);
-  const ma25  = sma(data, 25);
-  const ma99  = sma(data, 99);
-  const ema21 = ema(data, 21);
-  const rsiV  = rsi(data, 14);
-  const st    = stochastic(data, 14, 3);
-  const macd  = macdCalc(data);
-  const atrV  = atr(data, 14);
-  const bb    = bollinger(data, 20, 2);
-
-  const lastMA7   = ma7.length   ? ma7[ma7.length - 1].value   : last.close;
-  const lastMA25  = ma25.length  ? ma25[ma25.length - 1].value : last.close;
-  const lastMA99  = ma99.length  ? ma99[ma99.length - 1].value : last.close;
-  const lastEMA   = ema21.length ? ema21[ema21.length - 1].value : last.close;
-  const lastRSI   = rsiV.length  ? rsiV[rsiV.length - 1].value : 50;
-  const lastK     = st.k.length  ? st.k[st.k.length - 1].value : 50;
-  const lastD     = st.d.length  ? st.d[st.d.length - 1].value : 50;
-  const lastMacd  = macd.line.length   ? macd.line[macd.line.length - 1].value     : 0;
-  const lastSig   = macd.signal.length ? macd.signal[macd.signal.length - 1].value : 0;
-  const lastAtr   = atrV.length  ? atrV[atrV.length - 1].value : 0;
-  const lastBBup  = bb.up.length  ? bb.up[bb.up.length - 1].value  : last.close;
-  const lastBBlo  = bb.lo.length  ? bb.lo[bb.lo.length - 1].value  : last.close;
-
-  function sig(buy, sell) {
-    return buy ? 'buy' : sell ? 'sell' : 'neu';
-  }
-
-  function strength(val, buyT, sellT) {
-    if (val >= buyT) return 'قوی';
-    if (val <= sellT) return 'قوی';
-    if (val >= buyT - 10 || val <= sellT + 10) return 'متوسط';
-    return 'ضعیف';
-  }
-
-  return [
-    {
-      name: 'MA 7/25',
-      val: fmt(lastMA7) + ' / ' + fmt(lastMA25),
-      signal: sig(lastMA7 > lastMA25, lastMA7 < lastMA25),
-      power: Math.abs(lastMA7 - lastMA25) / last.close > 0.005 ? 'قوی' : 'متوسط',
-      desc: lastMA7 > lastMA25 ? 'تقاطع صعودی میانگین کوتاه' : 'تقاطع نزولی'
-    },
-    {
-      name: 'MA 25/99',
-      val: fmt(lastMA25) + ' / ' + fmt(lastMA99),
-      signal: sig(lastMA25 > lastMA99, lastMA25 < lastMA99),
-      power: 'متوسط',
-      desc: lastMA25 > lastMA99 ? 'روند میان‌مدت صعودی' : 'روند میان‌مدت نزولی'
-    },
-    {
-      name: 'EMA 21',
-      val: fmt(lastEMA),
-      signal: sig(last.close > lastEMA, last.close < lastEMA),
-      power: Math.abs(last.close - lastEMA) / last.close > 0.01 ? 'قوی' : 'متوسط',
-      desc: last.close > lastEMA ? 'قیمت بالای EMA' : 'قیمت زیر EMA'
-    },
-    {
-      name: 'Bollinger',
-      val: fmt(lastBBlo) + ' … ' + fmt(lastBBup),
-      signal: sig(last.close < lastBBlo, last.close > lastBBup),
-      power: (last.close > lastBBup || last.close < lastBBlo) ? 'قوی' : 'ضعیف',
-      desc: last.close > lastBBup ? 'اشباع خرید' : last.close < lastBBlo ? 'اشباع فروش' : 'داخل باند'
-    },
-    {
-      name: 'RSI 14',
-      val: fmt(lastRSI, 1),
-      signal: sig(lastRSI < 30, lastRSI > 70),
-      power: strength(lastRSI, 70, 30),
-      desc: lastRSI > 70 ? 'اشباع خرید' : lastRSI < 30 ? 'اشباع فروش' : 'محدوده خنثی'
-    },
-    {
-      name: 'Stochastic',
-      val: 'K=' + fmt(lastK, 1) + ' D=' + fmt(lastD, 1),
-      signal: sig(lastK < 20 && lastK > lastD, lastK > 80 && lastK < lastD),
-      power: (lastK > 80 || lastK < 20) ? 'قوی' : 'متوسط',
-      desc: lastK > 80 ? 'اشباع خرید' : lastK < 20 ? 'اشباع فروش' : 'خنثی'
-    },
-    {
-      name: 'MACD',
-      val: fmt(lastMacd, 2) + ' / Sig ' + fmt(lastSig, 2),
-      signal: sig(lastMacd > lastSig, lastMacd < lastSig),
-      power: Math.abs(lastMacd - lastSig) > Math.abs(lastSig) * 0.1 ? 'قوی' : 'متوسط',
-      desc: lastMacd > lastSig ? 'MACD بالای سیگنال' : 'MACD زیر سیگنال'
-    },
-    {
-      name: 'ATR 14',
-      val: fmt(lastAtr, 2),
-      signal: 'neu',
-      power: lastAtr / last.close > 0.02 ? 'نوسان بالا' : 'نوسان پایین',
-      desc: 'میانگین دامنه واقعی · مدیریت ریسک'
-    },
-    {
-      name: 'قیمت / MA99',
-      val: fmt((last.close / lastMA99 - 1) * 100, 2) + '%',
-      signal: sig(last.close > lastMA99, last.close < lastMA99),
-      power: Math.abs(last.close / lastMA99 - 1) > 0.03 ? 'قوی' : 'متوسط',
-      desc: last.close > lastMA99 ? 'بالای روند بلندمدت' : 'زیر روند بلندمدت'
-    }
-  ];
-}
-
-// ═══════════════════════════════════════════
-// ─── محاسبه Pivot + Fib + SR + ADX ───
-// ═══════════════════════════════════════════
-function pivots(data) {
-  if (!data || data.length < 2) return null;
-  const c = data[data.length - 2];
-  const pp = (c.high + c.low + c.close) / 3;
-  return {
-    pp,
-    r1: 2 * pp - c.low,
-    r2: pp + (c.high - c.low),
-    r3: c.high + 2 * (pp - c.low),
-    s1: 2 * pp - c.high,
-    s2: pp - (c.high - c.low),
-    s3: c.low - 2 * (c.high - pp)
-  };
-}
-
-function fibLevels(data, lookback = 50) {
-  const slice = data.slice(-lookback);
-  if (slice.length < 5) return null;
-  let hi = -Infinity, lo = Infinity;
-  slice.forEach(c => {
-    hi = Math.max(hi, c.high);
-    lo = Math.min(lo, c.low);
-  });
-  const diff = hi - lo;
-  const levels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1].map(r => ({
-    r, price: hi - diff * r
-  }));
-  return {
-    hi, lo, levels,
-    trend: data[data.length - 1].close > slice[0].close ? 'up' : 'dn'
-  };
-}
-
-function findSR(data, window = 5) {
-  const supports = [];
-  const resistances = [];
-
-  for (let i = window; i < data.length - window; i++) {
-    let isLow = true, isHigh = true;
-    for (let j = i - window; j <= i + window; j++) {
-      if (j === i) continue;
-      if (data[j].low <= data[i].low) isLow = false;
-      if (data[j].high >= data[i].high) isHigh = false;
-    }
-    if (isLow) supports.push(data[i].low);
-    if (isHigh) resistances.push(data[i].high);
-  }
-
-  function cluster(arr, tol) {
-    if (!arr.length) return [];
-    arr = [...arr].sort((a, b) => a - b);
-    const out = [];
-    let group = [arr[0]];
-    for (let i = 1; i < arr.length; i++) {
-      if (arr[i] - group[group.length - 1] < tol) group.push(arr[i]);
-      else {
-        out.push(group.reduce((s, x) => s + x, 0) / group.length);
-        group = [arr[i]];
-      }
-    }
-    out.push(group.reduce((s, x) => s + x, 0) / group.length);
-    return out.slice(-4);
-  }
-
-  const last = data[data.length - 1].close;
-  const tol = last * 0.003;
-  return {
-    supports: cluster(supports, tol),
-    resistances: cluster(resistances, tol)
-  };
-}
-
-function adxLike(data, period = 14) {
-  if (data.length < period + 2) return { adx: 0, plusDI: 0, minusDI: 0, trend: 'خنثی', strength: 'ضعیف' };
-
-  const plusDM = [], minusDM = [], trArr = [];
-  for (let i = 1; i < data.length; i++) {
-    const up = data[i].high - data[i - 1].high;
-    const dn = data[i - 1].low - data[i].low;
-    plusDM.push(up > dn && up > 0 ? up : 0);
-    minusDM.push(dn > up && dn > 0 ? dn : 0);
-    trArr.push(Math.max(
-      data[i].high - data[i].low,
-      Math.abs(data[i].high - data[i - 1].close),
-      Math.abs(data[i].low - data[i - 1].close)
-    ));
-  }
-
-  function sm(arr, n) {
-    let s = 0;
-    for (let i = arr.length - n; i < arr.length; i++) s += arr[i];
-    return s / n;
-  }
-
-  const n = Math.min(period, plusDM.length);
-  const atrS = sm(trArr, n);
-  const pd = sm(plusDM, n);
-  const md = sm(minusDM, n);
-  const plusDI = atrS ? 100 * pd / atrS : 0;
-  const minusDI = atrS ? 100 * md / atrS : 0;
-  const dx = plusDI + minusDI ? 100 * Math.abs(plusDI - minusDI) / (plusDI + minusDI) : 0;
-
-  return {
-    adx: dx,
-    plusDI,
-    minusDI,
-    trend: plusDI > minusDI ? 'صعودی' : 'نزولی',
-    strength: dx > 40 ? 'قوی' : dx > 20 ? 'متوسط' : 'ضعیف'
-  };
-}
-
-function volumeTrend(data) {
-  if (!data || data.length < 20) return { bias: 'خنثی', ratio: 1 };
-  const recent = data.slice(-10);
-  const prev = data.slice(-20, -10);
-  const rV = recent.reduce((s, c) => s + (c.volume || 0), 0) / 10;
-  const pV = prev.reduce((s, c) => s + (c.volume || 0), 0) / 10 || 1;
-  const ratio = rV / pV;
-  const priceUp = recent[recent.length - 1].close > recent[0].close;
-  let bias = 'خنثی';
-  if (ratio > 1.2 && priceUp) bias = 'خرید قوی';
-  else if (ratio > 1.2 && !priceUp) bias = 'فروش قوی';
-  else if (ratio < 0.8) bias = 'حجم پایین';
-  return { bias, ratio };
-}
-
-// ═══════════════════════════════════════════
-// ─── ساخت محتوای Analysis ───
-// ═══════════════════════════════════════════
-function buildAnalysis() {
-  const data = S.candles || [];
-  if (data.length < 60) {
-    toast('داده کافی نیست', 'er');
-    return;
-  }
-
-  const rows = indicatorSignals(data);
-  let buy = 0, sell = 0;
-  rows.forEach(r => {
-    if (r.signal === 'buy') buy++;
-    if (r.signal === 'sell') sell++;
-  });
-
-  const bias = buy > sell + 1 ? 'صعودی' : sell > buy + 1 ? 'نزولی' : 'خنثی';
-  const biasCls = bias === 'صعودی' ? 'pp' : bias === 'نزولی' ? 'pn' : '';
-
-  // ⭐⭐ Lab = منبع حقیقت نهایی | اندیکاتورهای ساده فقط سوگیری محلی
-  const labSig = S.labSignal;
-  const currentPrice = S.last || (data[data.length - 1].close);
-  
-  let target = currentPrice;
-  let sigLabel = 'HOLD';
-  let sigClass = '';
-  let confScore = 0;
-  let confLevel = 'ضعیف';
-  let confChecks = [];
-  let softDir = 'خنثی';
-  let dirNum = 0;
-  let conflictNote = '';
-  
-  if (labSig) {
-    target = labSig.target || currentPrice;
-    sigLabel = labSig.signal;
-    sigClass = labSig.signal === 'BUY' ? 'pp' : labSig.signal === 'SELL' ? 'pn' : '';
-    confScore = labSig.confidence || 0;
-    confLevel = labSig.confidenceLevel || 'ضعیف';
-    confChecks = labSig.confidenceChecks || [];
-    dirNum = typeof labSig.dir === 'number' ? labSig.dir : 0;
-    softDir = labSig.softDirection === 'bullish' ? 'صعودی'
-      : labSig.softDirection === 'bearish' ? 'نزولی' : 'خنثی';
-
-    // تناقض: اندیکاتورهای ساده vs Lab
-    const labLeanUp = dirNum > 0.05 || labSig.direction === 'bullish';
-    const labLeanDn = dirNum < -0.05 || labSig.direction === 'bearish';
-    if ((bias === 'صعودی' && labLeanDn) || (bias === 'نزولی' && labLeanUp)) {
-      conflictNote = '<div style="font-size:10px;color:var(--yl);margin-top:6px">⚠️ اندیکاتورهای ساده با Lab در تناقض‌اند — Lab اولویت دارد</div>';
-    }
-  }
-
-  // ⭐ Summary Cards
-  document.getElementById('anSummary').innerHTML = `
-    <div class="an-card" style="background:${sigLabel === 'BUY' ? 'var(--gnb)' : sigLabel === 'SELL' ? 'var(--rdb)' : ''}">
-      <div class="lb">🎯 سیگنال نهایی (Lab)</div>
-      <div class="vl ${sigClass}">${sigLabel}</div>
-      <div style="font-size:10px;color:var(--tx2);margin-top:4px">${confScore}/100 (${confLevel}) · lean: ${softDir}</div>
-      ${conflictNote}
-    </div>
-    <div class="an-card"><div class="lb">سوگیری اندیکاتورها (محلی)</div><div class="vl ${biasCls}">${bias}</div>
-      <div style="font-size:9px;color:var(--tx2);margin-top:2px">فقط MA/RSI/MACD — نه تصمیم نهایی</div></div>
-    <div class="an-card"><div class="lb">خرید / فروش</div><div class="vl"><span class="pp">${buy}</span> / <span class="pn">${sell}</span></div></div>
-    <div class="an-card"><div class="lb">هدف Lab</div><div class="vl">${fmt(target)}</div></div>
-  `;
-
-  // ── Table ──
-  document.getElementById('anTableBody').innerHTML = rows.map(r => `
-    <tr>
-      <td>${r.name}</td>
-      <td>${r.val}</td>
-      <td class="${r.signal === 'buy' ? 'sig-buy' : r.signal === 'sell' ? 'sig-sell' : 'sig-neu'}">
-        ${r.signal === 'buy' ? 'خرید' : r.signal === 'sell' ? 'فروش' : 'خنثی'}
-      </td>
-      <td>${r.power}</td>
-      <td style="color:var(--tx2);font-weight:500">${r.desc}</td>
-    </tr>
-  `).join('');
-
-  // ── Advanced TA ──
-  buildAdvancedTASection(data, confChecks);
-}
-
-function buildAdvancedTASection(data, confChecks) {
-  const el = document.getElementById('advTA');
-  if (!el) return;
-
-  const pv = pivots(data);
-  const fib = fibLevels(data, 50);
-  const sr = findSR(data, 4);
-  const adx = adxLike(data, 14);
-  const vol = volumeTrend(data);
-
-  let adv2 = null;
-  try {
-    adv2 = buildAdvancedTA2(data);
-    console.log('✅ adv2:', adv2);
-  } catch (e) {
-    console.error('❌ buildAdvancedTA2 FAILED:', e);
-    console.error('Stack:', e.stack);
-    toast('خطا در تحلیل v2: ' + (e.message || e), 'er');
-  }
-
-  const checksHtml = confChecks.map(c => `
-    <tr>
-      <td style="font-size:11px">${c.name}${c.detail ? '<div style="opacity:.65;font-size:10px">' + c.detail + '</div>' : ''}</td>
-      <td style="color:${c.ok ? 'var(--gn)' : 'var(--rd)'};font-weight:800">${c.ok ? '✅' : '❌'}</td>
-      <td style="font-size:11px;color:var(--tx2)">${c.value}</td>
-    </tr>
-  `).join('');
-
-  el.innerHTML = `
-    <h4>📐 تکنیکال پیشرفته</h4>
-    
-    <!-- ⭐ بخش جدید: تأییدهای اطمینان -->
-    <div style="background:var(--bg3);border:1px solid var(--bd);border-radius:8px;padding:10px;margin-bottom:10px">
-      <div style="font-weight:800;font-size:12px;margin-bottom:6px;color:var(--ac)">🎯 تأییدهای اطمینان (Confidence)</div>
-      <table class="an-table" style="font-size:11px">
-        <thead><tr><th>فیلتر</th><th>وضعیت</th><th>امتیاز</th></tr></thead>
-        <tbody>${checksHtml || '<tr><td colspan="3">داده‌ای نیست</td></tr>'}</tbody>
-      </table>
-    </div>
-    
-    <!-- ... بقیه کد قبلی (regime, mtf, vp, fundOi, ...) ... -->
-    
-    <div class="cd-grid" style="margin-bottom:10px">
-      <div class="cd-item"><div class="lb">قدرت روند (ADX)</div><div class="vl">${fmt(adx.adx, 1)} · ${adx.strength}</div></div>
-      <div class="cd-item"><div class="lb">جهت DI</div><div class="vl ${adx.trend === 'صعودی' ? 'pp' : 'pn'}">${adx.trend}</div></div>
-      <div class="cd-item"><div class="lb">+DI / −DI</div><div class="vl">${fmt(adx.plusDI, 1)} / ${fmt(adx.minusDI, 1)}</div></div>
-      <div class="cd-item"><div class="lb">حجم</div><div class="vl" style="font-size:12px">${vol.bias}</div></div>
-    </div>
-
-    ${adv2 && adv2.regime ? `
-    <div style="background:var(--bg3);border:1px solid var(--bd);border-radius:8px;padding:10px;margin-bottom:10px">
-      <div style="font-weight:800;font-size:12px;margin-bottom:6px;color:var(--ac)">🎯 رژیم بازار</div>
-      <div class="cd-grid">
-        <div class="cd-item"><div class="lb">رژیم</div><div class="vl" style="color:var(--${adv2.regime.color})">${adv2.regime.regimeLabel}</div></div>
-        <div class="cd-item"><div class="lb">ADX</div><div class="vl">${adv2.regime.di}</div></div>
-        <div class="cd-item"><div class="lb">شیب EMA21</div><div class="vl ${adv2.regime.e21Slope > 0 ? 'pp' : 'pn'}">${adv2.regime.e21Slope}%</div></div>
-        <div class="cd-item"><div class="lb">نوسان ATR</div><div class="vl">×${adv2.regime.volRatio}</div></div>
-      </div>
-      <div style="font-size:11px;color:var(--tx2);margin-top:6px">
-        💡 <b>توصیه:</b> ${adv2.regime.advice}
-      </div>
-    </div>
-    ` : ''}
-
-    ${adv2 && adv2.mtf && adv2.mtf.results.length ? `
-    <div style="background:var(--bg3);border:1px solid var(--bd);border-radius:8px;padding:10px;margin-bottom:10px">
-      <div style="font-weight:800;font-size:12px;margin-bottom:6px;color:var(--ac)">🔄 هم‌راستایی تایم‌فریم‌ها</div>
-      <div style="display:grid;grid-template-columns:repeat(${adv2.mtf.results.length},1fr);gap:6px;margin-bottom:6px">
-        ${adv2.mtf.results.map(r => `
-          <div class="cd-item" style="text-align:center">
-            <div class="lb">${r.tf}</div>
-            <div class="vl" style="color:var(--${r.sig === 'up' ? 'gn' : r.sig === 'dn' ? 'rd' : 'tx2'})">
-              ${r.sig === 'up' ? '▲' : r.sig === 'dn' ? '▼' : '◆'}
-            </div>
-          </div>
-        `).join('')}
-      </div>
-      <div style="font-size:11px;color:var(--tx2);text-align:center;padding:4px;background:var(--bg2);border-radius:5px">
-        <b style="color:var(--${adv2.mtf.verdict === 'صعودی' ? 'gn' : adv2.mtf.verdict === 'نزولی' ? 'rd' : 'tx2'})">
-          ${adv2.mtf.verdict}
-        </b>
-        · قدرت: ${adv2.mtf.strength}
-        · توافق: ${(adv2.mtf.agreement * 100).toFixed(0)}%
-      </div>
-    </div>
-    ` : ''}
-
-    ${adv2 && adv2.vp ? `
-    <div style="background:var(--bg3);border:1px solid var(--bd);border-radius:8px;padding:10px;margin-bottom:10px">
-      <div style="font-weight:800;font-size:12px;margin-bottom:6px;color:var(--ac)">📊 Volume Profile (VPVR)</div>
-      <table class="an-table" style="font-size:11px">
-        <tbody>
-          <tr><td>POC (نقطه کنترل)</td><td style="color:var(--yl);font-weight:800">${fmt(adv2.vp.poc)}</td></tr>
-          <tr><td>VAH (سقف ارزش)</td><td class="sig-sell">${fmt(adv2.vp.vah)}</td></tr>
-          <tr><td>VAL (کف ارزش)</td><td class="sig-buy">${fmt(adv2.vp.val)}</td></tr>
-          <tr><td>بایاس خرید/فروش</td><td style="color:var(--${adv2.vp.buySellRatio > 1 ? 'gn' : 'rd'})">${adv2.vp.buySellRatio.toFixed(2)}</td></tr>
-        </tbody>
-      </table>
-      ${adv2.vp.hvn && adv2.vp.hvn.length ? `
-        <div style="font-size:11px;margin-top:6px">
-          <b style="color:var(--rd)">مقاومت‌های حجمی (HVN):</b>
-          ${adv2.vp.hvn.map(h => `<span style="color:var(--tx);margin-left:6px">${fmt(h.price)}</span>`).join(' · ')}
-        </div>
-      ` : ''}
-    </div>
-    ` : ''}
-
-    ${adv2 && adv2.fundOi ? `
-    <div style="background:var(--bg3);border:1px solid var(--bd);border-radius:8px;padding:10px;margin-bottom:10px">
-      <div style="font-weight:800;font-size:12px;margin-bottom:6px;color:var(--ac)">💰 Funding & OI</div>
-      <div class="cd-grid">
-        <div class="cd-item">
-          <div class="lb">Funding Rate</div>
-          <div class="vl ${adv2.fundOi.fund > 0 ? 'pn' : 'pp'}">${adv2.fundOi.fundPct}</div>
-        </div>
-        <div class="cd-item">
-          <div class="lb">Open Interest</div>
-          <div class="vl">${adv2.fundOi.oiFmt}</div>
-        </div>
-      </div>
-      <div style="font-size:11px;color:var(--${adv2.fundOi.fundColor});margin-top:6px;font-weight:700">
-        ${adv2.fundOi.fundBias}
-      </div>
-    </div>
-    ` : ''}
-
-    ${pv ? `<table class="an-table" style="margin-bottom:10px">
-      <thead>
-        <tr><th colspan="4">Pivot Points</th></tr>
-        <tr><th>R3</th><th>R2</th><th>R1</th><th>PP</th></tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td class="sig-sell">${fmt(pv.r3)}</td>
-          <td class="sig-sell">${fmt(pv.r2)}</td>
-          <td class="sig-sell">${fmt(pv.r1)}</td>
-          <td style="font-weight:800">${fmt(pv.pp)}</td>
-        </tr>
-        <tr><th>S1</th><th>S2</th><th>S3</th><th></th></tr>
-        <tr>
-          <td class="sig-buy">${fmt(pv.s1)}</td>
-          <td class="sig-buy">${fmt(pv.s2)}</td>
-          <td class="sig-buy">${fmt(pv.s3)}</td>
-          <td></td>
-        </tr>
-      </tbody>
-    </table>` : ''}
-
-    ${fib ? `<table class="an-table" style="margin-bottom:10px">
-      <thead>
-        <tr><th colspan="2">Fibonacci (${fib.trend === 'up' ? 'صعودی' : 'نزولی'})</th></tr>
-        <tr><th>سطح</th><th>قیمت</th></tr>
-      </thead>
-      <tbody>
-        ${fib.levels.map(l => `<tr><td>${(l.r * 100).toFixed(1)}%</td><td>${fmt(l.price)}</td></tr>`).join('')}
-      </tbody>
-    </table>` : ''}
-
-    <div class="cd-grid">
-      <div class="cd-item">
-        <div class="lb">مقاومت‌ها</div>
-        <div class="vl" style="font-size:12px;color:var(--rd)">${(sr.resistances || []).slice().reverse().map(x => fmt(x)).join(' · ') || '—'}</div>
-      </div>
-      <div class="cd-item">
-        <div class="lb">حمایت‌ها</div>
-        <div class="vl" style="font-size:12px;color:var(--gn)">${(sr.supports || []).map(x => fmt(x)).join(' · ') || '—'}</div>
-      </div>
-    </div>
-  `;
-}
-
-// ═══════════════════════════════════════════
-// ─── Open / Close ───
-// ═══════════════════════════════════════════
-export function openAnalysis() {
-  const modal = document.getElementById('analysisModal');
-  if (!modal) {
-    toast('مودال تحلیل پیدا نشد', 'er');
-    return;
-  }
-
-  const sym = document.getElementById('anSymbol');
-  if (sym) sym.textContent = S.symbol;
-
-  modal.classList.add('open');
-
-  setTimeout(() => {
-    try {
-      buildAnalysis();
-    } catch (e) {
-      console.warn('buildAnalysis', e);
-      toast('خطا در تحلیل: ' + (e.message || e), 'er');
-    }
-  }, 80);
-}
-
-export function closeAnalysis() {
-  const modal = document.getElementById('analysisModal');
-  if (modal) modal.classList.remove('open');
-}
-
-// ─── تزریق به window ───
-Object.assign(window, {
-  openAnalysis,
-  closeAnalysis
-});
-
-
-================================================================================
-FILE: js\ui\api-panel.js
-SIZE: 17894
-SHA256: 0EFCDC4A978BBA1938A27B0D15205480EC4837A93EA622D281A509DD32DED0DC
-================================================================================
-/* ♛ BitKing Pro — منوی API صرافی تب‌دیل کاملاً غیرفعال */
-const BITKING_API_DISABLED = true;
-function _apiDisabledMsg() {
-  try {
-    if (typeof toast === 'function') toast('منوی API در BitKing Pro غیرفعال است', 'info');
-    else console.info('[BitKing] API menu disabled');
-  } catch (e) {}
-  return false;
-}
-/**
- * js/ui/api-panel.js
- * Tabdeal Pro Terminal — اتصال به API
- */
-
-import { S } from '../core/state.js';
-import { toast, loadDemoWallet } from '../core/utils.js';
-import { TD, setKeys, loadKeys, saveKeys, clearKeys, tdPing, tdSigned } from '../api/tabdeal-client-v2.js';
-import { loadSymbols } from '../api/tabdeal-market-v2.js';
-import { loadAssetsWhitelist, refreshAccount } from '../api/tabdeal-account.js';
-import { renderAll } from '../trading/positions.js';
-import { startTickerPolling } from '../market/ticker.js';
-
-// ─── اتصال ───
-async function connectAPI_DISABLED_ORIG() {
-  const keyEl = document.getElementById('apiKey');
-  const secEl = document.getElementById('apiSecret');
-  const btn = document.getElementById('apiConnectBtn');
-  const status = document.getElementById('apiStatus');
-  const statusBar = document.getElementById('apiStatusBar');
-
-  if (!keyEl || !secEl) return;
-
-  const key = keyEl.value.trim();
-  const secret = secEl.value.trim();
-
-  if (!key || !secret) {
-    toast('API Key و Secret را وارد کنید', 'er');
-    return;
-  }
-
-  setKeys(key, secret);
-
-  if (btn) { btn.disabled = true; btn.textContent = 'اتصال...'; }
-  if (status) { status.textContent = 'در حال اتصال...'; status.style.color = 'var(--yl)'; }
-
-  try {
-    // ۱) ping
-    const p = await tdPing();
-    if (!p.ok) throw new Error(p.error || 'ping fail');
-
-    // ۲) تست signed — طبق docs رسمی: /r/fapi/v3/account سپس balance
-    let account = null;
-    let lastErr = null;
-    const tryPaths = [
-      '/r/fapi/v3/account',
-      '/r/fapi/v2/account',
-      '/r/fapi/v1/account',
-      '/r/fapi/v1/balance',
-      '/r/fapi/v2/balance',
-      '/fapi/v3/account',
-      '/fapi/v1/account',
-      '/r/api/v1/account',
-      '/r/api/v3/account'
-    ];
-    for (const path of tryPaths) {
-      try {
-        account = await tdSigned('GET', path, {});
-        console.log('[API] signed OK', path);
-        lastErr = null;
-        break;
-      } catch (e) {
-        lastErr = e;
-        console.warn('[API] signed fail', path, e.message || e);
-      }
-    }
-    if (!account) {
-      throw new Error(
-        'حساب Tabdeal پاسخ نداد. ' +
-        (lastErr && lastErr.message ? lastErr.message : '') +
-        ' · پروکسی (پورت 8787) و فعال بودن فیوچرز روی کلید را چک کنید'
-      );
-    }
-
-    // ⭐ ذخیره مجوز ترید
-    S.permissions = S.permissions || {};
-    if (account) {
-      if (account.canTrade != null) S.permissions.canTrade = !!account.canTrade;
-      if (account.canDeposit != null) S.permissions.canDeposit = !!account.canDeposit;
-      if (account.canWithdraw != null) S.permissions.canWithdraw = !!account.canWithdraw;
-      console.log('[API] permissions:', S.permissions, 'canTrade=', S.permissions.canTrade);
-    }
-
-    TD.connected = true;
-    S.mode = 'live';
-    try { setApiStatusUI(true); } catch (eUi) {}
-
-    // استخراج فوری موجودی از همان پاسخ account (docs: assets[])
-    try {
-      if (!S.assets) S.assets = {};
-      const assetsArr = (account && account.assets) || (account && account.balances) || null;
-      if (Array.isArray(assetsArr)) {
-        assetsArr.forEach(row => {
-          if (!row || !row.asset) return;
-          const a = String(row.asset).toUpperCase();
-          const avail = parseFloat(row.availableBalance ?? row.available ?? row.crossWalletBalance ?? 0) || 0;
-          const wallet = parseFloat(row.walletBalance ?? row.balance ?? avail) || 0;
-          const margin = parseFloat(row.marginBalance ?? wallet) || 0;
-          S.assets[a] = Object.assign(S.assets[a] || {}, {
-            free: avail,
-            availableBalance: avail,
-            walletBalance: wallet,
-            marginBalance: margin,
-            futures: Math.max(avail, wallet),
-            total: Math.max(wallet, avail),
-            locked: parseFloat(row.locked || 0) || 0
-          });
-        });
-      }
-      // اگر خود account سطح بالا موجودی داشت
-      if (account && account.availableBalance != null && !S.assets.USDT) {
-        const avail = parseFloat(account.availableBalance) || 0;
-        S.assets.USDT = { free: avail, availableBalance: avail, futures: avail, total: avail, walletBalance: avail };
-      }
-    } catch (eParse) { console.warn('[API] parse account assets', eParse); }
-
-    // قیمت/کندل عمومی: Binance WS — حساب از Tabdeal
-    console.log('✅ [API] Live mode · market data stays on public WS · account via Tabdeal');
-
-    // ۳) نمادها (خطا نباید اتصال را بشکند)
-    try { await loadSymbols(); } catch (e) { console.warn('loadSymbols', e); }
-    try { await loadAssetsWhitelist(); } catch (e) {}
-
-    // ۴) refresh کامل
-    try { await refreshAccount(); } catch (eAcc) {
-      console.warn('[API] refreshAccount soft fail', eAcc.message || eAcc);
-    }
-
-    try {
-      const u = S.assets && S.assets.USDT ? S.assets.USDT : {};
-      const total = Math.max(
-        Number(u.walletBalance) || 0,
-        Number(u.marginBalance) || 0,
-        Number(u.availableBalance) || 0,
-        Number(u.futures) || 0,
-        Number(u.free) || 0,
-        Number(u.total) || 0
-      );
-      S.wallet = total;
-      console.log('[API] Live balance USDT:', u, '→ wallet=', S.wallet);
-    } catch (e) {}
-
-    // ۵) UI — حتماً بج Live
-    const tradeOk = !(S.permissions && S.permissions.canTrade === false);
-    if (status) {
-      status.textContent = tradeOk
-        ? ('متصل ✓ · ' + (Number(S.wallet) || 0).toFixed(2) + ' USDT')
-        : 'متصل · ترید غیرفعال!';
-      status.style.color = tradeOk ? 'var(--gn)' : 'var(--yl)';
-    }
-
-    const badge = document.getElementById('modeBadge');
-    if (badge) {
-      badge.textContent = 'Live';
-      badge.style.background = '#00c853';
-      badge.style.color = '#fff';
-      badge.title = 'متصل به Tabdeal · canTrade=' + tradeOk;
-    }
-    const demoBtn = document.getElementById('btnDemoMode');
-    if (demoBtn) demoBtn.style.display = '';
-
-    if (S.permissions && S.permissions.canTrade === false) {
-      toast('API وصل شد ولی canTrade=false — در پنل Tabdeal برای کلید، دسترسی Futures/Trade را فعال کن', 'er');
-    } else {
-      toast('اتصال Live برقرار · canTrade=' + (S.permissions.canTrade != null ? S.permissions.canTrade : 'OK'), 'ok');
-    }
-
-    // ۶) دکمه‌های اضافی + مخفی‌کردن فیلدهای API
-    const rfb = document.getElementById('btnRefreshBal');
-    if (rfb) rfb.style.display = '';
-    const svk = document.getElementById('btnSaveApi');
-    if (svk) svk.style.display = '';
-    const dm = document.getElementById('btnDemoMode');
-    if (dm) dm.style.display = '';
-
-    // مخفی‌شدن فیلدهای API بعد از اتصال موفق
-    hideApiFields(true); setApiStatusUi(true, 'API: متصل');
-
-    saveKeys();
-
-    // ریستارت polling با بازه Live (سریع)
-    try { startTickerPolling(); } catch (e) {}
-
-    toast('✅ اتصال Live · موجودی از Tabdeal خوانده شد');
-
-    renderAll();
-    return true;
-  } catch (e) {
-    TD.connected = false;
-    const msg = String(e.message || e);
-    let hint = msg;
-    if (/Failed to fetch|NetworkError|network/i.test(msg)) {
-      hint = 'شبکه بلاک · پروکسی محلی روشن کن';
-    } else if (/Invalid|signature|key/i.test(msg)) {
-      hint = 'کلید اشتباه یا بدون دسترسی Futures';
-    }
-    if (status) { status.textContent = 'خطا'; status.style.color = 'var(--rd)'; }
-    toast('اتصال API: ' + hint, 'er');
-    console.warn('[connectAPI]', e);
-    return false;
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = 'اتصال API'; }
-  }
-}
-
-/** مخفی/نمایش فیلدهای API Key و Secret بعد از اتصال */
-function setApiStatusUi(connected, msg) {
-  const status = document.getElementById('apiStatus');
-  const statusBar = document.getElementById('apiStatusBar');
-  const text = msg || (connected ? 'API: متصل' : 'API: قطع');
-  if (status) {
-    status.textContent = text;
-    status.className = 'api-status-badge ' + (connected ? 'on' : 'off');
-  }
-  if (statusBar) {
-    statusBar.textContent = connected ? 'API متصل' : 'API قطع';
-    statusBar.className = 'api-status-badge ' + (connected ? 'on' : 'off');
-  }
-}
-
-function hideApiFields(connected) {
-  const keyEl = document.getElementById('apiKey');
-  const secEl = document.getElementById('apiSecret');
-  const btn = document.getElementById('apiConnectBtn');
-  if (connected) {
-    if (keyEl) keyEl.style.display = 'none';
-    if (secEl) secEl.style.display = 'none';
-    if (btn) {
-      btn.textContent = '🔑 کلیدها';
-      btn.title = 'نمایش/ویرایش کلیدها';
-      btn.onclick = function () {
-        // اجازه ویرایش دوباره
-        if (keyEl) keyEl.style.display = '';
-        if (secEl) secEl.style.display = '';
-        btn.textContent = '🔌 اتصال';
-        btn.title = 'اتصال به Tabdeal';
-        btn.onclick = function () { connectAPI(); };
-      };
-    }
-  } else {
-    if (keyEl) keyEl.style.display = '';
-    if (secEl) secEl.style.display = '';
-    if (btn) {
-      btn.textContent = '🔌 اتصال';
-      btn.title = 'اتصال به Tabdeal';
-      btn.onclick = function () { connectAPI(); };
-    }
-  }
-}
-
-// ─── قطع و بازگشت به دمو ───
-export function switchToDemo() {
-  S.mode = 'demo';
-  try { setApiStatusUI(false); } catch (eUi) {}
-  TD.connected = false;
-
-  const badge = document.getElementById('modeBadge');
-  if (badge) {
-    badge.textContent = 'دمو';
-    badge.style.background = 'var(--yl)';
-  }
-
-  const status = document.getElementById('apiStatus');
-  const statusBar = document.getElementById('apiStatusBar');
-  if (status) { status.textContent = 'قطع'; status.style.color = 'var(--tx2)'; }
-
-  const rfb = document.getElementById('btnRefreshBal');
-  if (rfb) rfb.style.display = 'none';
-  const dm = document.getElementById('btnDemoMode');
-  if (dm) dm.style.display = 'none';
-  const svk = document.getElementById('btnSaveApi');
-  if (svk) svk.style.display = 'none';
-
-  // نمایش دوباره فیلدهای API
-  hideApiFields(false); setApiStatusUi(false, 'API: قطع');
-
-  // ⭐ بازیابی کامل حافظه دمو (موجودی + پوزیشن‌های باز)
-  loadDemoWallet();
-  if (!S.baseBal) S.baseBal = {};
-  S.assets = { USDT: { free: S.wallet, spot: S.wallet, futures: S.wallet, total: S.wallet } };
-
-  // ریستارت polling با بازه دمو
-  try { startTickerPolling(); } catch (e) {}
-
-  renderAll();
-  toast('حالت دمو · موجودی ' + Number(S.wallet).toLocaleString('en-US') +
-    ((S.positions || []).length ? ' · ' + S.positions.length + ' پوزیشن باز' : ''));
-}
-
-// ─── refresh موجودی ───
-export async function refreshTdBalance() {
-  if (!TD.connected) {
-    toast('ابتدا اتصال API', 'er');
-    return;
-  }
-  try {
-    toast('دریافت موجودی...');
-    await refreshAccount();
-    const u = S.assets.USDT || {};
-    const total = Math.max(
-      Number(u.walletBalance) || 0,
-      Number(u.marginBalance) || 0,
-      Number(u.futures) || 0,
-      Number(u.free) || 0
-    );
-    if (total > 0) S.wallet = total;
-    renderAll();
-    toast('USDT · کل: ' + total.toFixed(2) +
-          ' · آزاد: ' + (Number(u.availableBalance) || Number(u.futures) || 0).toFixed(2) +
-          ' · اسپات: ' + (Number(u.spot) || 0).toFixed(2));
-  } catch (e) {
-    toast('خطا: ' + (e.message || e), 'er');
-  }
-}
-
-// ─── ذخیره API ───
-function saveApiKeys_DISABLED_ORIG() {
-  const keyEl = document.getElementById('apiKey');
-  const secEl = document.getElementById('apiSecret');
-  if (!keyEl || !secEl) return;
-  setKeys(keyEl.value, secEl.value);
-  if (saveKeys()) {
-    toast('کلیدها ذخیره شد');
-  } else {
-    toast('خطا در ذخیره', 'er');
-  }
-}
-
-// ─── load در startup ───
-export function initApiPanel() {
-  const keys = loadKeys();
-  const keyEl = document.getElementById('apiKey');
-  const secEl = document.getElementById('apiSecret');
-  if (keyEl && keys.key) keyEl.value = keys.key;
-  if (secEl && keys.secret) secEl.value = keys.secret;
-
-  if (keys.key && keys.secret) {
-    const status = document.getElementById('apiStatus');
-    const statusBar = document.getElementById('apiStatusBar');
-    if (status) status.textContent = 'ذخیره‌شده';
-  }
-}
-
-
-// ─── پایش اتصال ───
-let _apiHealthTimer = null;
-export function startApiHealthWatch() {
-  if (_apiHealthTimer) return;
-  _apiHealthTimer = setInterval(async () => {
-    if (!TD.connected) {
-      setApiStatusUI(false);
-      return;
-    }
-    try {
-      const p = await tdPing();
-      if (!p.ok) {
-        TD.connected = false;
-        setApiStatusUI(false);
-      } else {
-        setApiStatusUI(true);
-      }
-    } catch (e) {
-      setApiStatusUI(false);
-    }
-  }, 30000);
-}
-
-/** پنل اختصاصی اتصال API */
-function openApiConnectPanel_DISABLED_ORIG() {
-  const m = document.getElementById('apiConnectModal');
-  if (!m) {
-    console.warn('[API] apiConnectModal missing');
-    return;
-  }
-  try {
-    const k = document.getElementById('apiKey');
-    const s = document.getElementById('apiSecret');
-    const km = document.getElementById('apiKeyModal');
-    const sm = document.getElementById('apiSecretModal');
-    if (km && k && k.value) km.value = k.value;
-    if (sm && s && s.value) sm.value = s.value;
-    try {
-      const saved = JSON.parse(localStorage.getItem('tabdeal_api_keys_v1') || localStorage.getItem('td_api_keys') || '{}');
-      const key = saved.key || saved.apiKey || '';
-      const secret = saved.secret || saved.apiSecret || '';
-      if (km && key && !km.value) km.value = key;
-      if (sm && secret && !sm.value) sm.value = secret;
-    } catch (e) {}
-  } catch (e) {}
-  m.style.display = 'flex';
-  const hint = document.getElementById('apiModalHint');
-  if (hint) hint.textContent = '';
-}
-
-export function closeApiConnectPanel() {
-  try {
-    const m = document.getElementById('apiConnectModal');
-    if (m) { m.style.display = 'none'; m.style.visibility = 'hidden'; }
-  } catch (e) {}
-}
-
-function syncModalKeysToHidden() {
-  const km = document.getElementById('apiKeyModal');
-  const sm = document.getElementById('apiSecretModal');
-  const k = document.getElementById('apiKey');
-  const s = document.getElementById('apiSecret');
-  if (km && k) k.value = (km.value || '').trim();
-  if (sm && s) s.value = (sm.value || '').trim();
-}
-
-function saveApiKeysFromModal_DISABLED_ORIG() {
-  syncModalKeysToHidden();
-  try { saveApiKeys(); } catch (e) {}
-  const hint = document.getElementById('apiModalHint');
-  if (hint) hint.textContent = '✅ کلید ذخیره شد';
-  try { toast('API ذخیره شد', 'ok'); } catch (e) {}
-}
-
-async function connectAPIFromModal_DISABLED_ORIG() {
-  syncModalKeysToHidden();
-  const hint = document.getElementById('apiModalHint');
-  if (hint) hint.textContent = 'در حال اتصال…';
-  try {
-    await connectAPI();
-    const live = (typeof S !== 'undefined' && S.mode === 'live') || (TD && TD.connected);
-    if (live) {
-      setApiStatusUI(true);
-      closeApiConnectPanel();
-      try { toast('API متصل شد', 'ok'); } catch (e) {}
-    } else {
-      if (hint) hint.textContent = 'اتصال کامل نشد — پروکسی :8787 و کلید را چک کن';
-    }
-  } catch (e) {
-    if (hint) hint.textContent = 'خطا: ' + (e.message || e);
-  }
-}
-
-export function setApiStatusUI(connected) {
-  const els = [
-    document.getElementById('apiStatus'),
-    document.getElementById('apiStatusBar')
-  ];
-  els.forEach(function (el) {
-    if (!el) return;
-    if (connected) {
-      el.classList.add('on');
-      el.classList.remove('off');
-      el.textContent = 'API وصل';
-      el.title = 'API تب‌دیل متصل';
-    } else {
-      el.classList.remove('on');
-      el.classList.add('off');
-      el.textContent = 'API قطع';
-      el.title = 'API قطع';
-    }
-  });
-  const demoBtn = document.getElementById('btnDemoMode');
-  if (demoBtn) demoBtn.style.display = connected ? '' : 'none';
-  const mode = document.getElementById('modeBadge');
-  if (mode) {
-    if (connected) {
-      mode.textContent = 'لایو';
-      mode.classList.remove('mode-demo');
-      mode.classList.add('mode-live');
-      mode.style.background = '#0d5c2e';
-      mode.style.color = '#7dffa6';
-    } else {
-      mode.textContent = 'دمو';
-      mode.classList.remove('mode-live');
-      mode.classList.add('mode-demo');
-      mode.style.background = '#5c4a1a';
-      mode.style.color = '#ffd666';
-    }
-  }
-}
-
-// exports بعد از تعریف همه توابع
-Object.assign(window, {
-  connectAPI,
-  openApiConnectPanel,
-  closeApiConnectPanel,
-  saveApiKeysFromModal,
-  connectAPIFromModal,
-  setApiStatusUI,
-  switchToDemo,
-  refreshTdBalance,
-  saveApiKeys,
-  initApiPanel,
-  startApiHealthWatch
-});
-
-try { startApiHealthWatch(); } catch (e) {}
-
-export function openApiConnectPanel() { return _apiDisabledMsg(); }
-export function connectAPIFromModal() { return _apiDisabledMsg(); }
-export async function connectAPI() { return _apiDisabledMsg(); }
-export function saveApiKeysFromModal() { return _apiDisabledMsg(); }
-export function saveApiKeys() { return _apiDisabledMsg(); }
-
-
-================================================================================
-FILE: js\ui\header.js
-SIZE: 201
-SHA256: C180DEFC505AFD3EBA1683E6BDEBF8680EC8FD736872A0358FA7323FCC0B6150
-================================================================================
-/**
- * js/ui/header.js
- * Tabdeal Pro Terminal
- * 
- * ⚠️ این فایل خالی است — محتوا را از نسخه monolithic منتقل کن.
- */
-
-// TODO: پیاده‌سازی
-
-
-
-
-================================================================================
-FILE: js\ui\modals.js
-SIZE: 201
-SHA256: FB6B0E86A3DF73B51BF939C6CAB8ED82F5396CE21B6AA8FF6A35AC29E9ABD07A
-================================================================================
-/**
- * js/ui/modals.js
- * Tabdeal Pro Terminal
- * 
- * ⚠️ این فایل خالی است — محتوا را از نسخه monolithic منتقل کن.
- */
-
-// TODO: پیاده‌سازی
-
-
-
-
-================================================================================
-FILE: js\ui\order-form.js
-SIZE: 5753
-SHA256: EC01BBF61EABD1BD214F9B6B53EC65ED6240F92976ACA87AF9DEBC7517DAF732
-================================================================================
-/**
- * js/ui/order-form.js
- * Tabdeal Pro Terminal — منطق فرم سفارش
- */
-
-import { S } from '../core/state.js';
-import { fmt, toast, baseAsset } from '../core/utils.js';
-
-// ─── Side: BUY/SELL ───
-export function setSide(s) {
-  S.side = s;
-  const btnBuy = document.getElementById('btnBuy');
-  const btnSell = document.getElementById('btnSell');
-  if (btnBuy)  btnBuy.className  = s === 'BUY'  ? 'on buy'  : '';
-  if (btnSell) btnSell.className = s === 'SELL' ? 'on sell' : '';
-  updBtn();
-  updNotional();
-}
-
-// ─── Type: LIMIT/MARKET/STOP... ───
-export function setType(t, btn) {
-  S.type = t;
-  document.querySelectorAll('#typeTabs button').forEach(b => b.classList.remove('on'));
-  if (btn) btn.classList.add('on');
-  
-  const isM = t === 'MARKET' || t === 'STOP_MARKET' || t === 'TAKE_PROFIT_MARKET';
-  const isStop = t === 'STOP' || t === 'STOP_MARKET' || t === 'TAKE_PROFIT_MARKET';
-  
-  const priceGroup = document.getElementById('priceGroup');
-  const stopGroup  = document.getElementById('stopGroup');
-  
-  if (priceGroup) priceGroup.style.display = isM ? 'none' : 'block';
-  if (stopGroup)  stopGroup.style.display  = isStop ? 'block' : 'none';
-  
-  updNotional();
-}
-
-// ─── Margin mode ───
-export function setMargin(m) {
-  S.margin = m;
-  const c = document.getElementById('mCross');
-  const i = document.getElementById('mIso');
-  if (c) c.className = m === 'cross' ? 'on' : '';
-  if (i) i.className = m === 'isolated' ? 'on' : '';
-}
-
-// ─── Position mode ───
-export function setPosMode(m) {
-  S.posMode = m;
-  const o = document.getElementById('pOne');
-  const h = document.getElementById('pHedge');
-  if (o) o.className = m === 'oneway' ? 'on' : '';
-  if (h) h.className = m === 'hedge' ? 'on' : '';
-}
-
-// ─── Leverage ───
-export function setLev(v) {
-  S.leverage = v;
-  const input = document.getElementById('leverage');
-  if (input) input.value = v;
-  document.querySelectorAll('.lev-btns button').forEach(b => {
-    b.classList.toggle('on', b.textContent === v + 'x');
-  });
-  updNotional();
-}
-
-export function updLev() {
-  const v = parseInt(document.getElementById('leverage')?.value, 10) || 10;
-  setLev(Math.min(125, Math.max(1, v)));
-}
-
-/** موجودی آزاد واقعی برای فرم سفارش */
-function freeBalanceForForm() {
-  if (S.mode === 'live' && S.assets && S.assets.USDT) {
-    const x = S.assets.USDT;
-    const candidates = [
-      Number(x.availableBalance),
-      Number(x.futures),
-      Number(x.free),
-      Number(x.walletBalance),
-      Number(x.crossWalletBalance)
-    ].filter(v => !isNaN(v) && v >= 0);
-    if (candidates.length) return Math.max(...candidates.filter(v => v > 0), 0) || candidates[0] || 0;
-  }
-  return Number(S.wallet) || 0;
-}
-
-// ─── Percent fill ───
-export function setPct(pct) {
-  const p = S.last || 1;
-  if (!p || p <= 0) { toast('قیمت هنوز لود نشده', 'er'); return; }
-
-  if (S.market === 'futures') {
-    // ⭐ Live: از موجودی آزاد صرافی، نه wallet دمو
-    const bal = freeBalanceForForm();
-    const lev = Math.max(1, Number(S.leverage) || 10);
-    const margin = bal * Math.max(0, Math.min(1, pct)) * 0.90; // کمی حاشیه امن
-    const maxQ = (margin * lev) / p;
-    const q = Math.max(0, maxQ);
-    const digits = q >= 1 ? 4 : (q >= 0.01 ? 6 : 8);
-    const qtyEl = document.getElementById('orderQty');
-    if (qtyEl) qtyEl.value = q > 0 ? q.toFixed(digits) : '0';
-    if (q <= 0) {
-      toast('موجودی آزاد صفر یا ناکافی · آزاد: ' + bal.toFixed(2) + ' USDT', 'er');
-    }
-  } else {
-    const base = baseAsset(S.symbol);
-    if (S.side === 'BUY') {
-      const usdt = freeBalanceForForm();
-      const q = usdt > 0 ? ((usdt * pct * 0.995) / p) : 0;
-      const qtyEl = document.getElementById('orderQty');
-      if (qtyEl) qtyEl.value = q > 0 ? q.toFixed(8) : '0';
-    } else {
-      const baseFree = S.baseBal[base] || 0;
-      const qtyEl = document.getElementById('orderQty');
-      if (qtyEl) qtyEl.value = baseFree > 0 ? (baseFree * pct).toFixed(8) : '0';
-    }
-  }
-  updNotional();
-}
-
-// ─── Update button text ───
-export function updBtn() {
-  const b = document.getElementById('submitBtn');
-  if (!b) return;
-  if (S.side === 'BUY') {
-    b.className = 'btn btn-gn';
-    b.textContent = S.market === 'futures' ? ('خرید Long ' + S.symbol) : ('خرید ' + S.symbol);
-  } else {
-    b.className = 'btn btn-rd';
-    b.textContent = S.market === 'futures' ? ('فروش Short ' + S.symbol) : ('فروش ' + S.symbol);
-  }
-}
-
-// ─── Notional display ───
-export function updNotional() {
-  const q = parseFloat(document.getElementById('orderQty')?.value) || 0;
-  const price = S.type.includes('MARKET')
-    ? S.last
-    : (parseFloat(document.getElementById('orderPrice')?.value) || S.last);
-  const p = price || 0;
-  const el = document.getElementById('notional');
-  if (!el) return;
-
-  if (S.market === 'futures') {
-    const margin = q * p / Math.max(1, S.leverage);
-    el.textContent = '≈ ' + fmt(q * p) + ' USDT · مارجین ≈ ' + fmt(margin) + ' · اهرم ' + S.leverage + 'x';
-  } else {
-    const base = baseAsset(S.symbol);
-    const avail = S.side === 'SELL' ? (S.baseBal[base] || 0) : S.wallet;
-    el.textContent = '≈ ' + fmt(q * p) + ' USDT · موجودی ' + (S.side === 'SELL' ? base : 'USDT') + ': ' + fmt(avail, S.side === 'SELL' ? 8 : 4);
-  }
-}
-
-// ─── window injection ───
-Object.assign(window, {
-  setSide, setType, setMargin, setPosMode, setLev, updLev, setPct, updBtn, updNotional
-});
-
-
-================================================================================
-FILE: js\ui\symbol-search.js
-SIZE: 6492
-SHA256: E9DC57DCC276C68AC57C71FE7075203B7CAB8368D055E6768B24C0058B24D5DC
-================================================================================
-/**
- * js/ui/symbol-search.js
- * جستجوی نماد + سوییچ کامل داده برای همهٔ رمزارزها (نه فقط BTC)
- */
-
-import { S } from '../core/state.js';
-import { toast } from '../core/utils.js';
-import { FUT_SYMS, SPOT_SYMS } from '../config/symbols.js';
-
-function currentSymList() {
-  const base = S.market === 'futures' ? FUT_SYMS : SPOT_SYMS;
-  const available = window.__TABDEAL_AVAILABLE_SYMBOLS;
-  // اگر لیست صرافی خالی/ناقص بود، همان لیست کامل داخلی را نگه دار
-  if (!Array.isArray(available) || available.length < 10) return base.slice();
-  const ok = new Set(available.map(function (s) { return String(s).toUpperCase(); }));
-  const filtered = base.filter(function (s) { return ok.has(s); });
-  // اگر فیلتر تقریباً همه را حذف کرد، به base برگرد
-  if (filtered.length < Math.min(20, base.length * 0.3)) return base.slice();
-  return filtered;
-}
-
-export function renderSymDropdown(query) {
-  const dd = document.getElementById('symDropdown');
-  if (!dd) return;
-
-  const list = currentSymList();
-  const q = (query || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-
-  let filtered = list;
-  if (q) {
-    filtered = list.filter(function (s) {
-      const base = s.replace('USDT', '');
-      return s.indexOf(q) >= 0 || base.indexOf(q) >= 0;
-    });
-    filtered.sort(function (a, b) {
-      const as = a.indexOf(q) === 0 || a.replace('USDT', '').indexOf(q) === 0 ? 0 : 1;
-      const bs = b.indexOf(q) === 0 || b.replace('USDT', '').indexOf(q) === 0 ? 0 : 1;
-      return as - bs || a.localeCompare(b);
-    });
-  }
-
-  if (!filtered.length) {
-    dd.innerHTML = '<div class="empty">نمادی پیدا نشد · همهٔ لیست: ' + list.length + '</div>';
-    dd.style.display = 'block';
-    return;
-  }
-
-  dd.innerHTML = filtered.slice(0, 100).map(function (s) {
-    const base = s.replace('USDT', '');
-    return '<div class="item" data-sym="' + s + '" ' +
-      'onmousedown="event.preventDefault();pickSymbol(\'' + s + '\')">' +
-      '<span class="base">' + base + '</span>' +
-      '<span class="quote">/ USDT</span>' +
-    '</div>';
-  }).join('');
-  dd.style.display = 'block';
-}
-
-export function pickSymbol(sym) {
-  sym = String(sym || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (!sym) return;
-  if (sym.indexOf('USDT') < 0) sym = sym + 'USDT';
-  S.symbol = sym;
-  const hidden = document.getElementById('symbolSelect');
-  const input = document.getElementById('symbolSearch');
-  const dd = document.getElementById('symDropdown');
-  if (hidden) hidden.value = sym;
-  if (input) input.value = sym;
-  if (dd) dd.style.display = 'none';
-  changeSymbol();
-}
-
-export function changeSymbol() {
-  let v = S.symbol;
-  const hidden = document.getElementById('symbolSelect');
-  if (hidden && hidden.value) v = hidden.value;
-  if (typeof v === 'object' && v) v = v.symbol || 'BTCUSDT';
-  v = String(v || 'BTCUSDT').toUpperCase();
-  if (v.indexOf('USDT') < 0) v = v + 'USDT';
-  S.symbol = v;
-
-  const input = document.getElementById('symbolSearch');
-  if (input) input.value = v;
-  if (hidden) hidden.value = v;
-
-  const op = document.getElementById('orderPrice');
-  if (op) op.dataset.auto = '1';
-
-  // پاک‌سازی سیگنال/پیش‌بینی نماد قبلی
-  try {
-    S.labSignal = null;
-    S.candles = [];
-    S.last = 0;
-  } catch (e) {}
-
-  // بستن WS قبلی
-  try {
-    if (typeof window.closeWs === 'function') window.closeWs();
-    else if (S.ws) { try { S.ws.onclose = null; S.ws.close(); } catch (e2) {} S.ws = null; }
-  } catch (e) {}
-
-  try { if (typeof window.updBtn === 'function') window.updBtn(); } catch (e) {}
-  try { if (typeof window.toast === 'function') window.toast('نماد: ' + v.replace('USDT', ''), 'ok'); } catch (e) {}
-
-  // بارگذاری دادهٔ نماد جدید
-  Promise.resolve()
-    .then(function () {
-      if (typeof window.fetchTicker === 'function') return window.fetchTicker();
-    })
-    .then(function () {
-      if (typeof window.loadCandles === 'function') return window.loadCandles();
-    })
-    .then(function () {
-      if (typeof window.openWs === 'function') window.openWs();
-      if (typeof window.renderAll === 'function') window.renderAll();
-      // Lab را با نماد جدید همگام کن
-      try {
-        if (typeof window.labRun === 'function' && document.getElementById('labModal') &&
-            document.getElementById('labModal').classList.contains('open')) {
-          window.labRun();
-        }
-      } catch (e3) {}
-      try {
-        if (typeof window.refreshAllPositionLines === 'function') window.refreshAllPositionLines();
-      } catch (e4) {}
-    })
-    .catch(function (err) {
-      console.warn('[SYM] switch failed', v, err);
-      try { toast('خطا در بارگذاری ' + v + ' — اتصال/VPN را چک کنید', 'er'); } catch (e) {}
-    });
-
-  setTimeout(function () {
-    try {
-      if (typeof window.setPct === 'function') window.setPct(S.market === 'spot' ? 1 : 0.5);
-    } catch (e) {}
-  }, 400);
-}
-
-export function fillSymbols() {
-  const list = currentSymList();
-  if (!list.includes(S.symbol)) S.symbol = list[0] || 'BTCUSDT';
-  const hidden = document.getElementById('symbolSelect');
-  const input = document.getElementById('symbolSearch');
-  if (hidden) hidden.value = S.symbol;
-  if (input) input.value = S.symbol;
-  renderSymDropdown('');
-  console.log('[SYM] list ready · n=' + list.length + ' · current=' + S.symbol);
-}
-
-export function initSymSearch() {
-  const input = document.getElementById('symbolSearch');
-  const dd = document.getElementById('symDropdown');
-  if (!input) return;
-
-  input.addEventListener('focus', function () {
-    renderSymDropdown(input.value.replace('USDT', ''));
-  });
-  input.addEventListener('input', function () {
-    renderSymDropdown(input.value);
-  });
-  input.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      const first = dd && dd.querySelector('.item');
-      if (first) pickSymbol(first.getAttribute('data-sym'));
-    } else if (e.key === 'Escape') {
-      if (dd) dd.style.display = 'none';
-    }
-  });
-  document.addEventListener('click', function (e) {
-    const wrap = document.getElementById('symSearchWrap');
-    if (wrap && !wrap.contains(e.target) && dd) dd.style.display = 'none';
-  });
-}
-
-Object.assign(window, {
-  renderSymDropdown,
-  pickSymbol,
-  changeSymbol,
-  fillSymbols,
-  initSymSearch,
-  currentSymList
-});
-
-
-
-================================================================================
-FILE: js\ui\tabs.js
-SIZE: 199
-SHA256: C3DC5466334C5E4B65EC937C25E5E44F830C1A7EB975ED4D90992EA39A776AAE
-================================================================================
-/**
- * js/ui/tabs.js
- * Tabdeal Pro Terminal
- * 
- * ⚠️ این فایل خالی است — محتوا را از نسخه monolithic منتقل کن.
- */
-
-// TODO: پیاده‌سازی
-
-
-
-
-================================================================================
-FILE: js\ui\toast.js
-SIZE: 200
-SHA256: D8CC2808BD8F9ADA5CEDAE46A49DF70343A86E51D9A204D45359A9FDBDBC8D6B
-================================================================================
-/**
- * js/ui/toast.js
- * Tabdeal Pro Terminal
- * 
- * ⚠️ این فایل خالی است — محتوا را از نسخه monolithic منتقل کن.
- */
-
-// TODO: پیاده‌سازی
-
-
-
-
-================================================================================
-FILE: js\ui\tools-menu.js
-SIZE: 7236
-SHA256: DB8E270DC1B876DC72FD7A0A2AF39BB211ADBF3A3E3517834274B1BD431B36BF
-================================================================================
-/**
- * tools-menu.js — منوی کشویی TOOLS برای خلوت‌کردن نوار
- * داخل: WF · RW · ONUI · NOTEST · STATS · ADV · WORKER
- * اصلی‌ها روی نوار می‌مانند: AI · OFLOW · AUTO MINI · AUTO · VETO · Q · SMART
- */
-(function () {
-  'use strict';
-
-  const ITEMS = [
-    { re: /^STATS$/i, label: 'STATS', title: 'آمار ربات' },
-    { re: /^ADV$/i, label: 'ADV', title: 'تحلیل پیشرفته' },
-    { re: /^WF$/i, label: 'WF', title: 'Walk-Forward' },
-    { re: /^RW$/i, label: 'RW', title: 'Research Worker' },
-    { re: /ONUI/i, label: 'ONUI', title: 'UI On/Off' },
-    { re: /NO\s*TEST|NOTEST/i, label: 'NOTEST', title: 'No Test mode' },
-    { re: /WORKER/i, label: 'WORKER', title: 'Worker / دانش', preferStatus: true }
-  ];
-
-  function findButtons() {
-    const all = [...document.querySelectorAll('button, .btn, a[role="button"], [class*="btn"]')];
-    const found = [];
-    for (const item of ITEMS) {
-      let el = all.find(b => {
-        const t = (b.textContent || '').replace(/\s+/g, ' ').trim();
-        return item.re.test(t) && b.id !== 'btnToolsMenu' && !b.closest('#toolsDropdownPanel');
-      });
-      // WORKER اغلب در نوار وضعیت بالاست
-      if (!el && item.preferStatus) {
-        el = all.find(b => /WORKER/i.test(b.textContent || '') && !b.closest('#toolsDropdownPanel'));
-      }
-      if (el) found.push({ ...item, el });
-    }
-    return found;
-  }
-
-  function styleMenuBtn(btn) {
-    btn.style.cssText = [
-      'font-weight:800',
-      'background:#1e2a3a',
-      'color:#c5d4e8',
-      'border:1px solid #3a4a5c',
-      'border-radius:8px',
-      'padding:6px 12px',
-      'margin:0 2px',
-      'cursor:pointer',
-      'display:inline-flex',
-      'align-items:center',
-      'gap:4px',
-      'font-size:12px',
-      'position:relative',
-      'z-index:40'
-    ].join(';');
-  }
-
-  function ensureMenu() {
-    // دکمه اصلی TOOLS
-    let menuBtn = document.getElementById('btnToolsMenu');
-    const anchor =
-      document.getElementById('btnOrderFlow') ||
-      document.getElementById('btnAutoMini') ||
-      [...document.querySelectorAll('button')].find(b => /AUTO\s*MINI|^AI$/i.test(b.textContent || '')) ||
-      null;
-
-    if (!menuBtn) {
-      menuBtn = document.createElement('button');
-      menuBtn.type = 'button';
-      menuBtn.id = 'btnToolsMenu';
-      menuBtn.className = 'btn';
-      menuBtn.innerHTML = 'TOOLS ▾';
-      menuBtn.title = 'ابزارهای فرعی';
-      styleMenuBtn(menuBtn);
-      if (anchor && anchor.parentElement) {
-        // بعد از OFLOW یا قبل از AUTO MINI
-        const of = document.getElementById('btnOrderFlow');
-        if (of && of.parentElement) of.parentElement.insertBefore(menuBtn, of.nextSibling);
-        else anchor.parentElement.insertBefore(menuBtn, anchor);
-      } else {
-        document.body.appendChild(menuBtn);
-      }
-    } else {
-      styleMenuBtn(menuBtn);
-    }
-
-    // پنل کشویی
-    let panel = document.getElementById('toolsDropdownPanel');
-    if (!panel) {
-      panel = document.createElement('div');
-      panel.id = 'toolsDropdownPanel';
-      document.body.appendChild(panel);
-    }
-    panel.style.cssText = [
-      'display:none',
-      'position:fixed',
-      'z-index:2147483000',
-      'min-width:180px',
-      'background:#0f1720',
-      'border:1px solid #2a3a4a',
-      'border-radius:12px',
-      'box-shadow:0 12px 40px rgba(0,0,0,.55)',
-      'padding:8px',
-      'flex-direction:column',
-      'gap:4px'
-    ].join(';');
-
-    const items = findButtons();
-    panel.innerHTML = '';
-
-    const title = document.createElement('div');
-    title.textContent = 'ابزارها';
-    title.style.cssText = 'font-size:11px;color:#8899aa;padding:4px 8px 8px;font-weight:700';
-    panel.appendChild(title);
-
-    if (!items.length) {
-      const empty = document.createElement('div');
-      empty.textContent = 'دکمه‌ای پیدا نشد';
-      empty.style.cssText = 'color:#666;padding:8px;font-size:12px';
-      panel.appendChild(empty);
-    }
-
-    items.forEach(({ el, label, title: tip }) => {
-      // مخفی از نوار اصلی (به‌جز WORKER وضعیت که فقط کپی می‌کنیم)
-      const isStatusWorker = /WORKER/i.test(label) && el.closest && (
-        (el.parentElement && el.parentElement.textContent.includes('SMART')) ||
-        (el.getBoundingClientRect && el.getBoundingClientRect().top < 80)
-      );
-      if (!isStatusWorker) {
-        el.dataset.toolsHidden = '1';
-        el.style.display = 'none';
-      }
-
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.textContent = label;
-      row.title = tip || label;
-      row.style.cssText = [
-        'display:block',
-        'width:100%',
-        'text-align:right',
-        'background:#162030',
-        'color:#e8f0fa',
-        'border:1px solid #2a3a4c',
-        'border-radius:8px',
-        'padding:10px 12px',
-        'cursor:pointer',
-        'font-weight:700',
-        'font-size:13px'
-      ].join(';');
-      row.onmouseenter = () => { row.style.background = '#1e3a55'; };
-      row.onmouseleave = () => { row.style.background = '#162030'; };
-      row.onclick = (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        panel.style.display = 'none';
-        // شبیه‌سازی کلیک دکمه اصلی
-        try {
-          el.style.display = '';
-          el.click();
-          if (!isStatusWorker) {
-            setTimeout(() => { el.style.display = 'none'; }, 50);
-          }
-        } catch (e) {
-          console.warn('[TOOLS] click', label, e);
-        }
-      };
-      panel.appendChild(row);
-    });
-
-    function positionPanel() {
-      const r = menuBtn.getBoundingClientRect();
-      panel.style.top = (r.bottom + 6) + 'px';
-      panel.style.left = Math.max(8, r.left) + 'px';
-    }
-
-    menuBtn.onclick = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      // تازه‌سازی لیست
-      ensureMenu();
-      const open = panel.style.display === 'flex';
-      if (open) {
-        panel.style.display = 'none';
-      } else {
-        positionPanel();
-        panel.style.display = 'flex';
-      }
-    };
-
-    // بستن با کلیک بیرون
-    if (!window.__toolsMenuOutside) {
-      window.__toolsMenuOutside = true;
-      document.addEventListener('click', (e) => {
-        const p = document.getElementById('toolsDropdownPanel');
-        const b = document.getElementById('btnToolsMenu');
-        if (!p || p.style.display === 'none') return;
-        if (p.contains(e.target) || (b && b.contains(e.target))) return;
-        p.style.display = 'none';
-      });
-    }
-
-    console.log('[TOOLS] menu ready · items=', items.map(i => i.label).join(', '));
-    return menuBtn;
-  }
-
-  function boot() {
-    ensureMenu();
-    setTimeout(ensureMenu, 800);
-    setTimeout(ensureMenu, 2500);
-    setTimeout(ensureMenu, 6000);
-  }
-
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
-  else boot();
-
-  window.openToolsMenu = () => {
-    const b = document.getElementById('btnToolsMenu');
-    if (b) b.click();
-  };
-  window.__toolsMenuRefresh = ensureMenu;
-})();
-
-
-
-================================================================================
-FILE: js\ui\trend-alert.js
-SIZE: 4568
-SHA256: D3D41FB5C6629B3EA46960F0C1AD762FE023F3646E77636B3084BFC835167BFA
-================================================================================
-/**
- * js/ui/trend-alert.js
- * اعلام خطر روند بزرگ — چشمک سبز/قرمز پایین صفحه
- */
-
-import { S } from '../core/state.js';
-import { TF_SEC } from '../config/constants.js';
-
-let _hideTimer = null;
-let _lastKey = '';
-let _lastAt = 0;
-
-function showTrendAlert(dir, text) {
-  const el = document.getElementById('trendAlert');
-  const tx = document.getElementById('trendAlertText');
-  if (!el || !tx) return;
-
-  const key = dir + '|' + text;
-  // جلوگیری از اسپم: همان پیام کمتر از ۸ ثانیه تکرار نشود
-  if (key === _lastKey && Date.now() - _lastAt < 8000) return;
-  _lastKey = key;
-  _lastAt = Date.now();
-
-  el.classList.remove('up', 'dn', 'show');
-  // force reflow
-  void el.offsetWidth;
-  el.classList.add(dir === 1 ? 'up' : 'dn', 'show');
-  tx.textContent = text;
-
-  if (_hideTimer) clearTimeout(_hideTimer);
-  _hideTimer = setTimeout(() => {
-    el.classList.remove('show', 'up', 'dn');
-  }, 9000);
-}
-
-/**
- * تشخیص روند بزرگ از روی کندل‌های اخیر
- * شرایط:
- *  - حرکت تجمعی ≥ ۱.۸×ATR در ۳–۶ کندل هم‌جهت
- *  - یا یک کندل شوک ≥ ۲.۲×ATR با حجم بالا
- *  - یا نهنگ فعال با |score| بالا
- */
-export function checkBigTrend(price) {
-  try {
-    const data = S.candles;
-    if (!data || data.length < 25) return;
-
-    const n = data.length;
-    // ATR
-    let atrSum = 0, atrN = 0;
-    for (let i = Math.max(1, n - 20); i < n; i++) {
-      atrSum += Math.max(
-        data[i].high - data[i].low,
-        Math.abs(data[i].high - data[i - 1].close),
-        Math.abs(data[i].low - data[i - 1].close)
-      );
-      atrN++;
-    }
-    const atr = atrN ? atrSum / atrN : (data[n - 1].close * 0.005);
-    if (!(atr > 0)) return;
-
-    const last = data[n - 1];
-    const px = price || last.close || S.last;
-    if (!(px > 0)) return;
-
-    // ۱) شوک تک‌کندل
-    const lastRange = last.high - last.low;
-    if (lastRange >= atr * 2.2) {
-      const dir = last.close >= last.open ? 1 : -1;
-      const pct = ((last.close - last.open) / last.open) * 100;
-      showTrendAlert(
-        dir,
-        dir > 0
-          ? `روند صعودی بزرگ · شوک +${Math.abs(pct).toFixed(2)}% · ×${(lastRange / atr).toFixed(1)} ATR`
-          : `روند نزولی بزرگ · شوک ${pct.toFixed(2)}% · ×${(lastRange / atr).toFixed(1)} ATR`
-      );
-      return;
-    }
-
-    // ۲) حرکت تجمعی هم‌جهت در ۶ کندل اخیر
-    let runDir = 0, runMove = 0, runBars = 0;
-    for (let i = n - 1; i >= n - 6 && i > 0; i--) {
-      const body = data[i].close - data[i].open;
-      const d = body > 0 ? 1 : body < 0 ? -1 : 0;
-      if (d === 0) break;
-      if (runDir === 0) runDir = d;
-      if (d !== runDir) break;
-      runMove += Math.abs(body);
-      runBars++;
-    }
-    // از open اولین کندل تا قیمت فعلی
-    if (runBars >= 3) {
-      const startIdx = n - runBars;
-      const startPx = data[startIdx].open;
-      const totalMove = Math.abs(px - startPx);
-      if (totalMove >= atr * 1.8) {
-        const pct = ((px - startPx) / startPx) * 100;
-        showTrendAlert(
-          runDir,
-          runDir > 0
-            ? `روند صعودی بزرگ · ${runBars} کندل · +${pct.toFixed(2)}% · ×${(totalMove / atr).toFixed(1)} ATR`
-            : `روند نزولی بزرگ · ${runBars} کندل · ${pct.toFixed(2)}% · ×${(totalMove / atr).toFixed(1)} ATR`
-        );
-        return;
-      }
-    }
-
-    // ۳) سیگنال نهنگ از Lab (اگر موجود)
-    try {
-      const lab = (typeof window !== 'undefined' && window.LAB) ? window.LAB : null;
-      const engines = lab && lab.lastEngines;
-      if (Array.isArray(engines)) {
-        const w = engines.find(e => e && e.name && e.name.indexOf('Whale') >= 0);
-        if (w && w.valid && Math.abs(w.dir || 0) >= 0.45) {
-          const dir = w.dir > 0 ? 1 : -1;
-          showTrendAlert(
-            dir,
-            dir > 0
-              ? `نهنگ خریدار · ${w.detail || 'اسپایک صعودی'}`
-              : `نهنگ فروشنده · ${w.detail || 'اسپایک نزولی'}`
-          );
-        }
-      }
-    } catch (e) {}
-  } catch (e) {
-    // silent
-  }
-}
-
-// throttle: هر ۱.۲ ثانیه یک بار کافی است
-let _chkAt = 0;
-export function checkBigTrendThrottled(price) {
-  const now = Date.now();
-  if (now - _chkAt < 1200) return;
-  _chkAt = now;
-  checkBigTrend(price);
-}
-
-Object.assign(window, { checkBigTrend, showTrendAlert });
-
-
-
-================================================================================
-FILE: js\ui\ui-zoom.js
-SIZE: 2293
-SHA256: 99541D96D5D6FC9943724DBF880751F4422D5AF5D0257238BC710E71CD95EB2B
-================================================================================
-/**
- * ui-zoom.js — بزرگ‌نمایی کل UI
- */
-const ZOOM_KEY = 'tabdeal_ui_zoom_v1';
-const STEPS = [0.85, 0.9, 1, 1.1, 1.2, 1.35];
-
-function currentZoom() {
-  try {
-    const z = parseFloat(localStorage.getItem(ZOOM_KEY));
-    if (z && z > 0.5 && z < 2) return z;
-  } catch (e) {}
-  return 1;
-}
-
-function applyZoom(z) {
-  z = Math.max(0.8, Math.min(1.4, Number(z) || 1));
-  document.documentElement.style.zoom = String(z);
-  // fallback for firefox
-  if (!('zoom' in document.documentElement.style) || /firefox/i.test(navigator.userAgent)) {
-    document.body.style.transform = z === 1 ? '' : ('scale(' + z + ')');
-    document.body.style.transformOrigin = 'top right';
-    document.body.style.width = z === 1 ? '' : ((100 / z) + '%');
-  }
-  try { localStorage.setItem(ZOOM_KEY, String(z)); } catch (e) {}
-  const lab = document.getElementById('uiZoomLabel');
-  if (lab) lab.textContent = Math.round(z * 100) + '%';
-  // اندازه هدر برای layout
-  try {
-    const h = document.querySelector('header.app-header');
-    if (h) {
-      const hh = Math.ceil(h.getBoundingClientRect().height);
-      document.documentElement.style.setProperty('--hdr-h', hh + 'px');
-    }
-  } catch (e) {}
-  return z;
-}
-
-export function uiZoomStep(dir) {
-  const z = currentZoom();
-  let idx = 0;
-  let best = 99;
-  for (let i = 0; i < STEPS.length; i++) {
-    const d = Math.abs(STEPS[i] - z);
-    if (d < best) { best = d; idx = i; }
-  }
-  idx = Math.max(0, Math.min(STEPS.length - 1, idx + (dir > 0 ? 1 : -1)));
-  applyZoom(STEPS[idx]);
-}
-
-export function uiZoomReset() {
-  applyZoom(1);
-}
-
-export function initUiZoom() {
-  applyZoom(currentZoom());
-  window.addEventListener('resize', function () {
-    try {
-      const h = document.querySelector('header.app-header');
-      if (h) document.documentElement.style.setProperty('--hdr-h', Math.ceil(h.getBoundingClientRect().height) + 'px');
-    } catch (e) {}
-  });
-  setTimeout(function () {
-    try {
-      const h = document.querySelector('header.app-header');
-      if (h) document.documentElement.style.setProperty('--hdr-h', Math.ceil(h.getBoundingClientRect().height) + 'px');
-    } catch (e) {}
-  }, 300);
-}
-
-try {
-  window.uiZoomStep = uiZoomStep;
-  window.uiZoomReset = uiZoomReset;
-  window.initUiZoom = initUiZoom;
-} catch (e) {}
-
-
-
-================================================================================
-FILE: kronos_bridge.py
-SIZE: 1893
-SHA256: B64671072B59A1C3354895A5407A10BD3C39D64B93C7D5B1563ACE95F5384863
-================================================================================
-# kronos_bridge.py
-import json
-import sys
-import pandas as pd
-from kronos_finance import load_kronos
-
-def main():
-    try:
-        # 1. خواندن داده از ورودی (JSON)
-        input_data = json.loads(sys.stdin.read())
-        candles = input_data.get('candles', [])
-        
-        if len(candles) < 50:
-            print(json.dumps({"error": "Not enough candles"}))
-            return
-
-        # 2. تبدیل به DataFrame
-        df = pd.DataFrame(candles)
-        # اطمینان از وجود ستون‌های لازم
-        df['timestamps'] = pd.to_datetime(df['time'], unit='s')
-        
-        # 3. لود مدل (Kronos-small برای تعادل سرعت و دقت)
-        # توجه: اولین بار دانلود می‌شه، ممکنه چند دقیقه طول بکشه
-        wrapper = load_kronos(model_id="small")
-        
-        # 4. پیش‌بینی 8 کندل آینده
-        pred_len = 8
-        # زمان‌های آینده (تقریبی)
-        last_time = df['timestamps'].iloc[-1]
-        y_timestamps = pd.date_range(start=last_time, periods=pred_len+1, freq='15min')[1:]
-        
-        # اجرای پیش‌بینی
-        pred_df = wrapper.predict(
-            df=df[['open', 'high', 'low', 'close', 'volume']].tail(400), # حداکثر 400 کندل اخیر
-            x_timestamp=df['timestamps'].tail(400),
-            y_timestamp=y_timestamps,
-            pred_len=pred_len,
-        )
-        
-        # 5. خروجی به صورت JSON
-        result = {
-            "forecast": pred_df[['open', 'high', 'low', 'close']].to_dict(orient='records'),
-            "timestamps": [int(ts.timestamp()) for ts in pred_df.index]
-        }
-        print(json.dumps(result))
-
-    except Exception as e:
-        print(json.dumps({"error": str(e)}))
-
-if __name__ == "__main__":
-    main()
-
-
-================================================================================
-FILE: Kronos-master\examples\get_akshare_date_2024-2025_x.py
-SIZE: 22761
-SHA256: 847BF9C04514CB36A5AE140D8F6FC02822BDE1ED76257333BA72A653654A7236
-================================================================================
-import pandas as pd
-import requests
-import json
-from datetime import datetime, timedelta
 import os
-import time
-import random
-
-
-def get_stock_market(stock_code):
-    """
-    根据股票代码判断市场类型
-    返回: 市场前缀 '0'-深交所, '1'-上交所
-    """
-    if stock_code.startswith(('0', '2', '3')):
-        return '0'  # 深交所
-    elif stock_code.startswith(('6', '9')):
-        return '1'  # 上交所
-    else:
-        return '1'  # 默认上交所
-
-
-def get_stock_data_eastmoney(stock_code="002354", start_year=2024, end_year=2025):
-    """
-    使用东方财富网API获取指定年份范围的股票数据 - 修复版
-    """
-    try:
-        print(f"正在从东方财富网获取股票 {stock_code} 的 {start_year}-{end_year} 年数据...")
-
-        # 计算日期范围
-        start_date = f"{start_year}0101"
-        current_date = datetime.now()
-
-        if current_date.year > end_year:
-            end_date = f"{end_year}1231"
-        else:
-            end_date = current_date.strftime('%Y%m%d')
-
-        print(f"时间范围: {start_date} 到 {end_date}")
-
-        # 获取市场类型
-        market = get_stock_market(stock_code)
-        secid = f"{market}.{stock_code}"
-
-        # 使用更简单的东方财富API
-        url = "http://push2his.eastmoney.com/api/qt/stock/kline/get"
-
-        params = {
-            'secid': secid,
-            'fields1': 'f1,f2,f3,f4,f5,f6',
-            'fields2': 'f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61',
-            'klt': '101',  # 日线
-            'fqt': '1',    # 前复权
-            'beg': start_date,
-            'end': end_date,
-            'lmt': '10000',
-            'ut': 'fa5fd1943c7b386f172d6893dbfba10b',
-            'cb': f'jQuery{random.randint(1000000, 9999999)}_{int(time.time()*1000)}'
-        }
-
-        headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/117.0.0.0 Safari/537.36',
-            'Referer': 'https://quote.eastmoney.com/',
-            'Accept': '*/*',
-        }
-
-        time.sleep(random.uniform(1, 2))
-
-        response = requests.get(url, params=params, headers=headers, timeout=10)
-
-        print(f"API响应状态码: {response.status_code}")
-
-        if response.status_code == 200:
-            # 处理JSONP响应
-            response_text = response.text
-
-            # 提取JSON数据（处理JSONP格式）
-            if response_text.startswith('/**/'):
-                response_text = response_text[4:]
-
-            # 查找JSON数据的开始和结束位置
-            start_idx = response_text.find('(')
-            end_idx = response_text.rfind(')')
-
-            if start_idx != -1 and end_idx != -1:
-                json_str = response_text[start_idx + 1:end_idx]
-                try:
-                    data = json.loads(json_str)
-                except json.JSONDecodeError:
-                    print("❌ JSON解析失败，尝试直接解析...")
-                    # 如果JSON解析失败，尝试直接提取数据
-                    return parse_kline_data_directly(response_text, stock_code, start_year, end_year)
-            else:
-                print("❌ 无法找到JSON数据边界")
-                return None
-
-            print(f"API返回数据状态: {data.get('rc', 'N/A')}")
-
-            if data and data.get('data') is not None:
-                klines = data['data'].get('klines', [])
-                print(f"获取到 {len(klines)} 条K线数据")
-
-                if not klines:
-                    print("⚠️ K线数据为空")
-                    return None
-
-                # 解析数据
-                stock_data = []
-                for kline in klines:
-                    try:
-                        items = kline.split(',')
-                        if len(items) >= 6:
-                            stock_data.append({
-                                '日期': items[0],
-                                '股票代码': stock_code,
-                                '开盘价': float(items[1]),
-                                '收盘价': float(items[2]),
-                                '最高价': float(items[3]),
-                                '最低价': float(items[4]),
-                                '成交量': float(items[5]),
-                                '成交额': float(items[6]) if len(items) > 6 else 0,
-                                '振幅': float(items[7]) if len(items) > 7 else 0,
-                                '涨跌幅': float(items[8]) if len(items) > 8 else 0,
-                                '涨跌额': float(items[9]) if len(items) > 9 else 0,
-                                '换手率': float(items[10]) if len(items) > 10 else 0
-                            })
-                    except (ValueError, IndexError) as e:
-                        continue
-
-                if not stock_data:
-                    print("❌ 解析后无有效数据")
-                    return None
-
-                df = pd.DataFrame(stock_data)
-                df['日期'] = pd.to_datetime(df['日期'])
-                df.set_index('日期', inplace=True)
-                df = df.sort_index()
-
-                # 筛选指定年份的数据
-                df = df[(df.index.year >= start_year) & (df.index.year <= end_year)]
-
-                print(f"✅ 成功获取 {len(df)} 条有效数据")
-                print(f"实际时间范围: {df.index.min().strftime('%Y-%m-%d')} 到 {df.index.max().strftime('%Y-%m-%d')}")
-                return df
-            else:
-                print("❌ API返回数据为空")
-                return None
-        else:
-            print(f"❌ 请求失败，状态码: {response.status_code}")
-            return None
-
-    except Exception as e:
-        print(f"❌ 获取数据时出错: {str(e)}")
-        return None
-
-
-def parse_kline_data_directly(response_text, stock_code, start_year, end_year):
-    """
-    直接解析K线数据（当JSON解析失败时使用）
-    """
-    try:
-        # 尝试直接从响应文本中提取K线数据
-        if '"klines":[' in response_text:
-            start_idx = response_text.find('"klines":[') + 10
-            end_idx = response_text.find(']', start_idx)
-            klines_str = response_text[start_idx:end_idx]
-
-            # 清理字符串并分割
-            klines = klines_str.replace('"', '').split(',')
-
-            stock_data = []
-            for kline in klines:
-                if kline.strip():
-                    items = kline.split(',')
-                    if len(items) >= 6:
-                        stock_data.append({
-                            '日期': items[0],
-                            '股票代码': stock_code,
-                            '开盘价': float(items[1]),
-                            '收盘价': float(items[2]),
-                            '最高价': float(items[3]),
-                            '最低价': float(items[4]),
-                            '成交量': float(items[5]),
-                            '成交额': float(items[6]) if len(items) > 6 else 0,
-                        })
-
-            if stock_data:
-                df = pd.DataFrame(stock_data)
-                df['日期'] = pd.to_datetime(df['日期'])
-                df.set_index('日期', inplace=True)
-                df = df.sort_index()
-                df = df[(df.index.year >= start_year) & (df.index.year <= end_year)]
-                print(f"✅ 直接解析获取 {len(df)} 条数据")
-                return df
-    except Exception as e:
-        print(f"❌ 直接解析也失败: {e}")
-
-    return None
-
-
-def get_stock_data_akshare(stock_code="002354", start_year=2024, end_year=2025):
-    """
-    使用AKShare作为备用数据源 - 修复版
-    """
-    try:
-        print(f"尝试使用AKShare获取股票 {stock_code} 数据...")
-        import akshare as ak
-
-        # 计算日期范围
-        start_date = f"{start_year}0101"
-        end_date = datetime.now().strftime('%Y%m%d')
-
-        # 获取数据
-        df = ak.stock_zh_a_hist(symbol=stock_code, period="daily",
-                               start_date=start_date, end_date=end_date,
-                               adjust="qfq")
-
-        if df is not None and not df.empty:
-            # 重命名列以匹配我们的格式
-            column_mapping = {
-                '日期': '日期',
-                '开盘': '开盘价',
-                '收盘': '收盘价',
-                '最高': '最高价',
-                '最低': '最低价',
-                '成交量': '成交量',
-                '成交额': '成交额',
-                '振幅': '振幅',
-                '涨跌幅': '涨跌幅',
-                '涨跌额': '涨跌额',
-                '换手率': '换手率'
-            }
-
-            # 只映射存在的列
-            actual_mapping = {k: v for k, v in column_mapping.items() if k in df.columns}
-            df = df.rename(columns=actual_mapping)
-
-            # 添加股票代码列
-            df['股票代码'] = stock_code
-            df['日期'] = pd.to_datetime(df['日期'])
-            df.set_index('日期', inplace=True)
-            df = df.sort_index()
-
-            # 筛选指定年份
-            df = df[(df.index.year >= start_year) & (df.index.year <= end_year)]
-
-            print(f"✅ AKShare成功获取 {len(df)} 条数据")
-            return df
-        else:
-            print("❌ AKShare未返回数据")
-            return None
-
-    except ImportError:
-        print("⚠️ AKShare未安装，使用 pip install akshare 安装")
-        return None
-    except Exception as e:
-        print(f"❌ AKShare获取数据失败: {e}")
-        return None
-
-
-def get_stock_data_baostock(stock_code="002354", start_year=2024, end_year=2025):
-    """
-    使用Baostock作为第三个数据源
-    """
-    try:
-        print(f"尝试使用Baostock获取股票 {stock_code} 数据...")
-        import baostock as bs
-        import pandas as pd
-
-        # 登录系统
-        lg = bs.login()
-
-        # 计算日期范围
-        start_date = f"{start_year}-01-01"
-        end_date = datetime.now().strftime('%Y-%m-%d')
-
-        # 根据市场添加前缀
-        market = get_stock_market(stock_code)
-        if market == '0':
-            full_code = f"sz.{stock_code}"
-        else:
-            full_code = f"sh.{stock_code}"
-
-        # 获取数据
-        rs = bs.query_history_k_data_plus(
-            full_code,
-            "date,open,high,low,close,volume,amount,turn,pctChg",
-            start_date=start_date,
-            end_date=end_date,
-            frequency="d",
-            adjustflag="2"  # 前复权
-        )
-
-        data_list = []
-        while (rs.error_code == '0') & rs.next():
-            data_list.append(rs.get_row_data())
-
-        # 退出系统
-        bs.logout()
-
-        if data_list:
-            df = pd.DataFrame(data_list, columns=rs.fields)
-
-            # 数据类型转换
-            df['date'] = pd.to_datetime(df['date'])
-            df['open'] = pd.to_numeric(df['open'])
-            df['high'] = pd.to_numeric(df['high'])
-            df['low'] = pd.to_numeric(df['low'])
-            df['close'] = pd.to_numeric(df['close'])
-            df['volume'] = pd.to_numeric(df['volume'])
-            df['amount'] = pd.to_numeric(df['amount'])
-            df['turn'] = pd.to_numeric(df['turn'])
-            df['pctChg'] = pd.to_numeric(df['pctChg'])
-
-            # 重命名列
-            df = df.rename(columns={
-                'date': '日期',
-                'open': '开盘价',
-                'high': '最高价',
-                'low': '最低价',
-                'close': '收盘价',
-                'volume': '成交量',
-                'amount': '成交额',
-                'turn': '换手率',
-                'pctChg': '涨跌幅'
-            })
-
-            # 添加股票代码列
-            df['股票代码'] = stock_code
-            df.set_index('日期', inplace=True)
-            df = df.sort_index()
-
-            # 筛选指定年份
-            df = df[(df.index.year >= start_year) & (df.index.year <= end_year)]
-
-            # 计算涨跌额
-            df['涨跌额'] = df['收盘价'].diff()
-
-            print(f"✅ Baostock成功获取 {len(df)} 条数据")
-            return df
-        else:
-            print("❌ Baostock未返回数据")
-            return None
-
-    except ImportError:
-        print("⚠️ Baostock未安装，使用 pip install baostock 安装")
-        return None
-    except Exception as e:
-        print(f"❌ Baostock获取数据失败: {e}")
-        return None
-
-
-def get_stock_data_with_retry(stock_code="002354", start_year=2024, end_year=2025, retry_count=2):
-    """
-    带重试机制的数据获取 - 多数据源版本
-    """
-    data_sources = [
-        ("AKShare", get_stock_data_akshare),
-        ("Baostock", get_stock_data_baostock),
-        ("东方财富", get_stock_data_eastmoney)
-    ]
-
-    for source_name, data_func in data_sources:
-        print(f"\n🔍 尝试从 {source_name} 获取数据...")
-        data = data_func(stock_code, start_year, end_year)
-
-        if data is not None and not data.empty:
-            # 检查数据是否包含目标年份
-            available_years = data.index.year.unique()
-            print(f"获取到的数据年份: {sorted(available_years)}")
-
-            if any(year in available_years for year in range(start_year, end_year + 1)):
-                print(f"✅ {source_name} 数据获取成功！")
-                # 标记数据来源
-                data.attrs['data_source'] = source_name
-                return data
-            else:
-                print(f"⚠️ 数据未包含目标年份数据")
-
-    print("❌ 所有真实数据源都失败，使用示例数据...")
-    return create_sample_data(stock_code, start_year, end_year)
-
-
-def create_sample_data(stock_code="002354", start_year=2024, end_year=2025):
-    """
-    创建更真实的示例数据
-    """
-    print(f"📊 创建 {start_year}-{end_year} 年的示例数据...")
-
-    # 生成交易日（排除周末）
-    start_date = datetime(start_year, 1, 1)
-    end_date = datetime.now()
-    all_dates = pd.bdate_range(start=start_date, end=end_date, freq='B')
-
-    # 只保留目标年份的数据
-    trading_dates = [date for date in all_dates if start_year <= date.year <= end_year]
-
-    # 生成更真实的股价数据
-    import numpy as np
-    np.random.seed(42)
-
-    # 设置合理的基准价格
-    base_prices = {
-        '600580': 12.0,  # 卧龙电驱 - 更合理的价格
-        '002354': 5.0,   # 天娱数科
-        '300207': 15.0,  # 欣旺达
-    }
-    base_price = base_prices.get(stock_code, 10.0)
-
-    stock_data = []
-    current_price = base_price
-
-    for i, date in enumerate(trading_dates):
-        # 更真实的股价波动
-        volatility = 0.015  # 1.5%的日波动率
-
-        if i > 0:
-            # 使用更真实的随机游走
-            daily_return = np.random.normal(0, volatility)
-            # 添加一些趋势
-            if i < len(trading_dates) * 0.3:  # 前30%的时间
-                trend_bias = 0.0005  # 轻微上涨趋势
-            elif i < len(trading_dates) * 0.7:  # 中间40%的时间
-                trend_bias = -0.0003  # 轻微下跌趋势
-            else:  # 后30%的时间
-                trend_bias = 0.0002  # 轻微上涨趋势
-
-            daily_return += trend_bias
-            current_price = current_price * (1 + daily_return)
-
-            # 价格边界限制 - 更合理
-            current_price = max(base_price * 0.5, min(base_price * 2.0, current_price))
-        else:
-            current_price = base_price
-
-        # 生成OHLC数据
-        open_variation = np.random.normal(0, volatility * 0.2)
-        open_price = current_price * (1 + open_variation)
-
-        daily_range = abs(np.random.normal(volatility * 0.8, volatility * 0.3))
-        high_price = max(open_price, current_price) * (1 + daily_range)
-        low_price = min(open_price, current_price) * (1 - daily_range)
-        close_price = current_price
-
-        # 确保价格合理性
-        high_price = max(open_price, close_price, low_price, high_price)
-        low_price = min(open_price, close_price, high_price, low_price)
-
-        # 生成成交量（更合理）
-        base_volume = 500000  # 基础成交量
-        volume_variation = abs(daily_return) * 3000000 if i > 0 else 0
-        volume = int(base_volume + volume_variation + np.random.randint(-100000, 200000))
-        volume = max(100000, volume)
-
-        # 计算成交额（万元）
-        amount = volume * close_price / 10000
-
-        # 计算涨跌幅和涨跌额
-        if i > 0:
-            prev_close = stock_data[-1]['收盘价']
-            price_change = close_price - prev_close
-            pct_change = (price_change / prev_close) * 100
-        else:
-            price_change = 0
-            pct_change = 0
-
-        # 计算振幅
-        amplitude = ((high_price - low_price) / open_price) * 100
-
-        # 生成换手率（0.5%-8%之间）
-        turnover_rate = np.random.uniform(0.5, 8.0)
-
-        stock_data.append({
-            '日期': date,
-            '股票代码': stock_code,
-            '开盘价': round(open_price, 2),
-            '收盘价': round(close_price, 2),
-            '最高价': round(high_price, 2),
-            '最低价': round(low_price, 2),
-            '成交量': volume,
-            '成交额': round(amount, 2),
-            '振幅': round(amplitude, 2),
-            '涨跌幅': round(pct_change, 2),
-            '涨跌额': round(price_change, 2),
-            '换手率': round(turnover_rate, 2)
-        })
-
-    df = pd.DataFrame(stock_data)
-    df.set_index('日期', inplace=True)
-
-    print(f"✅ 已创建 {len(df)} 条 {start_year}-{end_year} 年的模拟数据")
-    print(f"时间范围: {df.index.min().strftime('%Y-%m-%d')} 到 {df.index.max().strftime('%Y-%m-%d')}")
-
-    # 标记为模拟数据
-    df.attrs['data_source'] = '模拟数据'
-
-    return df
-
-
-def display_data_info(df, stock_code, start_year, end_year):
-    """显示数据信息"""
-    if df is None or df.empty:
-        print("没有数据可显示")
-        return
-
-    # 获取数据来源
-    data_source = df.attrs.get('data_source', '未知来源')
-
-    print(f"\n{'=' * 60}")
-    print(f"股票 {stock_code} {start_year}-{end_year} 年数据摘要")
-    print(f"{'=' * 60}")
-
-    print(f"数据时间范围: {df.index.min().strftime('%Y-%m-%d')} 到 {df.index.max().strftime('%Y-%m-%d')}")
-    print(f"总交易天数: {len(df)}")
-    print(f"数据来源: {data_source}")
-
-    # 按年份显示统计
-    for year in sorted(df.index.year.unique()):
-        year_data = df[df.index.year == year]
-        print(f"\n{year}年统计:")
-        print(f"  交易天数: {len(year_data)}")
-        print(f"  平均收盘价: {year_data['收盘价'].mean():.2f} 元")
-        print(f"  最高价: {year_data['最高价'].max():.2f} 元")
-        print(f"  最低价: {year_data['最低价'].min():.2f} 元")
-        if len(year_data) > 1:
-            year_return = (year_data['收盘价'].iloc[-1] / year_data['收盘价'].iloc[0] - 1) * 100
-            print(f"  年度涨跌幅: {year_return:+.2f}%")
-
-    # 显示最新交易日数据
-    latest_date = df.index.max()
-    print(f"\n最新交易日 ({latest_date.strftime('%Y-%m-%d')}) 数据:")
-    latest_data = df.loc[latest_date]
-    for col, value in latest_data.items():
-        if col != '股票代码':
-            if col in ['成交量']:
-                print(f"  {col}: {value:,.0f}")
-            elif col in ['成交额']:
-                print(f"  {col}: {value:,.2f} 万元")
-            else:
-                print(f"  {col}: {value}")
-
-
-def save_stock_data(df, stock_code, save_dir="D:/lianghuajiaoyi/Kronos/examples/data"):
-    """
-    保存股票数据到指定目录
-    """
-    if df is not None and not df.empty:
-        # 确保保存目录存在
-        os.makedirs(save_dir, exist_ok=True)
-
-        # 保存CSV文件
-        csv_file = os.path.join(save_dir, f"{stock_code}_stock_data.csv")
-
-        # 重置索引以便保存日期列
-        df_reset = df.reset_index()
-        df_reset.to_csv(csv_file, encoding='utf-8-sig', index=False)
-
-        print(f"\n📁 股票数据已保存: {csv_file}")
-        return True
-    return False
-
-
-def main(stock_code="002354", start_year=2024, end_year=2025):
-    """
-    主函数：获取并保存股票数据 - 最终版
-    """
-    # 设置保存目录
-    save_directory = "D:/lianghuajiaoyi/Kronos/examples/data"
-
-    print("=" * 60)
-    print(f"开始获取股票 {stock_code} 的 {start_year}-{end_year} 年数据")
-    print("=" * 60)
-    print(f"数据将保存到: {save_directory}")
-
-    # 检查必要库
-    try:
-        import requests
-        import numpy as np
-    except ImportError:
-        print("正在安装必要库...")
-        import subprocess
-        subprocess.check_call(["pip", "install", "requests", "numpy", "pandas"])
-        import requests
-        import numpy as np
-
-    # 获取数据（多数据源）
-    stock_data = get_stock_data_with_retry(stock_code, start_year, end_year)
-
-    if stock_data is not None:
-        # 显示数据信息
-        display_data_info(stock_data, stock_code, start_year, end_year)
-
-        # 保存数据到指定目录
-        save_stock_data(stock_data, stock_code, save_directory)
-
-        print(f"\n🎉 股票 {stock_code} 数据处理完成!")
-        print(f"最新数据日期: {stock_data.index.max().strftime('%Y-%m-%d')}")
-
-        # 显示保存的文件
-        csv_file = os.path.join(save_directory, f"{stock_code}_stock_data.csv")
-        if os.path.exists(csv_file):
-            file_size = os.path.getsize(csv_file) / 1024  # KB
-            print(f"📄 生成的文件: {csv_file} ({file_size:.1f} KB)")
-    else:
-        print("❌ 未能获取股票数据")
-
-
-# 使用方法说明
-if __name__ == "__main__":
-    """
-    使用方法：
-    修改下面的参数来获取不同股票的数据
-    """
-
-    # ==================== 在这里修改参数 ====================
-    TARGET_STOCK_CODE = "300418"  # 股票代码
-    START_YEAR = 2024  # 开始年份
-    END_YEAR = 2025  # 结束年份
-    # =====================================================
-
-    print("股票数据获取工具 - 终极优化版")
-    print("说明：修改代码中的 TARGET_STOCK_CODE 来获取不同股票的数据")
-    print(f"当前设置: 股票代码={TARGET_STOCK_CODE}, 年份范围={START_YEAR}-{END_YEAR}")
-    print()
-
-    # 运行主程序
-    main(stock_code=TARGET_STOCK_CODE, start_year=START_YEAR, end_year=END_YEAR)
-
-    print(f"\n💡 提示：要获取其他股票数据，请修改代码中的 TARGET_STOCK_CODE 变量")
-
-
-================================================================================
-FILE: Kronos-master\examples\get_date_new.py
-SIZE: 24268
-SHA256: BF18D3558F20892148FE69172EDD58C827A85D940615C89B83419434E96DABB9
-================================================================================
-import pandas as pd
-import requests
-import json
-from datetime import datetime, timedelta
-import os
-import time
-import random
-
-
-def get_stock_market(stock_code):
-    """
-    根据股票代码判断市场类型
-    返回: 市场前缀 '0'-深交所, '1'-上交所
-    """
-    if stock_code.startswith(('0', '2', '3')):
-        return '0'  # 深交所
-    elif stock_code.startswith(('6', '9')):
-        return '1'  # 上交所
-    else:
-        return '1'  # 默认上交所
-
-
-def get_stock_data_eastmoney_all_history(stock_code="002354"):
-    """
-    使用东方财富网API获取股票所有历史数据
-    """
-    try:
-        print(f"正在从东方财富网获取股票 {stock_code} 的全部历史数据...")
-
-        # 获取市场类型
-        market = get_stock_market(stock_code)
-        secid = f"{market}.{stock_code}"
-
-        # 使用东方财富API获取所有历史数据
-        url = "http://push2his.eastmoney.com/api/qt/stock/kline/get"
-
-        # 设置足够早的起始日期（中国股市从1990年开始）
-        start_date = "19900101"
-        end_date = datetime.now().strftime('%Y%m%d')
-
-        params = {
-            'secid': secid,
-            'fields1': 'f1,f2,f3,f4,f5,f6',
-            'fields2': 'f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61',
-            'klt': '101',  # 日线
-            'fqt': '1',  # 前复权
-            'beg': start_date,
-            'end': end_date,
-            'lmt': '50000',  # 增加限制数量以获取更多历史数据
-            'ut': 'fa5fd1943c7b386f172d6893dbfba10b',
-            'cb': f'jQuery{random.randint(1000000, 9999999)}_{int(time.time() * 1000)}'
-        }
-
-        headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/117.0.0.0 Safari/537.36',
-            'Referer': 'https://quote.eastmoney.com/',
-            'Accept': '*/*',
-        }
-
-        time.sleep(random.uniform(1, 2))
-
-        response = requests.get(url, params=params, headers=headers, timeout=15)
-
-        print(f"API响应状态码: {response.status_code}")
-
-        if response.status_code == 200:
-            # 处理JSONP响应
-            response_text = response.text
-
-            # 提取JSON数据（处理JSONP格式）
-            if response_text.startswith('/**/'):
-                response_text = response_text[4:]
-
-            # 查找JSON数据的开始和结束位置
-            start_idx = response_text.find('(')
-            end_idx = response_text.rfind(')')
-
-            if start_idx != -1 and end_idx != -1:
-                json_str = response_text[start_idx + 1:end_idx]
-                try:
-                    data = json.loads(json_str)
-                except json.JSONDecodeError:
-                    print("❌ JSON解析失败，尝试直接解析...")
-                    return parse_kline_data_directly_all_history(response_text, stock_code)
-            else:
-                print("❌ 无法找到JSON数据边界")
-                return None
-
-            print(f"API返回数据状态: {data.get('rc', 'N/A')}")
-
-            if data and data.get('data') is not None:
-                klines = data['data'].get('klines', [])
-                print(f"获取到 {len(klines)} 条历史K线数据")
-
-                if not klines:
-                    print("⚠️ K线数据为空")
-                    return None
-
-                # 解析数据
-                stock_data = []
-                for kline in klines:
-                    try:
-                        items = kline.split(',')
-                        if len(items) >= 6:
-                            stock_data.append({
-                                '日期': items[0],
-                                '股票代码': stock_code,
-                                '开盘价': float(items[1]),
-                                '收盘价': float(items[2]),
-                                '最高价': float(items[3]),
-                                '最低价': float(items[4]),
-                                '成交量': float(items[5]),
-                                '成交额': float(items[6]) if len(items) > 6 else 0,
-                                '振幅': float(items[7]) if len(items) > 7 else 0,
-                                '涨跌幅': float(items[8]) if len(items) > 8 else 0,
-                                '涨跌额': float(items[9]) if len(items) > 9 else 0,
-                                '换手率': float(items[10]) if len(items) > 10 else 0
-                            })
-                    except (ValueError, IndexError) as e:
-                        continue
-
-                if not stock_data:
-                    print("❌ 解析后无有效数据")
-                    return None
-
-                df = pd.DataFrame(stock_data)
-                df['日期'] = pd.to_datetime(df['日期'])
-                df.set_index('日期', inplace=True)
-                df = df.sort_index()
-
-                print(f"✅ 成功获取 {len(df)} 条历史数据")
-                print(
-                    f"历史数据时间范围: {df.index.min().strftime('%Y-%m-%d')} 到 {df.index.max().strftime('%Y-%m-%d')}")
-                return df
-            else:
-                print("❌ API返回数据为空")
-                return None
-        else:
-            print(f"❌ 请求失败，状态码: {response.status_code}")
-            return None
-
-    except Exception as e:
-        print(f"❌ 获取历史数据时出错: {str(e)}")
-        return None
-
-
-def parse_kline_data_directly_all_history(response_text, stock_code):
-    """
-    直接解析K线数据（当JSON解析失败时使用）- 全历史版本
-    """
-    try:
-        # 尝试直接从响应文本中提取K线数据
-        if '"klines":[' in response_text:
-            start_idx = response_text.find('"klines":[') + 10
-            end_idx = response_text.find(']', start_idx)
-            klines_str = response_text[start_idx:end_idx]
-
-            # 清理字符串并分割
-            klines = [k.strip().strip('"') for k in klines_str.split('","') if k.strip()]
-
-            stock_data = []
-            for kline in klines:
-                if kline.strip():
-                    items = kline.split(',')
-                    if len(items) >= 6:
-                        stock_data.append({
-                            '日期': items[0],
-                            '股票代码': stock_code,
-                            '开盘价': float(items[1]),
-                            '收盘价': float(items[2]),
-                            '最高价': float(items[3]),
-                            '最低价': float(items[4]),
-                            '成交量': float(items[5]),
-                            '成交额': float(items[6]) if len(items) > 6 else 0,
-                        })
-
-            if stock_data:
-                df = pd.DataFrame(stock_data)
-                df['日期'] = pd.to_datetime(df['日期'])
-                df.set_index('日期', inplace=True)
-                df = df.sort_index()
-                print(f"✅ 直接解析获取 {len(df)} 条历史数据")
-                return df
-    except Exception as e:
-        print(f"❌ 直接解析也失败: {e}")
-
-    return None
-
-
-def get_stock_data_akshare_all_history(stock_code="002354"):
-    """
-    使用AKShare作为备用数据源 - 全历史版本
-    """
-    try:
-        print(f"尝试使用AKShare获取股票 {stock_code} 全部历史数据...")
-        import akshare as ak
-
-        # 获取所有历史数据
-        df = ak.stock_zh_a_hist(symbol=stock_code, period="daily",
-                                adjust="qfq")
-
-        if df is not None and not df.empty:
-            # 重命名列以匹配我们的格式
-            column_mapping = {
-                '日期': '日期',
-                '开盘': '开盘价',
-                '收盘': '收盘价',
-                '最高': '最高价',
-                '最低': '最低价',
-                '成交量': '成交量',
-                '成交额': '成交额',
-                '振幅': '振幅',
-                '涨跌幅': '涨跌幅',
-                '涨跌额': '涨跌额',
-                '换手率': '换手率'
-            }
-
-            # 只映射存在的列
-            actual_mapping = {k: v for k, v in column_mapping.items() if k in df.columns}
-            df = df.rename(columns=actual_mapping)
-
-            # 添加股票代码列
-            df['股票代码'] = stock_code
-            df['日期'] = pd.to_datetime(df['日期'])
-            df.set_index('日期', inplace=True)
-            df = df.sort_index()
-
-            print(f"✅ AKShare成功获取 {len(df)} 条历史数据")
-            print(f"时间范围: {df.index.min().strftime('%Y-%m-%d')} 到 {df.index.max().strftime('%Y-%m-%d')}")
-            return df
-        else:
-            print("❌ AKShare未返回数据")
-            return None
-
-    except ImportError:
-        print("⚠️ AKShare未安装，使用 pip install akshare 安装")
-        return None
-    except Exception as e:
-        print(f"❌ AKShare获取历史数据失败: {e}")
-        return None
-
-
-def get_stock_data_baostock_all_history(stock_code="002354"):
-    """
-    使用Baostock作为第三个数据源 - 全历史版本
-    """
-    try:
-        print(f"尝试使用Baostock获取股票 {stock_code} 全部历史数据...")
-        import baostock as bs
-        import pandas as pd
-
-        # 登录系统
-        lg = bs.login()
-
-        # 根据市场添加前缀
-        market = get_stock_market(stock_code)
-        if market == '0':
-            full_code = f"sz.{stock_code}"
-        else:
-            full_code = f"sh.{stock_code}"
-
-        # 获取上市日期
-        rs = bs.query_stock_basic(code=full_code)
-        if rs.error_code != '0':
-            print(f"❌ 获取股票基本信息失败: {rs.error_msg}")
-            bs.logout()
-            return None
-
-        # 获取上市日期
-        list_date = None
-        while (rs.error_code == '0') & rs.next():
-            list_date = rs.get_row_data()[2]  # 上市日期在第三个字段
-
-        if not list_date:
-            print("❌ 无法获取上市日期")
-            bs.logout()
-            return None
-
-        print(f"股票上市日期: {list_date}")
-
-        # 获取从上市日期到现在的所有数据
-        end_date = datetime.now().strftime('%Y-%m-%d')
-
-        # 获取数据
-        rs = bs.query_history_k_data_plus(
-            full_code,
-            "date,open,high,low,close,volume,amount,turn,pctChg",
-            start_date=list_date,
-            end_date=end_date,
-            frequency="d",
-            adjustflag="2"  # 前复权
-        )
-
-        data_list = []
-        while (rs.error_code == '0') & rs.next():
-            data_list.append(rs.get_row_data())
-
-        # 退出系统
-        bs.logout()
-
-        if data_list:
-            df = pd.DataFrame(data_list, columns=rs.fields)
-
-            # 数据类型转换
-            df['date'] = pd.to_datetime(df['date'])
-            df['open'] = pd.to_numeric(df['open'], errors='coerce')
-            df['high'] = pd.to_numeric(df['high'], errors='coerce')
-            df['low'] = pd.to_numeric(df['low'], errors='coerce')
-            df['close'] = pd.to_numeric(df['close'], errors='coerce')
-            df['volume'] = pd.to_numeric(df['volume'], errors='coerce')
-            df['amount'] = pd.to_numeric(df['amount'], errors='coerce')
-            df['turn'] = pd.to_numeric(df['turn'], errors='coerce')
-            df['pctChg'] = pd.to_numeric(df['pctChg'], errors='coerce')
-
-            # 重命名列
-            df = df.rename(columns={
-                'date': '日期',
-                'open': '开盘价',
-                'high': '最高价',
-                'low': '最低价',
-                'close': '收盘价',
-                'volume': '成交量',
-                'amount': '成交额',
-                'turn': '换手率',
-                'pctChg': '涨跌幅'
-            })
-
-            # 添加股票代码列
-            df['股票代码'] = stock_code
-            df.set_index('日期', inplace=True)
-            df = df.sort_index()
-
-            # 计算涨跌额
-            df['涨跌额'] = df['收盘价'].diff()
-
-            # 清理无效数据
-            df = df.dropna()
-
-            print(f"✅ Baostock成功获取 {len(df)} 条历史数据")
-            print(f"时间范围: {df.index.min().strftime('%Y-%m-%d')} 到 {df.index.max().strftime('%Y-%m-%d')}")
-            return df
-        else:
-            print("❌ Baostock未返回数据")
-            return None
-
-    except ImportError:
-        print("⚠️ Baostock未安装，使用 pip install baostock 安装")
-        return None
-    except Exception as e:
-        print(f"❌ Baostock获取历史数据失败: {e}")
-        return None
-
-
-def get_stock_data_with_retry_all_history(stock_code="002354", retry_count=2):
-    """
-    带重试机制的数据获取 - 多数据源全历史版本
-    """
-    data_sources = [
-        ("AKShare", get_stock_data_akshare_all_history),
-        ("Baostock", get_stock_data_baostock_all_history),
-        ("东方财富", get_stock_data_eastmoney_all_history)
-    ]
-
-    for source_name, data_func in data_sources:
-        print(f"\n🔍 尝试从 {source_name} 获取全部历史数据...")
-        data = data_func(stock_code)
-
-        if data is not None and not data.empty:
-            print(f"✅ {source_name} 历史数据获取成功！")
-            # 标记数据来源
-            data.attrs['data_source'] = source_name
-            return data
-
-    print("❌ 所有真实数据源都失败，使用示例数据...")
-    return create_sample_data_all_history(stock_code)
-
-
-def create_sample_data_all_history(stock_code="002354"):
-    """
-    创建更真实的历史示例数据 - 从上市年份开始
-    """
-    # 模拟不同股票的上市年份
-    list_years = {
-        '600580': 2002,  # 卧龙电驱
-        '002354': 2010,  # 天娱数科
-        '300418': 2015,  # 昆仑万维
-        '300207': 2011,  # 欣旺达
-    }
-
-    list_year = list_years.get(stock_code, 2010)
-    current_year = datetime.now().year
-
-    print(f"📊 创建 {stock_code} 从 {list_year} 年上市至今的示例数据...")
-
-    # 生成从上市年份到现在的交易日（排除周末）
-    start_date = datetime(list_year, 1, 1)
-    end_date = datetime.now()
-    all_dates = pd.bdate_range(start=start_date, end=end_date, freq='B')
-
-    # 生成更真实的股价数据
-    import numpy as np
-    np.random.seed(42)
-
-    # 设置合理的基准价格（根据股票类型）
-    base_prices = {
-        '600580': 8.0,  # 卧龙电驱
-        '002354': 15.0,  # 天娱数科 - 上市时价格较高
-        '300418': 20.0,  # 昆仑万维
-        '300207': 12.0,  # 欣旺达
-    }
-    base_price = base_prices.get(stock_code, 10.0)
-
-    stock_data = []
-    current_price = base_price
-
-    for i, date in enumerate(all_dates):
-        # 模拟真实的市场波动
-        volatility = 0.02  # 2%的日波动率
-
-        if i > 0:
-            # 使用随机游走模拟价格变化
-            daily_return = np.random.normal(0, volatility)
-
-            # 模拟不同年份的市场趋势
-            year = date.year
-            if year <= list_year + 2:  # 上市初期波动较大
-                daily_return += np.random.normal(0.001, 0.01)
-            elif year <= list_year + 5:  # 成长期
-                daily_return += np.random.normal(0.0005, 0.005)
-            else:  # 成熟期
-                daily_return += np.random.normal(0.0002, 0.003)
-
-            current_price = current_price * (1 + daily_return)
-
-            # 价格边界限制
-            current_price = max(base_price * 0.3, min(base_price * 10.0, current_price))
-        else:
-            current_price = base_price
-
-        # 生成OHLC数据
-        open_variation = np.random.normal(0, volatility * 0.2)
-        open_price = current_price * (1 + open_variation)
-
-        daily_range = abs(np.random.normal(volatility * 0.8, volatility * 0.3))
-        high_price = max(open_price, current_price) * (1 + daily_range)
-        low_price = min(open_price, current_price) * (1 - daily_range)
-        close_price = current_price
-
-        # 确保价格合理性
-        high_price = max(open_price, close_price, low_price, high_price)
-        low_price = min(open_price, close_price, high_price, low_price)
-
-        # 生成成交量（随年份增长）
-        base_volume = 100000 + (year - list_year) * 50000  # 成交量逐年增长
-        volume_variation = abs(daily_return) * 5000000 if i > 0 else 0
-        volume = int(base_volume + volume_variation + np.random.randint(-200000, 400000))
-        volume = max(50000, volume)
-
-        # 计算成交额（万元）
-        amount = volume * close_price / 10000
-
-        # 计算涨跌幅和涨跌额
-        if i > 0:
-            prev_close = stock_data[-1]['收盘价']
-            price_change = close_price - prev_close
-            pct_change = (price_change / prev_close) * 100
-        else:
-            price_change = 0
-            pct_change = 0
-
-        # 计算振幅
-        amplitude = ((high_price - low_price) / open_price) * 100
-
-        # 生成换手率（1%-15%之间）
-        turnover_rate = np.random.uniform(1.0, 15.0)
-
-        stock_data.append({
-            '日期': date,
-            '股票代码': stock_code,
-            '开盘价': round(open_price, 2),
-            '收盘价': round(close_price, 2),
-            '最高价': round(high_price, 2),
-            '最低价': round(low_price, 2),
-            '成交量': volume,
-            '成交额': round(amount, 2),
-            '振幅': round(amplitude, 2),
-            '涨跌幅': round(pct_change, 2),
-            '涨跌额': round(price_change, 2),
-            '换手率': round(turnover_rate, 2)
-        })
-
-    df = pd.DataFrame(stock_data)
-    df.set_index('日期', inplace=True)
-
-    print(f"✅ 已创建 {len(df)} 条从 {list_year} 年至今的模拟历史数据")
-    print(f"时间范围: {df.index.min().strftime('%Y-%m-%d')} 到 {df.index.max().strftime('%Y-%m-%d')}")
-
-    # 标记为模拟数据
-    df.attrs['data_source'] = '模拟历史数据'
-
-    return df
-
-
-def display_all_history_data_info(df, stock_code):
-    """显示全历史数据信息"""
-    if df is None or df.empty:
-        print("没有数据可显示")
-        return
-
-    # 获取数据来源
-    data_source = df.attrs.get('data_source', '未知来源')
-
-    print(f"\n{'=' * 60}")
-    print(f"股票 {stock_code} 全部历史数据摘要")
-    print(f"{'=' * 60}")
-
-    print(f"数据时间范围: {df.index.min().strftime('%Y-%m-%d')} 到 {df.index.max().strftime('%Y-%m-%d')}")
-    print(f"总交易天数: {len(df):,}")
-    print(f"数据来源: {data_source}")
-
-    # 按年份显示统计
-    years = sorted(df.index.year.unique())
-    print(f"\n历史年份: {years}")
-
-    # 显示关键年份统计
-    key_years = [years[0]]  # 上市年份
-    if len(years) > 1:
-        key_years.append(years[-1])  # 最新年份
-    if len(years) > 5:
-        key_years.extend([years[len(years) // 2], years[len(years) // 4], years[3 * len(years) // 4]])
-
-    for year in sorted(set(key_years)):
-        year_data = df[df.index.year == year]
-        if len(year_data) > 0:
-            print(f"\n{year}年统计:")
-            print(f"  交易天数: {len(year_data)}")
-            print(f"  平均收盘价: {year_data['收盘价'].mean():.2f} 元")
-            print(f"  最高价: {year_data['最高价'].max():.2f} 元")
-            print(f"  最低价: {year_data['最低价'].min():.2f} 元")
-            if len(year_data) > 1:
-                year_return = (year_data['收盘价'].iloc[-1] / year_data['收盘价'].iloc[0] - 1) * 100
-                print(f"  年度涨跌幅: {year_return:+.2f}%")
-
-    # 显示整体统计
-    print(f"\n整体统计:")
-    total_return = (df['收盘价'].iloc[-1] / df['收盘价'].iloc[0] - 1) * 100
-    print(f"  总涨跌幅: {total_return:+.2f}%")
-    print(f"  历史最高价: {df['最高价'].max():.2f} 元")
-    print(f"  历史最低价: {df['最低价'].min():.2f} 元")
-    print(f"  平均日成交量: {df['成交量'].mean():,.0f} 股")
-
-    # 显示最新交易日数据
-    latest_date = df.index.max()
-    print(f"\n最新交易日 ({latest_date.strftime('%Y-%m-%d')}) 数据:")
-    latest_data = df.loc[latest_date]
-    for col, value in latest_data.items():
-        if col != '股票代码':
-            if col in ['成交量']:
-                print(f"  {col}: {value:,.0f}")
-            elif col in ['成交额']:
-                print(f"  {col}: {value:,.2f} 万元")
-            else:
-                print(f"  {col}: {value}")
-
-
-def save_all_history_stock_data(df, stock_code, save_dir="D:/lianghuajiaoyi/Kronos/examples/data"):
-    """
-    保存全历史股票数据到指定目录
-    """
-    if df is not None and not df.empty:
-        # 确保保存目录存在
-        os.makedirs(save_dir, exist_ok=True)
-
-        # 保存CSV文件 - 使用全历史命名
-        csv_file = os.path.join(save_dir, f"{stock_code}_all_history.csv")
-
-        # 重置索引以便保存日期列
-        df_reset = df.reset_index()
-        df_reset.to_csv(csv_file, encoding='utf-8-sig', index=False)
-
-        print(f"\n📁 全历史股票数据已保存: {csv_file}")
-
-        # 同时保存一个按年份分割的版本
-        years = df_reset['日期'].dt.year.unique()
-        for year in years:
-            year_data = df_reset[df_reset['日期'].dt.year == year]
-            year_file = os.path.join(save_dir, f"{stock_code}_{year}.csv")
-            year_data.to_csv(year_file, encoding='utf-8-sig', index=False)
-
-        print(f"📁 同时保存了 {len(years)} 个年份的单独数据文件")
-        return True
-    return False
-
-
-def main_all_history(stock_code="002354"):
-    """
-    主函数：获取并保存股票全历史数据
-    """
-    # 设置保存目录
-    save_directory = "D:/lianghuajiaoyi/Kronos/examples/data"
-
-    print("=" * 60)
-    print(f"开始获取股票 {stock_code} 的全部历史数据")
-    print("=" * 60)
-    print(f"数据将保存到: {save_directory}")
-
-    # 检查必要库
-    try:
-        import requests
-        import numpy as np
-    except ImportError:
-        print("正在安装必要库...")
-        import subprocess
-        subprocess.check_call(["pip", "install", "requests", "numpy", "pandas"])
-        import requests
-        import numpy as np
-
-    # 获取全历史数据（多数据源）
-    stock_data = get_stock_data_with_retry_all_history(stock_code)
-
-    if stock_data is not None:
-        # 显示数据信息
-        display_all_history_data_info(stock_data, stock_code)
-
-        # 保存全历史数据到指定目录
-        save_all_history_stock_data(stock_data, stock_code, save_directory)
-
-        print(f"\n🎉 股票 {stock_code} 全历史数据处理完成!")
-        print(
-            f"数据时间跨度: {stock_data.index.min().strftime('%Y-%m-%d')} 到 {stock_data.index.max().strftime('%Y-%m-%d')}")
-        print(f"总交易天数: {len(stock_data):,}")
-
-        # 显示保存的文件
-        csv_file = os.path.join(save_directory, f"{stock_code}_all_history.csv")
-        if os.path.exists(csv_file):
-            file_size = os.path.getsize(csv_file) / 1024  # KB
-            print(f"📄 生成的文件: {csv_file} ({file_size:.1f} KB)")
-    else:
-        print("❌ 未能获取股票全历史数据")
-
-
-# 使用方法说明
-if __name__ == "__main__":
-    """
-    使用方法：
-    修改下面的参数来获取不同股票的全历史数据
-    """
-
-    # ==================== 在这里修改参数 ====================
-    TARGET_STOCK_CODE = "300418"  # 股票代码
-    # =====================================================
-
-    print("股票全历史数据获取工具")
-    print("说明：修改代码中的 TARGET_STOCK_CODE 来获取不同股票的全部历史数据")
-    print(f"当前设置: 股票代码={TARGET_STOCK_CODE}")
-    print()
-
-    # 运行主程序
-    main_all_history(stock_code=TARGET_STOCK_CODE)
-
-    print(f"\n💡 提示：要获取其他股票的全历史数据，请修改代码中的 TARGET_STOCK_CODE 变量")
-
-
-================================================================================
-FILE: Kronos-master\examples\prediction_akshare_2024-2025.py
-SIZE: 22647
-SHA256: E4CDC6E03CEAFED0A64CAFA2542F4BA1CFA48361EABB50B36E946A91C4D6EE8C
-================================================================================
-import pandas as pd
-import matplotlib.pyplot as plt
-import numpy as np
 import sys
-import os
-from datetime import datetime, timedelta
-import warnings
-
-warnings.filterwarnings('ignore')
-
-# 添加项目路径以便导入自定义模块
-sys.path.append("../")
-from model import Kronos, KronosTokenizer, KronosPredictor
-
-# 设置中文字体
-plt.rcParams['font.sans-serif'] = ['SimHei']  # 用来正常显示中文标签
-plt.rcParams['axes.unicode_minus'] = False  # 用来正常显示负号
-
-
-def ensure_output_directory(output_dir):
-    """确保输出目录存在，如果不存在则创建"""
-    if not os.path.exists(output_dir):
-        os.makedirs(output_dir)
-        print(f"✅ 创建输出目录: {output_dir}")
-    return output_dir
-
-
-def prepare_stock_data(csv_file_path, stock_code):
-    """
-    准备股票数据，转换为Kronos模型需要的格式
-
-    参数:
-    csv_file_path: CSV文件路径
-    stock_code: 股票代码，用于显示信息
-
-    返回:
-    df: 处理后的DataFrame
-    """
-    print(f"正在加载和预处理股票 {stock_code} 数据...")
-
-    # 读取CSV文件
-    df = pd.read_csv(csv_file_path, encoding='utf-8-sig')
-
-    # 检查数据列名并重命名为标准格式
-    column_mapping = {
-        '日期': 'timestamps',
-        '开盘价': 'open',
-        '最高价': 'high',
-        '最低价': 'low',
-        '收盘价': 'close',
-        '成交量': 'volume',
-        '成交额': 'amount'
-    }
-
-    # 只重命名存在的列
-    actual_mapping = {k: v for k, v in column_mapping.items() if k in df.columns}
-    df = df.rename(columns=actual_mapping)
-
-    # 确保时间戳列存在并转换为datetime格式
-    if 'timestamps' not in df.columns:
-        # 如果数据有日期索引，重置索引
-        if df.index.name == '日期':
-            df = df.reset_index()
-            df = df.rename(columns={'日期': 'timestamps'})
-
-    df['timestamps'] = pd.to_datetime(df['timestamps'])
-
-    # 按时间排序
-    df = df.sort_values('timestamps').reset_index(drop=True)
-
-    print(f"✅ 数据加载完成，共 {len(df)} 条记录")
-    print(f"时间范围: {df['timestamps'].min()} 到 {df['timestamps'].max()}")
-    print(f"数据列: {df.columns.tolist()}")
-
-    return df
-
-
-def calculate_prediction_parameters(df, target_days=100):
-    """
-    根据目标预测天数计算合适的参数
-
-    参数:
-    df: 股票数据DataFrame
-    target_days: 目标预测天数（自然日）
-
-    返回:
-    lookback: 回看期数
-    pred_len: 预测期数
-    """
-    # 计算平均交易日数量（考虑节假日）
-    total_days = (df['timestamps'].max() - df['timestamps'].min()).days
-    trading_days = len(df)
-    trading_ratio = trading_days / total_days if total_days > 0 else 0.7  # 交易日比例
-
-    # 计算目标预测的交易日数量
-    pred_trading_days = int(target_days * trading_ratio)
-
-    # 设置回看期数为预测期数的2-3倍，但不超过数据总量的70%
-    max_lookback = int(len(df) * 0.7)
-    lookback = min(pred_trading_days * 2, max_lookback, len(df) - pred_trading_days)
-    pred_len = min(pred_trading_days, len(df) - lookback)
-
-    print(f"📊 参数计算:")
-    print(f"  目标预测天数: {target_days} 天（自然日）")
-    print(f"  预计交易日数量: {pred_trading_days} 天")
-    print(f"  回看期数 (lookback): {lookback}")
-    print(f"  预测期数 (pred_len): {pred_len}")
-
-    return lookback, pred_len
-
-
-def generate_future_dates_with_holidays(last_date, pred_len):
-    """
-    生成未来的交易日日期，考虑中国节假日
-
-    参数:
-    last_date: 最后一个历史数据的日期
-    pred_len: 预测期数
-
-    返回:
-    future_dates: 未来的交易日日期列表
-    """
-    # 中国主要节假日（需要根据实际情况调整）
-    holidays_2025 = [
-        # 2025年国庆节假期（通常为10月1日-10月8日）
-        datetime(2025, 10, 1), datetime(2025, 10, 2), datetime(2025, 10, 3),
-        datetime(2025, 10, 4), datetime(2025, 10, 5), datetime(2025, 10, 6),
-        datetime(2025, 10, 7), datetime(2025, 10, 8),  # 添加10月8日
-        # 周末调休等可以根据需要添加
-    ]
-
-    future_dates = []
-    current_date = last_date + timedelta(days=1)
-
-    while len(future_dates) < pred_len:
-        # 如果是工作日（周一到周五）且不是节假日
-        if current_date.weekday() < 5 and current_date not in holidays_2025:
-            future_dates.append(current_date)
-        current_date += timedelta(days=1)
-
-    print(f"📅 生成的未来交易日: 共 {len(future_dates)} 天")
-    print(f"   起始日期: {future_dates[0].strftime('%Y-%m-%d')}")
-    print(f"   结束日期: {future_dates[-1].strftime('%Y-%m-%d')}")
-
-    # 显示节假日信息
-    holiday_count = sum(1 for date in holidays_2025 if date > last_date)
-    print(f"   包含节假日: {holiday_count} 天")
-
-    return future_dates[:pred_len]
-
-
-def plot_prediction_with_details(kline_df, pred_df, future_dates, stock_code="002354", stock_name="股票", pred_len=100,
-                                 output_dir="."):
-    """
-    绘制详细的预测结果图表 - 优化版，图表更大更清晰
-
-    参数:
-    kline_df: 历史K线数据
-    pred_df: 预测数据
-    future_dates: 未来日期列表
-    stock_code: 股票代码
-    stock_name: 股票名称
-    pred_len: 预测期数
-    output_dir: 输出目录
-    """
-    # 确保输出目录存在
-    ensure_output_directory(output_dir)
-
-    # 确保数据长度一致
-    min_len = min(len(pred_df), len(future_dates))
-    pred_df = pred_df.iloc[:min_len]
-    future_dates = future_dates[:min_len]
-
-    # 设置预测数据的索引为未来日期
-    pred_df.index = future_dates
-
-    # 准备价格数据
-    sr_close = kline_df.set_index('timestamps')['close']
-    sr_pred_close = pred_df['close']
-    sr_close.name = '历史数据'
-    sr_pred_close.name = "预测数据"
-
-    # 准备成交量数据
-    sr_volume = kline_df.set_index('timestamps')['volume']
-    sr_pred_volume = pred_df['volume']
-    sr_volume.name = '历史数据'
-    sr_pred_volume.name = "预测数据"
-
-    # 合并数据
-    close_df = pd.concat([sr_close, sr_pred_close], axis=1)
-    volume_df = pd.concat([sr_volume, sr_pred_volume], axis=1)
-
-    # 创建更大的图表
-    fig = plt.figure(figsize=(18, 14))
-
-    # 使用GridSpec创建更灵活的布局
-    gs = plt.GridSpec(3, 1, figure=fig, height_ratios=[3, 1, 1])
-
-    ax1 = fig.add_subplot(gs[0])  # 价格图表
-    ax2 = fig.add_subplot(gs[1])  # 成交量图表
-    ax3 = fig.add_subplot(gs[2])  # 价格变动图表
-
-    # 1. 价格图表 - 更大更清晰
-    # 只显示最近200个交易日的历史数据，避免图表过于拥挤
-    recent_history = close_df['历史数据'].iloc[-min(200, len(close_df['历史数据'])):]
-    ax1.plot(recent_history.index, recent_history.values, label='历史价格', color='#1f77b4', linewidth=2.5, alpha=0.9)
-    ax1.plot(close_df['预测数据'].index, close_df['预测数据'].values, label='预测价格',
-             color='#ff7f0e', linewidth=2.5, linestyle='-', marker='o', markersize=3)
-
-    # 添加预测起始点的标记
-    prediction_start_date = close_df['预测数据'].index[0] if len(close_df['预测数据']) > 0 else close_df.index[-1]
-    prediction_start_price = close_df['历史数据'].iloc[-1]
-    ax1.axvline(x=prediction_start_date, color='red', linestyle='--', alpha=0.7, linewidth=1.5)
-    ax1.annotate('预测起点', xy=(prediction_start_date, prediction_start_price),
-                 xytext=(10, 10), textcoords='offset points',
-                 bbox=dict(boxstyle='round,pad=0.3', facecolor='yellow', alpha=0.7),
-                 arrowprops=dict(arrowstyle='->', connectionstyle='arc3,rad=0'))
-
-    ax1.set_ylabel('收盘价 (元)', fontsize=14, fontweight='bold')
-    ax1.legend(loc='upper left', fontsize=12)
-    ax1.grid(True, alpha=0.3)
-    ax1.set_title(f'{stock_name}({stock_code}) 股票价格预测 - 未来{pred_len}个交易日',
-                  fontsize=16, fontweight='bold', pad=20)
-
-    # 设置x轴日期格式
-    ax1.xaxis.set_major_formatter(plt.matplotlib.dates.DateFormatter('%Y-%m-%d'))
-    plt.setp(ax1.xaxis.get_majorticklabels(), rotation=45)
-
-    # 设置y轴格式
-    ax1.yaxis.set_major_formatter(plt.FuncFormatter(lambda x, p: f'{x:.2f}'))
-
-    # 2. 成交量图表 - 优化显示
-    # 只显示预测期的成交量
-    pred_volumes = volume_df['预测数据'].dropna()
-    if len(pred_volumes) > 0:
-        ax2.bar(pred_volumes.index, pred_volumes.values,
-                alpha=0.7, color='#ff7f0e', label='预测成交量', width=0.8)
-
-    ax2.set_ylabel('成交量 (手)', fontsize=14, fontweight='bold')
-    ax2.legend(loc='upper left', fontsize=12)
-    ax2.grid(True, alpha=0.3)
-
-    # 设置x轴标签
-    if len(pred_volumes) > 0:
-        ax2.xaxis.set_major_formatter(plt.matplotlib.dates.DateFormatter('%m-%d'))
-        plt.setp(ax2.xaxis.get_majorticklabels(), rotation=45)
-
-    # 3. 价格变动图表 - 优化显示
-    if len(close_df['预测数据']) > 0:
-        price_change = close_df['预测数据'] - close_df['历史数据'].iloc[-1]
-        colors = ['green' if x >= 0 else 'red' for x in price_change]
-
-        # 每5个交易日显示一个标签，避免过于拥挤
-        bars = ax3.bar(range(len(price_change)), price_change, alpha=0.8, color=colors)
-
-        # 在关键点添加数值标签
-        for i, bar in enumerate(bars):
-            height = bar.get_height()
-            if i % 10 == 0 or i == len(bars) - 1 or abs(height) > price_change.std():  # 每10天或最后一天或显著波动
-                ax3.text(bar.get_x() + bar.get_width() / 2., height,
-                         f'{height:+.2f}', ha='center', va='bottom' if height >= 0 else 'top',
-                         fontsize=8, fontweight='bold')
-
-        ax3.axhline(y=0, color='black', linestyle='-', alpha=0.5, linewidth=1)
-
-    ax3.set_ylabel('价格变动 (元)', fontsize=14, fontweight='bold')
-    ax3.set_xlabel('交易日', fontsize=14, fontweight='bold')
-    ax3.grid(True, alpha=0.3)
-
-    # 设置x轴标签
-    if len(price_change) > 0:
-        # 每10个交易日显示一个标签
-        xticks_positions = list(range(0, len(price_change), max(1, len(price_change) // 10)))
-        if len(price_change) - 1 not in xticks_positions:
-            xticks_positions.append(len(price_change) - 1)
-        ax3.set_xticks(xticks_positions)
-        ax3.set_xticklabels([f'D{i + 1}' for i in xticks_positions])
-
-    # 添加详细的统计信息框
-    if len(close_df['预测数据']) > 0 and not np.isnan(close_df['历史数据'].iloc[-1]):
-        pred_stats = {
-            '股票代码': stock_code,
-            '股票名称': stock_name,
-            '当前价格': f"{close_df['历史数据'].iloc[-1]:.2f} 元",
-            '预测结束价格': f"{close_df['预测数据'].iloc[-1]:.2f} 元",
-            '预测涨跌幅': f"{(close_df['预测数据'].iloc[-1] / close_df['历史数据'].iloc[-1] - 1) * 100:+.2f}%",
-            '预测期间最高价': f"{close_df['预测数据'].max():.2f} 元",
-            '预测期间最低价': f"{close_df['预测数据'].min():.2f} 元",
-            '预测波动率': f"{close_df['预测数据'].std():.2f} 元",
-            '预测起始日期': f"{close_df['预测数据'].index[0].strftime('%Y-%m-%d')}",
-            '预测结束日期': f"{close_df['预测数据'].index[-1].strftime('%Y-%m-%d')}",
-            '预测交易日数': f"{len(close_df['预测数据'])} 天"
-        }
-
-        stats_text = "\n".join([f"{k}: {v}" for k, v in pred_stats.items()])
-        fig.text(0.02, 0.02, stats_text, fontsize=10,
-                 bbox=dict(boxstyle="round,pad=0.5", facecolor="lightblue", alpha=0.8),
-                 verticalalignment='bottom')
-
-    plt.tight_layout()
-
-    # 保存高分辨率图片到指定目录
-    chart_filename = os.path.join(output_dir, f'{stock_code}_prediction_chart.png')
-    plt.savefig(chart_filename, dpi=300, bbox_inches='tight', facecolor='white')
-    print(f"📊 预测图表已保存: {chart_filename}")
-
-    plt.show()
-
-    return close_df, volume_df
-
-
-def generate_prediction_report(close_df, volume_df, pred_df, future_dates, stock_code="002354", stock_name="股票",
-                               output_dir="."):
-    """
-    生成预测报告
-    """
-    # 确保输出目录存在
-    ensure_output_directory(output_dir)
-
-    print(f"\n{'=' * 70}")
-    print(f"📊 {stock_name}({stock_code}) 股票预测报告")
-    print(f"{'=' * 70}")
-
-    if len(close_df['预测数据']) == 0 or np.isnan(close_df['历史数据'].iloc[-1]):
-        print("❌ 没有有效的预测数据可生成报告")
-        return
-
-    # 确保所有数组长度一致
-    min_len = min(len(close_df['预测数据']), len(volume_df['预测数据']), len(future_dates))
-
-    # 基本统计
-    historical_close = close_df['历史数据'].iloc[-1]
-    predicted_close = close_df['预测数据'].iloc[-1]
-    price_change_pct = (predicted_close / historical_close - 1) * 100
-
-    print(f"🔮 预测概览:")
-    print(f"   当前价格: {historical_close:.2f} 元")
-    print(f"   预测结束价格: {predicted_close:.2f} 元")
-    print(f"   预测涨跌幅: {price_change_pct:+.2f}%")
-    print(f"   预测期间: {min_len} 个交易日")
-    print(
-        f"   预测时间范围: {future_dates[0].strftime('%Y-%m-%d')} 到 {future_dates[min_len - 1].strftime('%Y-%m-%d')}")
-
-    print(f"\n📈 价格预测统计:")
-    print(f"   预测最高价: {close_df['预测数据'].max():.2f} 元")
-    print(f"   预测最低价: {close_df['预测数据'].min():.2f} 元")
-    print(f"   预测平均价: {close_df['预测数据'].mean():.2f} 元")
-    print(f"   价格波动率: {close_df['预测数据'].std():.2f} 元")
-
-    print(f"\n📊 成交量预测统计:")
-    print(f"   预测平均成交量: {volume_df['预测数据'].mean():,.0f} 手")
-    print(f"   预测最大成交量: {volume_df['预测数据'].max():,.0f} 手")
-    print(f"   预测最小成交量: {volume_df['预测数据'].min():,.0f} 手")
-
-    # 保存详细预测数据到指定目录 - 确保所有数组长度一致
-    prediction_details = pd.DataFrame({
-        '日期': future_dates[:min_len],
-        '预测收盘价': close_df['预测数据'].values[:min_len],
-        '预测成交量': volume_df['预测数据'].values[:min_len],
-        '价格变动(元)': (close_df['预测数据'].values[:min_len] - historical_close),
-        '价格变动(%)': ((close_df['预测数据'].values[:min_len] / historical_close - 1) * 100)
-    })
-
-    prediction_file = os.path.join(output_dir, f'{stock_code}_detailed_predictions.csv')
-    prediction_details.to_csv(prediction_file, index=False, encoding='utf-8-sig')
-    print(f"\n💾 详细预测数据已保存: {prediction_file}")
-
-
-def main(stock_code="002354", stock_name="天娱数科", data_dir="./data", pred_days=100, output_dir="./output"):
-    """
-    主函数：执行股票价格预测
-
-    参数:
-    stock_code: 股票代码
-    stock_name: 股票名称
-    data_dir: 数据文件目录
-    pred_days: 预测天数（自然日）
-    output_dir: 输出文件目录
-    """
-    # 构建数据文件路径
-    csv_file_path = os.path.join(data_dir, f"{stock_code}_stock_data.csv")
-
-    print(f"🎯 开始 {stock_name}({stock_code}) 股票价格预测")
-    print("=" * 70)
-    print(f"数据文件: {csv_file_path}")
-    print(f"预测天数: {pred_days} 天（自然日）")
-    print(f"输出目录: {output_dir}")
-
-    # 检查数据文件是否存在
-    if not os.path.exists(csv_file_path):
-        print(f"❌ 数据文件不存在: {csv_file_path}")
-        print("请先运行数据获取脚本生成股票数据文件")
-        return
-
-    # 确保输出目录存在
-    ensure_output_directory(output_dir)
-
-    try:
-        # 1. 加载模型和分词器
-        print("\n步骤1: 加载Kronos模型和分词器...")
-        tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base")
-        model = Kronos.from_pretrained("NeoQuasar/Kronos-base")
-        print("✅ 模型加载完成")
-
-        # 2. 实例化预测器
-        print("步骤2: 初始化预测器...")
-        predictor = KronosPredictor(model, tokenizer, device="cuda:0", max_context=512)
-        print("✅ 预测器初始化完成")
-
-        # 3. 准备数据
-        print("步骤3: 准备股票数据...")
-        df = prepare_stock_data(csv_file_path, stock_code)
-
-        # 4. 计算预测参数
-        print("步骤4: 计算预测参数...")
-        lookback, pred_len = calculate_prediction_parameters(df, target_days=pred_days)
-
-        if pred_len <= 0:
-            print("❌ 数据量不足，无法进行预测")
-            return
-
-        print(f"✅ 最终参数 - 回看期: {lookback}, 预测期: {pred_len}")
-
-        # 5. 准备输入数据
-        print("步骤5: 准备输入数据...")
-        # 使用最新的数据作为输入
-        x_df = df.loc[-lookback:, ['open', 'high', 'low', 'close', 'volume', 'amount']].reset_index(drop=True)
-        x_timestamp = df.loc[-lookback:, 'timestamps'].reset_index(drop=True)
-
-        # 生成未来日期（考虑节假日）
-        last_historical_date = df['timestamps'].iloc[-1]
-        future_dates = generate_future_dates_with_holidays(last_historical_date, pred_len)
-
-        print(f"输入数据形状: {x_df.shape}")
-        print(f"历史数据时间范围: {x_timestamp.iloc[0]} 到 {x_timestamp.iloc[-1]}")
-        print(f"预测时间范围: {future_dates[0]} 到 {future_dates[-1]}")
-
-        # 6. 执行预测
-        print("步骤6: 执行价格预测...")
-        pred_df = predictor.predict(
-            df=x_df,
-            x_timestamp=x_timestamp,
-            y_timestamp=pd.Series(future_dates),  # 使用未来日期作为预测时间戳
-            pred_len=pred_len,
-            T=1.0,
-            top_p=0.9,
-            sample_count=1,
-            verbose=True
-        )
-
-        print("✅ 预测完成")
-
-        # 7. 显示预测结果
-        print("\n步骤7: 显示预测结果...")
-        print("预测数据前5行:")
-        # 确保预测数据长度与未来日期一致
-        min_len = min(len(pred_df), len(future_dates))
-        pred_df = pred_df.iloc[:min_len]
-        pred_df.index = future_dates[:min_len]
-        print(pred_df.head())
-
-        # 8. 可视化结果
-        print("步骤8: 生成可视化图表...")
-        # 使用最后一部分历史数据和预测数据
-        kline_df = df.loc[-lookback:].reset_index(drop=True)
-        close_df, volume_df = plot_prediction_with_details(kline_df, pred_df, future_dates, stock_code, stock_name,
-                                                           pred_len, output_dir)
-
-        # 9. 生成预测报告
-        print("步骤9: 生成预测报告...")
-        generate_prediction_report(close_df, volume_df, pred_df, future_dates, stock_code, stock_name, output_dir)
-
-        print(f"\n🎉 {stock_name}({stock_code}) 股票预测完成!")
-        print("生成的文件:")
-        print(f"  📊 {os.path.join(output_dir, stock_code + '_prediction_chart.png')} - 预测图表")
-        print(f"  📋 {os.path.join(output_dir, stock_code + '_detailed_predictions.csv')} - 详细预测数据")
-
-        # 显示预测总结
-        if len(close_df['预测数据']) > 0 and not np.isnan(close_df['历史数据'].iloc[-1]):
-            print(f"\n📈 预测总结:")
-            historical_price = close_df['历史数据'].iloc[-1]
-            predicted_price = close_df['预测数据'].iloc[-1]
-            change_pct = (predicted_price / historical_price - 1) * 100
-
-            print(f"  当前价格: {historical_price:.2f} 元")
-            print(f"  预测价格: {predicted_price:.2f} 元")
-            print(f"  预期涨跌: {change_pct:+.2f}%")
-            print(
-                f"  预测时间: {future_dates[0].strftime('%Y-%m-%d')} 到 {future_dates[min_len - 1].strftime('%Y-%m-%d')}")
-
-            if change_pct > 10:
-                print(f"  🚀 模型预测未来{pred_len}个交易日大幅看涨 (+{change_pct:.1f}%)")
-            elif change_pct > 5:
-                print(f"  📈 模型预测未来{pred_len}个交易日看涨 (+{change_pct:.1f}%)")
-            elif change_pct > 0:
-                print(f"  ↗️ 模型预测未来{pred_len}个交易日微涨 (+{change_pct:.1f}%)")
-            elif change_pct > -5:
-                print(f"  ↘️ 模型预测未来{pred_len}个交易日微跌 ({change_pct:.1f}%)")
-            elif change_pct > -10:
-                print(f"  📉 模型预测未来{pred_len}个交易日看跌 ({change_pct:.1f}%)")
-            else:
-                print(f"  🔻 模型预测未来{pred_len}个交易日大幅看跌 ({change_pct:.1f}%)")
-
-    except Exception as e:
-        print(f"❌ 预测过程中出现错误: {e}")
-        import traceback
-        traceback.print_exc()
-
-
-# 使用方法说明
-if __name__ == "__main__":
-    """
-    股票预测工具 - 支持多股票预测
-
-    使用方法：
-    修改下面的 STOCK_CONFIG 来预测不同的股票
-    """
-
-    # ==================== 在这里修改股票配置 ====================
-    STOCK_CONFIG = {
-        "stock_code": "300418",  # 股票代码
-        "stock_name": "昆仑万维",  # 股票名称
-        "data_dir": "./data",  # 数据文件目录
-        "pred_days": 100,  # 预测100个自然日
-        "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\yuce"  # 输出文件目录
-    }
-
-    # 其他股票配置示例：
-    # STOCK_CONFIG = {"stock_code": "000001", "stock_name": "平安银行", "data_dir": "./data", "pred_days": 100, "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\yuce"}
-    # STOCK_CONFIG = {"stock_code": "600036", "stock_name": "招商银行", "data_dir": "./data", "pred_days": 100, "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\yuce"}
-    # STOCK_CONFIG = {"stock_code": "300750", "stock_name": "宁德时代", "data_dir": "./data", "pred_days": 100, "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\yuce"}
-    # =========================================================
-
-    print("🤖 智能股票预测工具")
-    print("=" * 70)
-    print(f"当前预测股票: {STOCK_CONFIG['stock_name']}({STOCK_CONFIG['stock_code']})")
-    print(f"数据目录: {STOCK_CONFIG['data_dir']}")
-    print(f"预测天数: {STOCK_CONFIG['pred_days']} 天（自然日）")
-    print(f"输出目录: {STOCK_CONFIG['output_dir']}")
-    print()
-
-    # 运行主程序
-    main(**STOCK_CONFIG)
-
-    print(f"\n💡 提示：要预测其他股票，请修改代码中的 STOCK_CONFIG 变量")
-
-
-================================================================================
-FILE: Kronos-master\examples\prediction_batch_example.py
-SIZE: 2312
-SHA256: 4D2EBA046EB9EBCCCF193372DCE081FA01431C6A9C18CA9BF9CE485C4956586C
-================================================================================
-import pandas as pd
-import matplotlib.pyplot as plt
-import sys
-sys.path.append("../")
-from model import Kronos, KronosTokenizer, KronosPredictor
-
-
-def plot_prediction(kline_df, pred_df):
-    pred_df.index = kline_df.index[-pred_df.shape[0]:]
-    sr_close = kline_df['close']
-    sr_pred_close = pred_df['close']
-    sr_close.name = 'Ground Truth'
-    sr_pred_close.name = "Prediction"
-
-    sr_volume = kline_df['volume']
-    sr_pred_volume = pred_df['volume']
-    sr_volume.name = 'Ground Truth'
-    sr_pred_volume.name = "Prediction"
-
-    close_df = pd.concat([sr_close, sr_pred_close], axis=1)
-    volume_df = pd.concat([sr_volume, sr_pred_volume], axis=1)
-
-    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(8, 6), sharex=True)
-
-    ax1.plot(close_df['Ground Truth'], label='Ground Truth', color='blue', linewidth=1.5)
-    ax1.plot(close_df['Prediction'], label='Prediction', color='red', linewidth=1.5)
-    ax1.set_ylabel('Close Price', fontsize=14)
-    ax1.legend(loc='lower left', fontsize=12)
-    ax1.grid(True)
-
-    ax2.plot(volume_df['Ground Truth'], label='Ground Truth', color='blue', linewidth=1.5)
-    ax2.plot(volume_df['Prediction'], label='Prediction', color='red', linewidth=1.5)
-    ax2.set_ylabel('Volume', fontsize=14)
-    ax2.legend(loc='upper left', fontsize=12)
-    ax2.grid(True)
-
-    plt.tight_layout()
-    plt.show()
-
-
-# 1. Load Model and Tokenizer
-tokenizer = KronosTokenizer.from_pretrained('/home/csc/huggingface/Kronos-Tokenizer-base/')
-model = Kronos.from_pretrained("/home/csc/huggingface/Kronos-base/")
-
-# 2. Instantiate Predictor
-predictor = KronosPredictor(model, tokenizer, device="cuda:0", max_context=512)
-
-# 3. Prepare Data
-df = pd.read_csv("./data/XSHG_5min_600977.csv")
-df['timestamps'] = pd.to_datetime(df['timestamps'])
-
-lookback = 400
-pred_len = 120
-
-dfs = []
-xtsp = []
-ytsp = []
-for i in range(5):
-    idf = df.loc[(i*400):(i*400+lookback-1), ['open', 'high', 'low', 'close', 'volume', 'amount']]
-    i_x_timestamp = df.loc[(i*400):(i*400+lookback-1), 'timestamps']
-    i_y_timestamp = df.loc[(i*400+lookback):(i*400+lookback+pred_len-1), 'timestamps']
-
-    dfs.append(idf)
-    xtsp.append(i_x_timestamp)
-    ytsp.append(i_y_timestamp)
-
-pred_df = predictor.predict_batch(
-    df_list=dfs,
-    x_timestamp_list=xtsp,
-    y_timestamp_list=ytsp,
-    pred_len=pred_len,
-)
-
-
-
-================================================================================
-FILE: Kronos-master\examples\prediction_cn_markets_day.py
-SIZE: 6514
-SHA256: 3B9537275028E062B64263827421DF4EECE6F7276D040C8FFABD68E00BF5236C
-================================================================================
-# -*- coding: utf-8 -*-
-"""
-prediction_cn_markets_day.py
-
-Description:
-    Predicts future daily K-line (1D) data for A-share markets using Kronos model and akshare.
-    The script automatically downloads the latest historical data, cleans it, and runs model inference.
-
-Usage:
-    python prediction_cn_markets_day.py --symbol 000001
-
-Arguments:
-    --symbol     Stock code (e.g. 002594 for BYD, 000001 for SSE Index)
-
-Output:
-    - Saves the prediction results to ./outputs/pred_<symbol>_data.csv and ./outputs/pred_<symbol>_chart.png
-    - Logs and progress are printed to console
-
-Example:
-    bash> python prediction_cn_markets_day.py --symbol 000001
-    python3 prediction_cn_markets_day.py --symbol 002594
-"""
-
-import os
-import argparse
-import time
-import pandas as pd
-import akshare as ak
-import matplotlib.pyplot as plt
-import sys
-sys.path.append("../")
-from model import Kronos, KronosTokenizer, KronosPredictor
-
-save_dir = "./outputs"
-os.makedirs(save_dir, exist_ok=True)
-
-# Setting
-TOKENIZER_PRETRAINED = "NeoQuasar/Kronos-Tokenizer-base"
-MODEL_PRETRAINED = "NeoQuasar/Kronos-base"
-DEVICE = "cpu"  # "cuda:0"
-MAX_CONTEXT = 512
-LOOKBACK = 400
-PRED_LEN = 120
-T = 1.0
-TOP_P = 0.9
-SAMPLE_COUNT = 1
-
-def load_data(symbol: str) -> pd.DataFrame:
-    print(f"📥 Fetching {symbol} daily data from akshare ...")
-
-    max_retries = 3
-    df = None
-
-    # Retry mechanism
-    for attempt in range(1, max_retries + 1):
-        try:
-            df = ak.stock_zh_a_hist(symbol=symbol, period="daily", adjust="")
-            if df is not None and not df.empty:
-                break
-        except Exception as e:
-            print(f"⚠️ Attempt {attempt}/{max_retries} failed: {e}")
-        time.sleep(1.5)
-
-    # If still empty after retries
-    if df is None or df.empty:
-        print(f"❌ Failed to fetch data for {symbol} after {max_retries} attempts. Exiting.")
-        sys.exit(1)
-    
-    df.rename(columns={
-        "日期": "date",
-        "开盘": "open",
-        "收盘": "close",
-        "最高": "high",
-        "最低": "low",
-        "成交量": "volume",
-        "成交额": "amount"
-    }, inplace=True)
-
-    df["date"] = pd.to_datetime(df["date"])
-    df = df.sort_values("date").reset_index(drop=True)
-
-    # Convert numeric columns
-    numeric_cols = ["open", "high", "low", "close", "volume", "amount"]
-    for col in numeric_cols:
-        df[col] = (
-            df[col]
-            .astype(str)
-            .str.replace(",", "", regex=False)
-            .replace({"--": None, "": None})
-        )
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-
-    # Fix invalid open values
-    open_bad = (df["open"] == 0) | (df["open"].isna())
-    if open_bad.any():
-        print(f"⚠️  Fixed {open_bad.sum()} invalid open values.")
-        df.loc[open_bad, "open"] = df["close"].shift(1)
-        df["open"].fillna(df["close"], inplace=True)
-
-    # Fix missing amount
-    if df["amount"].isna().all() or (df["amount"] == 0).all():
-        df["amount"] = df["close"] * df["volume"]
-
-    print(f"✅ Data loaded: {len(df)} rows, range: {df['date'].min()} ~ {df['date'].max()}")
-
-    print("Data Head:")
-    print(df.head())
-
-    return df
-
-
-def prepare_inputs(df):
-    x_df = df.iloc[-LOOKBACK:][["open","high","low","close","volume","amount"]]
-    x_timestamp = df.iloc[-LOOKBACK:]["date"]
-    y_timestamp = pd.bdate_range(start=df["date"].iloc[-1] + pd.Timedelta(days=1), periods=PRED_LEN)
-    return x_df, pd.Series(x_timestamp), pd.Series(y_timestamp)
-
-def apply_price_limits(pred_df, last_close, limit_rate=0.1):
-    print(f"🔒 Applying ±{limit_rate*100:.0f}% price limit ...")
-
-    # Ensure integer index
-    pred_df = pred_df.reset_index(drop=True)
-
-    # Ensure float64 dtype for safe assignment
-    cols = ["open", "high", "low", "close"]
-    pred_df[cols] = pred_df[cols].astype("float64")
-
-    for i in range(len(pred_df)):
-        limit_up = last_close * (1 + limit_rate)
-        limit_down = last_close * (1 - limit_rate)
-
-        for col in cols:
-            value = pred_df.at[i, col]
-            if pd.notna(value):
-                clipped = max(min(value, limit_up), limit_down)
-                pred_df.at[i, col] = float(clipped)
-
-        last_close = float(pred_df.at[i, "close"])  # ensure float type
-
-    return pred_df
-
-
-def plot_result(df_hist, df_pred, symbol):
-    plt.figure(figsize=(12, 6))
-    plt.plot(df_hist["date"], df_hist["close"], label="Historical", color="blue")
-    plt.plot(df_pred["date"], df_pred["close"], label="Predicted", color="red", linestyle="--")
-    plt.title(f"Kronos Prediction for {symbol}")
-    plt.xlabel("Date")
-    plt.ylabel("Close Price")
-    plt.legend()
-    plt.grid(True)
-    plt.tight_layout()
-    plot_path = os.path.join(save_dir, f"pred_{symbol.replace('.', '_')}_chart.png")
-    plt.savefig(plot_path)
-    plt.close()
-    print(f"📊 Chart saved: {plot_path}")
-
-
-def predict_future(symbol):
-    print(f"🚀 Loading Kronos tokenizer:{TOKENIZER_PRETRAINED} model:{MODEL_PRETRAINED} ...")
-    tokenizer = KronosTokenizer.from_pretrained(TOKENIZER_PRETRAINED)
-    model = Kronos.from_pretrained(MODEL_PRETRAINED)
-    predictor = KronosPredictor(model, tokenizer, device=DEVICE, max_context=MAX_CONTEXT)
-
-    df = load_data(symbol)
-    x_df, x_timestamp, y_timestamp = prepare_inputs(df)
-
-    print("🔮 Generating predictions ...")
-
-    pred_df = predictor.predict(
-        df=x_df,
-        x_timestamp=x_timestamp,
-        y_timestamp=y_timestamp,
-        pred_len=PRED_LEN,
-        T=T,
-        top_p=TOP_P,
-        sample_count=SAMPLE_COUNT,
-    )
-
-    pred_df["date"] = y_timestamp.values
-
-    # Apply ±10% price limit
-    last_close = df["close"].iloc[-1]
-    pred_df = apply_price_limits(pred_df, last_close, limit_rate=0.1)
-
-    # Merge historical and predicted data
-    df_out = pd.concat([
-        df[["date", "open", "high", "low", "close", "volume", "amount"]],
-        pred_df[["date", "open", "high", "low", "close", "volume", "amount"]]
-    ]).reset_index(drop=True)
-
-    # Save CSV
-    out_file = os.path.join(save_dir, f"pred_{symbol.replace('.', '_')}_data.csv")
-    df_out.to_csv(out_file, index=False)
-    print(f"✅ Prediction completed and saved: {out_file}")
-
-    # Plot
-    plot_result(df, pred_df, symbol)
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Kronos stock prediction script")
-    parser.add_argument("--symbol", type=str, default="000001", help="Stock code")
-    args = parser.parse_args()
-
-    predict_future(
-        symbol=args.symbol,
-    )
-
-
-
-================================================================================
-FILE: Kronos-master\examples\prediction_example.py
-SIZE: 2457
-SHA256: FD113D9466D42A0C07AEEEC55C8DCBBDC3C0319727C9FC9BB89CD234C4C3CA01
-================================================================================
-import pandas as pd
-import matplotlib.pyplot as plt
-import sys
-sys.path.append("../")
-from model import Kronos, KronosTokenizer, KronosPredictor
-
-
-def plot_prediction(kline_df, pred_df):
-    pred_df.index = kline_df.index[-pred_df.shape[0]:]
-    sr_close = kline_df['close']
-    sr_pred_close = pred_df['close']
-    sr_close.name = 'Ground Truth'
-    sr_pred_close.name = "Prediction"
-
-    sr_volume = kline_df['volume']
-    sr_pred_volume = pred_df['volume']
-    sr_volume.name = 'Ground Truth'
-    sr_pred_volume.name = "Prediction"
-
-    close_df = pd.concat([sr_close, sr_pred_close], axis=1)
-    volume_df = pd.concat([sr_volume, sr_pred_volume], axis=1)
-
-    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(8, 6), sharex=True)
-
-    ax1.plot(close_df['Ground Truth'], label='Ground Truth', color='blue', linewidth=1.5)
-    ax1.plot(close_df['Prediction'], label='Prediction', color='red', linewidth=1.5)
-    ax1.set_ylabel('Close Price', fontsize=14)
-    ax1.legend(loc='lower left', fontsize=12)
-    ax1.grid(True)
-
-    ax2.plot(volume_df['Ground Truth'], label='Ground Truth', color='blue', linewidth=1.5)
-    ax2.plot(volume_df['Prediction'], label='Prediction', color='red', linewidth=1.5)
-    ax2.set_ylabel('Volume', fontsize=14)
-    ax2.legend(loc='upper left', fontsize=12)
-    ax2.grid(True)
-
-    plt.tight_layout()
-    plt.show()
-
-
-# 1. Load Model and Tokenizer
-tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base")
-model = Kronos.from_pretrained("NeoQuasar/Kronos-small")
-
-# 2. Instantiate Predictor
-predictor = KronosPredictor(model, tokenizer, max_context=512)
-
-# 3. Prepare Data
-df = pd.read_csv("./data/XSHG_5min_600977.csv")
-df['timestamps'] = pd.to_datetime(df['timestamps'])
-
-lookback = 400
-pred_len = 120
-
-x_df = df.loc[:lookback-1, ['open', 'high', 'low', 'close', 'volume', 'amount']]
-x_timestamp = df.loc[:lookback-1, 'timestamps']
-y_timestamp = df.loc[lookback:lookback+pred_len-1, 'timestamps']
-
-# 4. Make Prediction
-pred_df = predictor.predict(
-    df=x_df,
-    x_timestamp=x_timestamp,
-    y_timestamp=y_timestamp,
-    pred_len=pred_len,
-    T=1.0,
-    top_p=0.9,
-    sample_count=1,
-    verbose=True
-)
-
-# 5. Visualize Results
-print("Forecasted Data Head:")
-print(pred_df.head())
-
-# Combine historical and forecasted data for plotting
-kline_df = df.loc[:lookback+pred_len-1]
-
-# visualize
-plot_prediction(kline_df, pred_df)
-
-
-
-
-================================================================================
-FILE: Kronos-master\examples\prediction_new.py
-SIZE: 52593
-SHA256: 7585AE2EB117E635D624EC4C95269985CFF494984E77939771E96852C7A58025
-================================================================================
-import pandas as pd
-import matplotlib.pyplot as plt
-import numpy as np
-import sys
-import os
-from datetime import datetime, timedelta
-import warnings
-import requests
 import json
 import time
 import random
-import akshare as ak
-from typing import Dict, List, Tuple, Optional
-
-warnings.filterwarnings('ignore')
-
-# 添加项目路径以便导入自定义模块
-sys.path.append("../")
-try:
-    from model import Kronos, KronosTokenizer, KronosPredictor
-except ImportError:
-    print("⚠️ 无法导入Kronos模型，预测功能将不可用")
-
-# 设置中文字体
-plt.rcParams['font.sans-serif'] = ['SimHei']  # 用来正常显示中文标签
-plt.rcParams['axes.unicode_minus'] = False  # 用来正常显示负号
-
-
-# ==================== 基础数据获取函数 ====================
-def ensure_output_directory(output_dir):
-    """确保输出目录存在，如果不存在则创建"""
-    if not os.path.exists(output_dir):
-        os.makedirs(output_dir)
-        print(f"✅ 创建输出目录: {output_dir}")
-    return output_dir
-
-
-def fetch_real_stock_data(stock_code, period="daily", adjust="qfq"):
-    """
-    使用AKShare获取真实股票数据
-    """
-    try:
-        print(f"📡 正在通过AKShare获取 {stock_code} 的真实股票数据...")
-
-        # 获取股票数据
-        df = ak.stock_zh_a_hist(symbol=stock_code, period=period, adjust=adjust)
-
-        if df is None or df.empty:
-            print(f"❌ 未获取到 {stock_code} 的数据")
-            return None
-
-        # 重命名列以统一格式
-        column_mapping = {
-            '日期': 'timestamps',
-            '开盘': 'open',
-            '收盘': 'close',
-            '最高': 'high',
-            '最低': 'low',
-            '成交量': 'volume',
-            '成交额': 'amount',
-            '振幅': 'amplitude',
-            '涨跌幅': 'pct_chg',
-            '涨跌额': 'change_amount',
-            '换手率': 'turnover'
-        }
-
-        # 只映射存在的列
-        actual_mapping = {k: v for k, v in column_mapping.items() if k in df.columns}
-        df = df.rename(columns=actual_mapping)
-
-        # 确保时间戳格式正确
-        df['timestamps'] = pd.to_datetime(df['timestamps'])
-        df = df.sort_values('timestamps').reset_index(drop=True)
-
-        # 添加股票代码列
-        df['stock_code'] = stock_code
-
-        print(f"✅ 成功获取 {len(df)} 条真实数据")
-        print(f"📈 最新收盘价: {df['close'].iloc[-1]:.2f}元, 涨跌幅: {df['pct_chg'].iloc[-1]:.2f}%")
-        print(f"📅 时间范围: {df['timestamps'].min()} 到 {df['timestamps'].max()}")
-
-        return df
-
-    except Exception as e:
-        print(f"❌ AKShare数据获取失败: {e}")
-        return None
-
-
-def get_stock_data_with_retry_all_history(stock_code="600580", retry_count=2):
-    """
-    优化的数据获取函数 - 优先使用真实API数据
-    """
-    print(f"🔄 尝试获取股票 {stock_code} 的真实历史数据...")
-
-    # 优先使用AKShare获取真实数据
-    df = fetch_real_stock_data(stock_code, "daily", "qfq")
-
-    if df is not None:
-        return df
-    else:
-        print("⚠️ 真实数据获取失败，使用基于真实价格的模拟数据...")
-        return create_realistic_fallback_data(stock_code)
-
-
-def create_realistic_fallback_data(stock_code="600580"):
-    """
-    基于真实价格的备用数据生成函数
-    """
-    # 基于真实市场价格的参考数据
-    real_stock_references = {
-        '600580': {'name': '卧龙电驱', 'current_price': 15.20, 'range': (12.0, 20.0)},
-        '300207': {'name': '欣旺达', 'current_price': 33.79, 'range': (28.0, 38.0)},
-        '300418': {'name': '昆仑万维', 'current_price': 48.59, 'range': (40.0, 55.0)},
-        '002354': {'name': '天娱数科', 'current_price': 15.20, 'range': (12.0, 20.0)},
-        '000001': {'name': '平安银行', 'current_price': 12.50, 'range': (10.0, 16.0)},
-        '600036': {'name': '招商银行', 'current_price': 35.80, 'range': (30.0, 42.0)},
-    }
-
-    stock_info = real_stock_references.get(stock_code, {
-        'name': '未知股票',
-        'current_price': 20.0,
-        'range': (15.0, 25.0)
-    })
-
-    # 生成最近1年的交易日数据
-    end_date = datetime.now()
-    start_date = end_date - timedelta(days=365)
-    dates = pd.bdate_range(start=start_date, end=end_date, freq='B')
-
-    # 生成基于真实价格的价格序列
-    np.random.seed(42)
-    n_points = len(dates)
-
-    # 从当前价格反向生成历史价格
-    current_price = stock_info['current_price']
-    min_price, max_price = stock_info['range']
-
-    # 反向生成价格序列
-    prices = [current_price]
-    for i in range(1, n_points):
-        volatility = 0.02
-        historical_return = np.random.normal(-0.0002, volatility)
-
-        prev_price = prices[0] * (1 + historical_return)
-        prev_price = max(min_price * 0.9, min(max_price * 1.1, prev_price))
-        prices.insert(0, prev_price)
-
-    # 生成OHLC数据
-    stock_data = []
-    for i, date in enumerate(dates):
-        close_price = prices[i]
-
-        daily_volatility = abs(np.random.normal(0, 0.015))
-        open_price = close_price * (1 + np.random.normal(0, 0.005))
-        high_price = max(open_price, close_price) * (1 + daily_volatility)
-        low_price = min(open_price, close_price) * (1 - daily_volatility)
-
-        high_price = max(open_price, close_price, low_price, high_price)
-        low_price = min(open_price, close_price, high_price, low_price)
-
-        volume = int(abs(np.random.normal(1500000, 400000)))
-        amount = volume * close_price
-
-        if i > 0:
-            pct_chg = ((close_price - prices[i - 1]) / prices[i - 1]) * 100
-            change_amount = close_price - prices[i - 1]
-        else:
-            pct_chg = 0
-            change_amount = 0
-
-        stock_data.append({
-            'timestamps': date,
-            'stock_code': stock_code,
-            'open': round(open_price, 2),
-            'close': round(close_price, 2),
-            'high': round(high_price, 2),
-            'low': round(low_price, 2),
-            'volume': volume,
-            'amount': round(amount, 2),
-            'amplitude': round(((high_price - low_price) / open_price) * 100, 2),
-            'pct_chg': round(pct_chg, 2),
-            'change_amount': round(change_amount, 2),
-            'turnover': round(np.random.uniform(3.0, 8.0), 2)
-        })
-
-    df = pd.DataFrame(stock_data)
-    print(f"✅ 已生成基于真实价格的备用数据 {len(df)} 条")
-    return df
-
-
-def save_all_history_stock_data(df, stock_code, save_dir):
-    """
-    保存股票数据到指定目录
-    """
-    if df is not None and not df.empty:
-        os.makedirs(save_dir, exist_ok=True)
-        csv_file = os.path.join(save_dir, f"{stock_code}_stock_data.csv")
-        df_reset = df.reset_index()
-        df_reset.to_csv(csv_file, encoding='utf-8-sig', index=False)
-        print(f"📁 股票数据已保存: {csv_file}")
-        return True
-    return False
-
-
-def get_stock_data(stock_code, data_dir):
-    """
-    获取股票数据，如果数据文件不存在则从API获取真实数据
-    """
-    csv_file_path = os.path.join(data_dir, f"{stock_code}_stock_data.csv")
-
-    if os.path.exists(csv_file_path):
-        print(f"📁 使用现有数据文件: {csv_file_path}")
-        return True, csv_file_path
-    else:
-        print(f"📡 数据文件不存在，从API获取真实数据...")
-        df = get_stock_data_with_retry_all_history(stock_code)
-
-        if df is not None and not df.empty:
-            save_all_history_stock_data(df, stock_code, data_dir)
-            return True, csv_file_path
-        else:
-            print(f"❌ 无法获取股票数据")
-            return False, None
-
-
-def prepare_stock_data(csv_file_path, stock_code, history_years=1):
-    """
-    准备股票数据，转换为Kronos模型需要的格式
-    """
-    print(f"正在加载和预处理股票 {stock_code} 数据...")
-
-    # 读取CSV文件
-    df = pd.read_csv(csv_file_path, encoding='utf-8-sig')
-
-    # 标准化列名
-    column_mapping = {
-        '日期': 'timestamps',
-        '开盘价': 'open',
-        '最高价': 'high',
-        '最低价': 'low',
-        '收盘价': 'close',
-        '成交量': 'volume',
-        '成交额': 'amount',
-        '开盘': 'open',
-        '收盘': 'close',
-        '最高': 'high',
-        '最低': 'low'
-    }
-
-    actual_mapping = {k: v for k, v in column_mapping.items() if k in df.columns}
-    df = df.rename(columns=actual_mapping)
-
-    # 确保时间戳列存在并转换为datetime格式
-    if 'timestamps' not in df.columns:
-        if df.index.name == '日期':
-            df = df.reset_index()
-            df = df.rename(columns={'日期': 'timestamps'})
-
-    df['timestamps'] = pd.to_datetime(df['timestamps'])
-    df = df.sort_values('timestamps').reset_index(drop=True)
-
-    # 根据历史年限筛选数据
-    if history_years > 0:
-        cutoff_date = datetime.now() - timedelta(days=history_years * 365)
-        original_count = len(df)
-        df = df[df['timestamps'] >= cutoff_date]
-        print(f"📅 使用最近 {history_years} 年数据: {len(df)} 条记录 (从 {original_count} 条中筛选)")
-
-    # 数据验证
-    print(f"🔍 数据验证 - 最近5个交易日收盘价:")
-    recent_prices = df[['timestamps', 'close']].tail()
-    for _, row in recent_prices.iterrows():
-        print(f"  {row['timestamps'].strftime('%Y-%m-%d')}: {row['close']:.2f}元")
-
-    current_price = df['close'].iloc[-1]
-    print(f"✅ 数据加载完成，共 {len(df)} 条记录")
-    print(f"时间范围: {df['timestamps'].min()} 到 {df['timestamps'].max()}")
-    print(f"价格范围: {df['close'].min():.2f} - {df['close'].max():.2f}")
-    print(f"当前价格: {current_price:.2f}元")
-
-    return df
-
-
-def calculate_prediction_parameters(df, target_days=60):
-    """
-    根据目标预测天数计算合适的参数
-    """
-    # 计算平均交易日数量
-    total_days = (df['timestamps'].max() - df['timestamps'].min()).days
-    trading_days = len(df)
-    trading_ratio = trading_days / total_days if total_days > 0 else 0.7
-
-    # 计算目标预测的交易日数量
-    pred_trading_days = int(target_days * trading_ratio)
-
-    # 设置回看期数
-    max_lookback = int(len(df) * 0.7)
-    lookback = min(pred_trading_days * 3, max_lookback, len(df) - pred_trading_days)
-    pred_len = min(pred_trading_days, len(df) - lookback)
-
-    # 确保参数在合理范围内
-    lookback = max(100, min(lookback, 400))
-    pred_len = max(20, min(pred_len, 120))
-
-    print(f"📊 参数计算:")
-    print(f"  目标预测天数: {target_days} 天（自然日）")
-    print(f"  预计交易日数量: {pred_trading_days} 天")
-    print(f"  回看期数 (lookback): {lookback}")
-    print(f"  预测期数 (pred_len): {pred_len}")
-
-    return lookback, pred_len
-
-
-def generate_future_dates(last_date, pred_len):
-    """
-    生成未来的交易日日期
-    """
-    future_dates = []
-    current_date = last_date + timedelta(days=1)
-
-    while len(future_dates) < pred_len:
-        if current_date.weekday() < 5:
-            future_dates.append(current_date)
-        current_date += timedelta(days=1)
-
-    print(f"📅 生成的未来交易日: 共 {len(future_dates)} 天")
-    print(f"   起始日期: {future_dates[0].strftime('%Y-%m-%d')}")
-    print(f"   结束日期: {future_dates[-1].strftime('%Y-%m-%d')}")
-
-    return future_dates[:pred_len]
-
-
-def calculate_optimal_interval(min_val, max_val):
-    """
-    计算最优的Y轴刻度间隔
-    """
-    range_val = max_val - min_val
-    if range_val <= 0:
-        return 1.0
-
-    if range_val < 1:
-        interval = 0.1
-    elif range_val < 5:
-        interval = 0.5
-    elif range_val < 10:
-        interval = 1.0
-    elif range_val < 20:
-        interval = 2.0
-    elif range_val < 50:
-        interval = 5.0
-    elif range_val < 100:
-        interval = 10.0
-    elif range_val < 200:
-        interval = 20.0
-    elif range_val < 500:
-        interval = 50.0
-    else:
-        interval = 100.0
-
-    return interval
-
-
-def get_stock_price_reference(stock_code, current_price):
-    """
-    根据当前价格智能计算参考价格范围
-    """
-    price_ranges = {
-        '600580': (current_price * 0.75, current_price * 1.25),
-        '300207': (current_price * 0.75, current_price * 1.25),
-        '300418': (current_price * 0.75, current_price * 1.25),
-        '002354': (current_price * 0.75, current_price * 1.25),
-        '000001': (current_price * 0.75, current_price * 1.25),
-        '600036': (current_price * 0.75, current_price * 1.25),
-    }
-
-    if stock_code in price_ranges:
-        min_price, max_price = price_ranges[stock_code]
-        min_price = max(1.0, min_price)
-        return {'min': min_price, 'max': max_price}
-    else:
-        return {'min': max(1.0, current_price * 0.7), 'max': current_price * 1.3}
-
-
-# ==================== 增强版市场因素分析器 ====================
-class EnhancedMarketFactorAnalyzer:
-    """增强版市场因素分析器 - 整合更多维度的市场因素"""
-
-    def __init__(self):
-        self.market_data = {}
-        self.sector_data = {}
-        self.macro_factors = {}
-        self.policy_factors = {}
-
-    def analyze_market_trend(self, index_codes=["000001", "399001"]):
-        """
-        分析大盘趋势 - 多指数综合分析
-        """
-        try:
-            print(f"📊 综合分析大盘趋势...")
-
-            market_analysis = {}
-
-            for index_code in index_codes:
-                index_name = "上证指数" if index_code == "000001" else "深证成指"
-                print(f"  分析{index_name}({index_code})...")
-
-                # 获取指数数据
-                index_df = ak.stock_zh_index_hist(symbol=index_code, period="daily")
-
-                if index_df is None or index_df.empty:
-                    print(f"  ❌ 无法获取{index_name}数据")
-                    continue
-
-                # 重命名列
-                index_df = index_df.rename(columns={
-                    '日期': 'date', '收盘': 'close', '开盘': 'open',
-                    '最高': 'high', '最低': 'low', '成交量': 'volume'
-                })
-                index_df['date'] = pd.to_datetime(index_df['date'])
-                index_df = index_df.sort_values('date').reset_index(drop=True)
-
-                # 计算技术指标
-                index_df['ma5'] = index_df['close'].rolling(5).mean()
-                index_df['ma20'] = index_df['close'].rolling(20).mean()
-                index_df['ma60'] = index_df['close'].rolling(60).mean()
-                index_df['vol_ma5'] = index_df['volume'].rolling(5).mean()
-
-                # 技术分析
-                current_data = index_df.iloc[-1]
-                prev_data = index_df.iloc[-2]
-
-                # 均线多头排列判断
-                ma_condition = (current_data['ma5'] > current_data['ma20'] > current_data['ma60'])
-
-                # 价格站在20日均线以上
-                price_above_ma20 = current_data['close'] > current_data['ma20']
-
-                # 成交量配合
-                volume_condition = current_data['volume'] > current_data['vol_ma5'] * 0.8
-
-                # 趋势强度
-                trend_strength = self._calculate_trend_strength(index_df)
-
-                is_main_uptrend = ma_condition and price_above_ma20 and trend_strength > 0.6
-
-                market_analysis[index_name] = {
-                    'is_main_uptrend': is_main_uptrend,
-                    'trend_strength': trend_strength,
-                    'current_close': current_data['close'],
-                    'price_change_pct': ((current_data['close'] - prev_data['close']) / prev_data['close']) * 100,
-                    'market_status': '主升浪' if is_main_uptrend else '震荡调整'
-                }
-
-            # 综合判断
-            if market_analysis:
-                avg_trend_strength = np.mean([data['trend_strength'] for data in market_analysis.values()])
-                uptrend_count = sum(1 for data in market_analysis.values() if data['is_main_uptrend'])
-                overall_uptrend = uptrend_count >= len(market_analysis) * 0.5
-
-                final_analysis = {
-                    'overall_is_main_uptrend': overall_uptrend,
-                    'overall_trend_strength': avg_trend_strength,
-                    'detailed_analysis': market_analysis,
-                    'market_status': '主升浪' if overall_uptrend else '震荡调整'
-                }
-
-                print(f"✅ 大盘分析完成: {final_analysis['market_status']}, 综合趋势强度: {avg_trend_strength:.2f}")
-                return final_analysis
-
-            return self._get_default_market_analysis()
-
-        except Exception as e:
-            print(f"❌ 大盘分析错误: {e}")
-            return self._get_default_market_analysis()
-
-    def analyze_sector_resonance(self, stock_code):
-        """
-        分析板块共振效应 - 增强版行业分析
-        """
-        try:
-            print(f"🔄 分析板块共振效应...")
-
-            # 获取股票所属行业和概念
-            industry = "未知"
-            concepts = []
-
-            try:
-                stock_info = ak.stock_individual_info_em(symbol=stock_code)
-                if not stock_info.empty and 'value' in stock_info.columns:
-                    industry_row = stock_info[stock_info['item'] == '行业']
-                    if not industry_row.empty:
-                        industry = industry_row['value'].iloc[0]
-            except:
-                pass
-
-            # 热门板块和概念映射
-            hot_sectors = {
-                '机器人': {'momentum': 0.85, 'limit_up_stocks': 18, 'active': True,
-                           'description': '人形机器人、工业自动化'},
-                '半导体': {'momentum': 0.8, 'limit_up_stocks': 15, 'active': True, 'description': '芯片国产替代'},
-                '人工智能': {'momentum': 0.75, 'limit_up_stocks': 12, 'active': True, 'description': 'AI大模型、算力'},
-                '低空经济': {'momentum': 0.7, 'limit_up_stocks': 10, 'active': True, 'description': '无人机、eVTOL'},
-                '新能源': {'momentum': 0.6, 'limit_up_stocks': 8, 'active': True, 'description': '光伏、储能'},
-                '医药': {'momentum': 0.5, 'limit_up_stocks': 5, 'active': False, 'description': '创新药'}
-            }
-
-            # 判断当前股票所属热门板块
-            matched_sectors = []
-            for sector, data in hot_sectors.items():
-                if (sector in industry or
-                        (stock_code == '600580' and sector in ['机器人', '低空经济']) or  # 卧龙电驱特殊处理
-                        (stock_code == '300207' and sector in ['新能源'])):
-                    matched_sectors.append({
-                        'sector': sector,
-                        'momentum': data['momentum'],
-                        'limit_up_stocks': data['limit_up_stocks'],
-                        'is_active': data['active'],
-                        'description': data['description']
-                    })
-
-            # 计算综合共振分数
-            if matched_sectors:
-                resonance_score = np.mean([sector['momentum'] for sector in matched_sectors])
-                is_sector_hot = any(sector['is_active'] for sector in matched_sectors)
-                main_sector = max(matched_sectors, key=lambda x: x['momentum'])
-            else:
-                resonance_score = 0.5
-                is_sector_hot = False
-                main_sector = {'sector': '传统行业', 'momentum': 0.5, 'description': '无热门概念'}
-
-            analysis = {
-                'industry': industry,
-                'matched_sectors': matched_sectors,
-                'main_sector': main_sector,
-                'is_sector_hot': is_sector_hot,
-                'resonance_score': resonance_score,
-                'sector_count': len(matched_sectors)
-            }
-
-            print(f"✅ 板块分析完成: {industry}, 匹配{len(matched_sectors)}个热门板块, 共振分数: {resonance_score:.2f}")
-            return analysis
-
-        except Exception as e:
-            print(f"❌ 板块分析错误: {e}")
-            return self._get_default_sector_analysis()
-
-    def analyze_macro_factors(self):
-        """
-        分析宏观因素 - 结合国内外政策
-        """
-        try:
-            print(f"🌍 分析宏观因素...")
-
-            # 美国降息周期分析 - 基于最新信息
-            us_rate_analysis = {
-                'current_rate': 4.25,  # 联邦基金利率目标区间4.00%-4.25%:cite[3]
-                'trend': '降息周期',
-                'recent_cut': '2025年9月降息25个基点',
-                'expected_cuts_2025': 2,  # 市场预期2025年还有两次降息:cite[7]
-                'expected_cuts_2026': 2,
-                'impact_on_emerging_markets': 'positive',
-                'usd_index_support': 95.0,  # 美元指数短期支撑位:cite[7]
-                'analysis': '美联储开启宽松周期，利好全球流动性'
-            }
-
-            # 国内政策因素 - 基于最新政策
-            domestic_policy = {
-                'monetary_policy': '稳健偏松',
-                'fiscal_policy': '积极财政',
-                'market_liquidity': '合理充裕',
-                'industrial_policy': '设备更新、以旧换新',  # 大规模设备更新政策:cite[5]
-                'employment_policy': '稳就业政策加力',  # 国务院稳就业政策:cite[8]
-                'analysis': '政策组合拳发力，经济稳中向好'
-            }
-
-            # 行业政策支持
-            industry_policy = {
-                'robot_policy': '机器人产业政策支持',
-                'chip_policy': '国产替代加速推进',
-                'AI_policy': '人工智能发展规划',
-                'low_altitude': '低空经济发展规划'
-            }
-
-            macro_analysis = {
-                'us_rate_cycle': us_rate_analysis,
-                'domestic_policy': domestic_policy,
-                'industry_policy': industry_policy,
-                'global_liquidity_outlook': '改善',
-                'overall_macro_score': 0.75  # 宏观环境整体偏积极
-            }
-
-            print(
-                f"✅ 宏观分析完成: 美国{us_rate_analysis['trend']}, 国内政策积极, 宏观评分: {macro_analysis['overall_macro_score']:.2f}")
-            return macro_analysis
-
-        except Exception as e:
-            print(f"❌ 宏观分析错误: {e}")
-            return self._get_default_macro_analysis()
-
-    def analyze_company_fundamentals(self, stock_code):
-        """
-        分析公司基本面 - 针对特定股票
-        """
-        try:
-            print(f"🏢 分析公司基本面...")
-
-            # 卧龙电驱特殊分析
-            if stock_code == '600580':
-                fundamentals = {
-                    'company_name': '卧龙电驱',
-                    'business_areas': ['工业电机', '机器人关键部件', '航空电机', '新能源汽车驱动'],
-                    'recent_developments': [
-                        '与智元机器人实现双向持股，推进具身智能机器人技术研发:cite[5]',
-                        '成立浙江龙飞电驱，专注航空电机业务:cite[5]',
-                        '发布AI外骨骼机器人及灵巧手:cite[9]',
-                        '布局高爆发关节模组、伺服驱动器等人形机器人关键部件:cite[5]'
-                    ],
-                    'growth_drivers': [
-                        '设备更新政策推动工业电机需求:cite[5]',
-                        '机器人产业快速发展',
-                        '低空经济政策支持',
-                        '出海战略加速'
-                    ],
-                    'risk_factors': [
-                        '机器人业务营收占比仅2.71%，占比较低:cite[1]',
-                        '工业需求景气度波动',
-                        '原料价格波动风险'
-                    ],
-                    'investment_rating': '积极关注',
-                    'fundamental_score': 0.7
-                }
-            else:
-                # 其他股票的基础分析
-                fundamentals = {
-                    'company_name': '未知',
-                    'business_areas': [],
-                    'recent_developments': [],
-                    'growth_drivers': [],
-                    'risk_factors': [],
-                    'investment_rating': '中性',
-                    'fundamental_score': 0.5
-                }
-
-            print(f"✅ 基本面分析完成: {fundamentals['company_name']}, 评分: {fundamentals['fundamental_score']:.2f}")
-            return fundamentals
-
-        except Exception as e:
-            print(f"❌ 基本面分析错误: {e}")
-            return self._get_default_fundamental_analysis()
-
-    def _calculate_trend_strength(self, df):
-        """计算趋势强度"""
-        if len(df) < 20:
-            return 0.5
-
-        ma_slope = (df['ma5'].iloc[-1] - df['ma5'].iloc[-20]) / df['ma5'].iloc[-20]
-        price_slope = (df['close'].iloc[-1] - df['close'].iloc[-20]) / df['close'].iloc[-20]
-
-        volume_trend = df['volume'].iloc[-5:].mean() / df['volume'].iloc[-10:-5].mean()
-
-        strength = (ma_slope * 0.4 + price_slope * 0.4 + min(volume_trend - 1, 0.2) * 0.2)
-        return max(0, min(1, strength * 10))
-
-    def _get_default_market_analysis(self):
-        return {
-            'overall_is_main_uptrend': False,
-            'overall_trend_strength': 0.5,
-            'market_status': '未知',
-            'detailed_analysis': {}
-        }
-
-    def _get_default_sector_analysis(self):
-        return {
-            'industry': '未知',
-            'matched_sectors': [],
-            'main_sector': {'sector': '未知', 'momentum': 0.5, 'description': ''},
-            'is_sector_hot': False,
-            'resonance_score': 0.5,
-            'sector_count': 0
-        }
-
-    def _get_default_macro_analysis(self):
-        return {
-            'us_rate_cycle': {'trend': '未知', 'expected_cuts_2025': 0},
-            'domestic_policy': {'monetary_policy': '中性'},
-            'overall_macro_score': 0.5
-        }
-
-    def _get_default_fundamental_analysis(self):
-        return {
-            'company_name': '未知',
-            'business_areas': [],
-            'recent_developments': [],
-            'growth_drivers': [],
-            'risk_factors': [],
-            'investment_rating': '中性',
-            'fundamental_score': 0.5
-        }
-
-
-# ==================== 增强预测函数 ====================
-def enhance_prediction_with_market_factors(
-        historical_df,
-        prediction_df,
-        stock_code,
-        market_analyzer
-):
-    """
-    使用市场因素增强预测结果 - 多维度综合分析
-    """
-    print("\n🎯 使用多维度市场因素增强预测...")
-
-    # 获取各类市场分析
-    market_analysis = market_analyzer.analyze_market_trend()
-    sector_analysis = market_analyzer.analyze_sector_resonance(stock_code)
-    macro_analysis = market_analyzer.analyze_macro_factors()
-    fundamental_analysis = market_analyzer.analyze_company_fundamentals(stock_code)
-
-    # 计算综合调整因子
-    adjustment_factor = calculate_enhanced_adjustment_factor(
-        market_analysis, sector_analysis, macro_analysis, fundamental_analysis
-    )
-
-    print(f"📈 综合调整因子: {adjustment_factor:.4f}")
-
-    # 应用调整到预测结果
-    enhanced_prediction = prediction_df.copy()
-
-    # 对价格预测进行调整
-    price_columns = ['close', 'open', 'high', 'low']
-    for col in price_columns:
-        if col in enhanced_prediction.columns:
-            # 使用更温和的调整，避免过度乐观或悲观
-            adjusted_value = enhanced_prediction[col] * adjustment_factor
-            # 限制单次调整幅度在±10%以内
-            change_ratio = adjusted_value / enhanced_prediction[col]
-            if change_ratio.max() > 1.1:
-                adjusted_value = enhanced_prediction[col] * 1.1
-            elif change_ratio.min() < 0.9:
-                adjusted_value = enhanced_prediction[col] * 0.9
-            enhanced_prediction[col] = adjusted_value
-
-    # 对成交量进行调整
-    if 'volume' in enhanced_prediction.columns:
-        volume_adjustment = 1 + (adjustment_factor - 1) * 0.3  # 成交量调整更温和
-        enhanced_prediction['volume'] = enhanced_prediction['volume'] * volume_adjustment
-
-    return enhanced_prediction, {
-        'market_analysis': market_analysis,
-        'sector_analysis': sector_analysis,
-        'macro_analysis': macro_analysis,
-        'fundamental_analysis': fundamental_analysis,
-        'adjustment_factor': adjustment_factor
-    }
-
-
-def calculate_enhanced_adjustment_factor(market_analysis, sector_analysis, macro_analysis, fundamental_analysis):
-    """
-    计算基于多维度市场因素的调整因子 - 更平衡的方法
-    """
-    base_factor = 1.0
-    factors_log = []
-
-    # 1. 大盘趋势影响 (权重25%)
-    if market_analysis['overall_is_main_uptrend']:
-        trend_strength = market_analysis['overall_trend_strength']
-        adjustment = 1 + trend_strength * 0.08  # 降低主升浪影响幅度
-        base_factor *= adjustment
-        factors_log.append(f"大盘主升浪: +{trend_strength * 0.08:.3f}")
-    else:
-        trend_strength = market_analysis['overall_trend_strength']
-        # 震荡市不一定悲观，只是增幅较小
-        adjustment = 1 + (trend_strength - 0.5) * 0.04
-        base_factor *= adjustment
-        factors_log.append(f"大盘震荡: {(trend_strength - 0.5) * 0.04:+.3f}")
-
-    # 2. 板块共振影响 (权重25%)
-    resonance_score = sector_analysis['resonance_score']
-    sector_count = sector_analysis['sector_count']
-
-    if sector_analysis['is_sector_hot']:
-        # 热门板块且有多个概念叠加
-        sector_adjustment = 1 + resonance_score * 0.06 + min(sector_count * 0.01, 0.03)
-        base_factor *= sector_adjustment
-        factors_log.append(
-            f"热门板块({sector_count}个): +{resonance_score * 0.06 + min(sector_count * 0.01, 0.03):.3f}")
-    else:
-        # 非热门板块也有基础支撑
-        base_factor *= (1 + (resonance_score - 0.5) * 0.02)
-        factors_log.append(f"一般板块: {(resonance_score - 0.5) * 0.02:+.3f}")
-
-    # 3. 宏观因素影响 (权重20%)
-    macro_score = macro_analysis['overall_macro_score']
-    macro_adjustment = 1 + (macro_score - 0.5) * 0.06
-    base_factor *= macro_adjustment
-    factors_log.append(f"宏观环境: {(macro_score - 0.5) * 0.06:+.3f}")
-
-    # 4. 美国降息周期特殊影响 (权重10%)
-    us_rate_trend = macro_analysis['us_rate_cycle']['trend']
-    if us_rate_trend == '降息周期':
-        expected_cuts = macro_analysis['us_rate_cycle']['expected_cuts_2025']
-        us_adjustment = 1 + expected_cuts * 0.015  # 降低单次降息影响
-        base_factor *= us_adjustment
-        factors_log.append(f"美国降息: +{expected_cuts * 0.015:.3f}")
-
-    # 5. 公司基本面影响 (权重20%)
-    fundamental_score = fundamental_analysis['fundamental_score']
-    fundamental_adjustment = 1 + (fundamental_score - 0.5) * 0.08
-    base_factor *= fundamental_adjustment
-    factors_log.append(f"基本面: {(fundamental_score - 0.5) * 0.08:+.3f}")
-
-    # 输出调整因子详情
-    print("🔍 调整因子详情:")
-    for log in factors_log:
-        print(f"   {log}")
-
-    # 限制调整幅度在更合理的范围内 (0.85 ~ 1.15)
-    final_factor = max(0.85, min(1.15, base_factor))
-
-    if final_factor != base_factor:
-        print(f"⚠️  调整因子从 {base_factor:.3f} 限制到 {final_factor:.3f}")
-
-    return final_factor
-
-
-def create_comprehensive_market_report(enhancement_info, output_dir, stock_code):
-    """
-    创建综合市场分析报告
-    """
-    report = {
-        'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-        'stock_code': stock_code,
-        'market_analysis': enhancement_info['market_analysis'],
-        'sector_analysis': enhancement_info['sector_analysis'],
-        'macro_analysis': enhancement_info['macro_analysis'],
-        'fundamental_analysis': enhancement_info['fundamental_analysis'],
-        'adjustment_factor': enhancement_info['adjustment_factor'],
-        'analysis_summary': generate_analysis_summary(enhancement_info)
-    }
-
-    # 保存报告
-    report_file = os.path.join(output_dir, f'{stock_code}_comprehensive_analysis_report.json')
-    with open(report_file, 'w', encoding='utf-8') as f:
-        json.dump(report, f, ensure_ascii=False, indent=2)
-
-    print(f"📋 综合分析报告已保存: {report_file}")
-    return report
-
-
-def generate_analysis_summary(enhancement_info):
-    """
-    生成分析总结
-    """
-    market = enhancement_info['market_analysis']
-    sector = enhancement_info['sector_analysis']
-    macro = enhancement_info['macro_analysis']
-    fundamental = enhancement_info['fundamental_analysis']
-
-    summary = {
-        'overall_sentiment': '积极' if enhancement_info['adjustment_factor'] > 1.0 else '谨慎',
-        'key_drivers': [],
-        'main_risks': [],
-        'investment_suggestion': ''
-    }
-
-    # 关键驱动因素
-    if market['overall_trend_strength'] > 0.6:
-        summary['key_drivers'].append('大盘趋势向好')
-
-    if sector['is_sector_hot']:
-        summary['key_drivers'].append(f"热门板块:{sector['main_sector']['sector']}")
-
-    if macro['overall_macro_score'] > 0.7:
-        summary['key_drivers'].append('宏观环境有利')
-
-    if fundamental['fundamental_score'] > 0.6:
-        summary['key_drivers'].append('基本面稳健')
-
-    # 主要风险
-    if market['overall_trend_strength'] < 0.4:
-        summary['main_risks'].append('大盘趋势偏弱')
-
-    if not sector['is_sector_hot']:
-        summary['main_risks'].append('非热门板块')
-
-    if len(summary['key_drivers']) > len(summary['main_risks']):
-        summary['investment_suggestion'] = '可考虑逢低关注'
-    else:
-        summary['investment_suggestion'] = '建议谨慎操作'
-
-    return summary
-
-
-# ==================== 增强可视化函数 ====================
-def plot_comprehensive_prediction(
-        historical_df,
-        prediction_df,
-        future_dates,
-        stock_code,
-        stock_name,
-        output_dir,
-        enhancement_info=None
-):
-    """
-    绘制综合预测图表 - 包含更多市场分析信息
-    """
-    ensure_output_directory(output_dir)
-
-    # 设置配色
-    colors = {
-        'historical': '#1f77b4',
-        'prediction': '#ff7f0e',
-        'enhanced': '#2ca02c',
-        'background': '#f8f9fa',
-        'grid': '#e9ecef',
-        'positive': '#2ecc71',
-        'negative': '#e74c3c',
-        'neutral': '#95a5a6'
-    }
-
-    # 创建综合图表
-    fig = plt.figure(figsize=(18, 14))
-    gs = plt.GridSpec(4, 3, figure=fig, height_ratios=[2, 1, 1, 1])
-
-    # 1. 主价格图表
-    ax1 = fig.add_subplot(gs[0, :])
-    ax1.set_facecolor(colors['background'])
-
-    # 2. 成交量图表
-    ax2 = fig.add_subplot(gs[1, :])
-    ax2.set_facecolor(colors['background'])
-
-    # 3. 市场分析图表
-    ax3 = fig.add_subplot(gs[2, 0])
-    ax3.set_facecolor(colors['background'])
-
-    ax4 = fig.add_subplot(gs[2, 1])
-    ax4.set_facecolor(colors['background'])
-
-    ax5 = fig.add_subplot(gs[2, 2])
-    ax5.set_facecolor(colors['background'])
-
-    # 4. 因素分析图表
-    ax6 = fig.add_subplot(gs[3, :])
-    ax6.set_facecolor(colors['background'])
-
-    # 设置背景色
-    fig.patch.set_facecolor('white')
-
-    # 1. 价格图表
-    historical_prices = historical_df.set_index('timestamps')['close']
-    prediction_prices = prediction_df.set_index(pd.DatetimeIndex(future_dates))['close']
-
-    # 获取当前最新价格
-    current_price = historical_prices.iloc[-1]
-
-    # 智能Y轴范围计算
-    all_prices = pd.concat([historical_prices, prediction_prices])
-    data_min = all_prices.min()
-    data_max = all_prices.max()
-
-    price_range = data_max - data_min
-    y_margin = price_range * 0.15
-
-    y_min = max(0, data_min - y_margin)
-    y_max = data_max + y_margin
-
-    # 设置Y轴刻度
-    y_interval = calculate_optimal_interval(y_min, y_max)
-    y_ticks = np.arange(round(y_min / y_interval) * y_interval,
-                        round(y_max / y_interval) * y_interval + y_interval,
-                        y_interval)
-
-    # 绘制历史价格
-    ax1.plot(historical_prices.index, historical_prices.values,
-             color=colors['historical'], linewidth=2, label='历史价格')
-
-    # 绘制预测价格
-    if len(prediction_prices) > 0:
-        # 连接点
-        last_hist_date = historical_prices.index[-1]
-        last_hist_price = historical_prices.iloc[-1]
-        first_pred_date = prediction_prices.index[0]
-
-        # 绘制连接线
-        ax1.plot([last_hist_date, first_pred_date],
-                 [last_hist_price, prediction_prices.iloc[0]],
-                 color=colors['prediction'], linewidth=2.5, linestyle='-')
-
-        # 绘制预测线
-        ax1.plot(prediction_prices.index, prediction_prices.values,
-                 color=colors['prediction'], linewidth=2.5, label='基础预测')
-
-        # 绘制增强预测线
-        if enhancement_info and 'enhanced_prediction' in enhancement_info:
-            enhanced_prices = enhancement_info['enhanced_prediction'].set_index(pd.DatetimeIndex(future_dates))['close']
-            ax1.plot(enhanced_prices.index, enhanced_prices.values,
-                     color=colors['enhanced'], linewidth=2.5, linestyle='--', label='增强预测')
-
-        # 标记预测起点
-        ax1.axvline(x=last_hist_date, color='red', linestyle='--', alpha=0.7, linewidth=1)
-        ax1.annotate('预测起点', xy=(last_hist_date, last_hist_price),
-                     xytext=(10, 10), textcoords='offset points',
-                     fontsize=10, fontweight='bold',
-                     bbox=dict(boxstyle='round,pad=0.3', facecolor='white', alpha=0.8))
-
-    # 设置Y轴范围和刻度
-    ax1.set_ylim(y_min, y_max)
-    ax1.set_yticks(y_ticks)
-
-    ax1.set_ylabel('收盘价 (元)', fontsize=12, fontweight='bold')
-    ax1.legend(loc='upper left', fontsize=11)
-    ax1.grid(True, color=colors['grid'], alpha=0.7)
-
-    title = f'{stock_name}({stock_code}) - 综合因素价格预测\n当前价: {current_price:.2f}元 | 增强因子: {enhancement_info["adjustment_factor"]:.3f}' if enhancement_info else f'{stock_name}({stock_code}) - 价格预测\n当前价: {current_price:.2f}元'
-    ax1.set_title(title, fontsize=14, fontweight='bold', pad=20)
-
-    # 设置x轴格式
-    ax1.xaxis.set_major_formatter(plt.matplotlib.dates.DateFormatter('%Y-%m-%d'))
-    plt.setp(ax1.xaxis.get_majorticklabels(), rotation=45)
-
-    # 2. 成交量图表
-    historical_volume = historical_df.set_index('timestamps')['volume']
-    prediction_volume = prediction_df.set_index(pd.DatetimeIndex(future_dates))['volume']
-
-    # 计算相对成交量（标准化）
-    hist_volume_norm = historical_volume / historical_volume.max()
-    if len(prediction_volume) > 0:
-        pred_volume_norm = prediction_volume / historical_volume.max()
-
-    # 绘制历史成交量
-    ax2.bar(historical_volume.index, hist_volume_norm.values,
-            alpha=0.6, color=colors['historical'], label='历史成交量')
-
-    # 绘制预测成交量
-    if len(prediction_volume) > 0:
-        ax2.bar(prediction_volume.index, pred_volume_norm.values,
-                alpha=0.6, color=colors['prediction'], label='预测成交量')
-
-    ax2.set_ylabel('相对成交量', fontsize=12, fontweight='bold')
-    ax2.legend(loc='upper left', fontsize=11)
-    ax2.grid(True, color=colors['grid'], alpha=0.7)
-    ax2.set_ylim(0, 1.2)
-
-    # 设置x轴格式
-    ax2.xaxis.set_major_formatter(plt.matplotlib.dates.DateFormatter('%Y-%m-%d'))
-    plt.setp(ax2.xaxis.get_majorticklabels(), rotation=45)
-
-    # 3. 市场分析子图
-    if enhancement_info:
-        # 因素权重饼图
-        factors = ['大盘趋势', '板块共振', '宏观环境', '美国降息', '基本面']
-        weights = [25, 25, 20, 10, 20]
-        colors_pie = [colors['historical'], colors['prediction'], colors['enhanced'], '#f39c12', '#9b59b6']
-
-        ax3.pie(weights, labels=factors, autopct='%1.0f%%', colors=colors_pie, startangle=90)
-        ax3.set_title('因素权重分配', fontweight='bold', fontsize=11)
-
-        # 因素评分柱状图
-        scores = [
-            enhancement_info['market_analysis']['overall_trend_strength'],
-            enhancement_info['sector_analysis']['resonance_score'],
-            enhancement_info['macro_analysis']['overall_macro_score'],
-            0.7 if enhancement_info['macro_analysis']['us_rate_cycle']['trend'] == '降息周期' else 0.3,
-            enhancement_info['fundamental_analysis']['fundamental_score']
-        ]
-
-        x_pos = np.arange(len(factors))
-        bars = ax4.bar(x_pos, scores, color=colors_pie, alpha=0.7)
-        ax4.set_xticks(x_pos)
-        ax4.set_xticklabels(factors, rotation=45, fontsize=9)
-        ax4.set_ylim(0, 1)
-        ax4.set_ylabel('评分', fontsize=10)
-        ax4.set_title('各因素当前评分', fontweight='bold', fontsize=11)
-        ax4.grid(True, alpha=0.3)
-
-        # 在柱状图上显示数值
-        for i, bar in enumerate(bars):
-            height = bar.get_height()
-            ax4.text(bar.get_x() + bar.get_width() / 2., height + 0.01,
-                     f'{height:.2f}', ha='center', va='bottom', fontsize=8)
-
-        # 市场状态总结
-        market_status = enhancement_info['market_analysis']['market_status']
-        sector_status = "热门" if enhancement_info['sector_analysis']['is_sector_hot'] else "一般"
-        macro_status = "有利" if enhancement_info['macro_analysis']['overall_macro_score'] > 0.6 else "不利"
-
-        summary_text = f"""市场状态总结:
-
-大盘趋势: {market_status}
-板块热度: {sector_status}
-宏观环境: {macro_status}
-美国利率: {enhancement_info['macro_analysis']['us_rate_cycle']['trend']}
-综合评分: {enhancement_info['adjustment_factor']:.3f}
-
-投资建议: {enhancement_info['fundamental_analysis']['investment_rating']}"""
-
-        ax5.text(0.1, 0.9, summary_text, transform=ax5.transAxes, fontsize=10,
-                 verticalalignment='top', linespacing=1.5)
-        ax5.set_title('市场状态总结', fontweight='bold', fontsize=11)
-        ax5.set_xticks([])
-        ax5.set_yticks([])
-        ax5.spines['top'].set_visible(False)
-        ax5.spines['right'].set_visible(False)
-        ax5.spines['bottom'].set_visible(False)
-        ax5.spines['left'].set_visible(False)
-
-        # 4. 详细因素分析
-        if 'analysis_summary' in enhancement_info:
-            summary = enhancement_info['analysis_summary']
-            drivers_text = "\n".join([f"• {driver}" for driver in summary['key_drivers']]) if summary[
-                'key_drivers'] else "• 暂无明显驱动"
-            risks_text = "\n".join([f"• {risk}" for risk in summary['main_risks']]) if summary[
-                'main_risks'] else "• 风险可控"
-
-            detail_text = f"""关键驱动因素:
-{drivers_text}
-
-主要风险提示:
-{risks_text}
-
-总体情绪: {summary['overall_sentiment']}
-建议: {summary['investment_suggestion']}"""
-
-            ax6.text(0.02, 0.95, detail_text, transform=ax6.transAxes, fontsize=9,
-                     verticalalignment='top', linespacing=1.3)
-            ax6.set_title('详细因素分析', fontweight='bold', fontsize=11)
-            ax6.set_xticks([])
-            ax6.set_yticks([])
-            ax6.spines['top'].set_visible(False)
-            ax6.spines['right'].set_visible(False)
-            ax6.spines['bottom'].set_visible(False)
-            ax6.spines['left'].set_visible(False)
-
-    plt.tight_layout()
-
-    # 保存图片
-    chart_filename = os.path.join(output_dir, f'{stock_code}_comprehensive_prediction.png')
-    plt.savefig(chart_filename, dpi=300, bbox_inches='tight', facecolor='white')
-    print(f"📊 综合预测图表已保存: {chart_filename}")
-
-    plt.show()
-
-    return historical_prices, prediction_prices
-
-
-# ==================== 主预测函数 ====================
-def run_comprehensive_kronos_prediction(stock_code, stock_name, data_dir, pred_days, output_dir, history_years=1):
-    """
-    运行综合版Kronos模型预测流程
-    """
-    print(f"\n🎯 开始 {stock_name}({stock_code}) 综合版Kronos模型价格预测")
-    print("=" * 60)
-
-    # 初始化增强版市场分析器
-    market_analyzer = EnhancedMarketFactorAnalyzer()
-
-    try:
-        # 1. 获取数据
-        print("\n步骤1: 获取股票数据...")
-        success, csv_file_path = get_stock_data(stock_code, data_dir)
-        if not success:
-            print("❌ 无法获取股票数据，预测终止")
-            return
-
-        # 2. 加载模型和分词器
-        print("\n步骤2: 加载Kronos模型和分词器...")
-        try:
-            tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base")
-            model = Kronos.from_pretrained("NeoQuasar/Kronos-base")
-            print("✅ 模型加载完成 - 使用Kronos-base模型")
-        except Exception as e:
-            print(f"❌ 模型加载失败: {e}")
-            print("⚠️ 预测功能不可用，请检查模型安装")
-            return
-
-        # 3. 实例化预测器
-        print("步骤3: 初始化预测器...")
-        predictor = KronosPredictor(model, tokenizer, device="cuda:0", max_context=512)
-        print("✅ 预测器初始化完成")
-
-        # 4. 准备数据
-        print("步骤4: 准备股票数据...")
-        df = prepare_stock_data(csv_file_path, stock_code, history_years)
-
-        # 5. 计算预测参数
-        print("步骤5: 计算预测参数...")
-        lookback, pred_len = calculate_prediction_parameters(df, target_days=pred_days)
-
-        if pred_len <= 0:
-            print("❌ 数据量不足，无法进行预测")
-            return
-
-        print(f"✅ 最终参数 - 回看期: {lookback}, 预测期: {pred_len}")
-
-        # 6. 准备输入数据
-        print("步骤6: 准备输入数据...")
-        x_df = df.loc[-lookback:, ['open', 'high', 'low', 'close', 'volume', 'amount']].reset_index(drop=True)
-        x_timestamp = df.loc[-lookback:, 'timestamps'].reset_index(drop=True)
-
-        # 生成未来日期
-        last_historical_date = df['timestamps'].iloc[-1]
-        future_dates = generate_future_dates(last_historical_date, pred_len)
-
-        print(f"输入数据形状: {x_df.shape}")
-        print(f"历史数据时间范围: {x_timestamp.iloc[0]} 到 {x_timestamp.iloc[-1]}")
-        print(f"预测时间范围: {future_dates[0]} 到 {future_dates[-1]}")
-
-        # 7. 执行基础预测
-        print("步骤7: 执行基础价格预测...")
-        pred_df = predictor.predict(
-            df=x_df,
-            x_timestamp=x_timestamp,
-            y_timestamp=pd.Series(future_dates),
-            pred_len=pred_len,
-            T=1.0,
-            top_p=0.9,
-            sample_count=1,
-            verbose=True
-        )
-
-        print("✅ 基础预测完成")
-        print("预测数据前5行:")
-        print(pred_df.head())
-
-        # 8. 使用多维度市场因素增强预测
-        print("步骤8: 应用多维度市场因素增强预测...")
-        enhanced_pred_df, enhancement_info = enhance_prediction_with_market_factors(
-            df.loc[-lookback:].reset_index(drop=True),
-            pred_df,
-            stock_code,
-            market_analyzer
-        )
-
-        # 将增强预测结果添加到信息中
-        enhancement_info['enhanced_prediction'] = enhanced_pred_df
-
-        # 9. 创建综合市场分析报告
-        market_report = create_comprehensive_market_report(enhancement_info, output_dir, stock_code)
-
-        # 10. 可视化结果
-        print("步骤9: 生成综合版可视化图表...")
-        historical_df = df.loc[-lookback:].reset_index(drop=True)
-        hist_prices, base_pred_prices = plot_comprehensive_prediction(
-            historical_df, pred_df, future_dates, stock_code, stock_name, output_dir, enhancement_info
-        )
-
-        # 11. 生成综合预测报告
-        print("步骤10: 生成综合预测报告...")
-        if len(enhanced_pred_df) > 0:
-            current_price = hist_prices.iloc[-1]
-            base_predicted_price = base_pred_prices.iloc[-1] if len(base_pred_prices) > 0 else current_price
-            enhanced_predicted_price = enhanced_pred_df.set_index(pd.DatetimeIndex(future_dates))['close'].iloc[-1]
-
-            base_change_pct = (base_predicted_price / current_price - 1) * 100
-            enhanced_change_pct = (enhanced_predicted_price / current_price - 1) * 100
-
-            print(f"\n📈 综合版Kronos模型预测报告")
-            print("=" * 70)
-            print(f"股票: {stock_name}({stock_code})")
-            print(f"当前价格: {current_price:.2f} 元")
-            print(f"基础预测价格: {base_predicted_price:.2f} 元 ({base_change_pct:+.2f}%)")
-            print(f"增强预测价格: {enhanced_predicted_price:.2f} 元 ({enhanced_change_pct:+.2f}%)")
-            print(f"市场因素调整因子: {enhancement_info['adjustment_factor']:.4f}")
-            print(f"大盘状态: {enhancement_info['market_analysis']['market_status']}")
-            print(
-                f"板块共振: {enhancement_info['sector_analysis']['main_sector']['sector']} (分数: {enhancement_info['sector_analysis']['resonance_score']:.2f})")
-            print(f"宏观环境: 美国{enhancement_info['macro_analysis']['us_rate_cycle']['trend']}")
-            print(f"公司评级: {enhancement_info['fundamental_analysis']['investment_rating']}")
-            print(f"预测期间: {pred_len} 个交易日")
-
-            # 输出关键因素
-            print(f"\n🔑 关键影响因素:")
-            for driver in enhancement_info['analysis_summary']['key_drivers']:
-                print(f"  ✅ {driver}")
-            for risk in enhancement_info['analysis_summary']['main_risks']:
-                print(f"  ⚠️  {risk}")
-            print(f"  💡 投资建议: {enhancement_info['analysis_summary']['investment_suggestion']}")
-
-            # 保存详细预测数据
-            prediction_details = pd.DataFrame({
-                '日期': future_dates,
-                '基础预测收盘价': base_pred_prices.values if len(base_pred_prices) > 0 else [current_price] * len(
-                    future_dates),
-                '增强预测收盘价': enhanced_pred_df['close'].values,
-                '预测成交量': enhanced_pred_df['volume'].values
-            })
-
-            prediction_file = os.path.join(output_dir, f'{stock_code}_comprehensive_predictions.csv')
-            prediction_details.to_csv(prediction_file, index=False, encoding='utf-8-sig')
-            print(f"💾 详细预测数据已保存: {prediction_file}")
-
-        print(f"\n🎉 {stock_name}({stock_code}) 综合版Kronos模型预测完成!")
-
-    except Exception as e:
-        print(f"❌ 预测过程中出现错误: {e}")
-        import traceback
-        traceback.print_exc()
-
-
-# ==================== 主函数 ====================
-def main():
-    """
-    主函数：综合版Kronos模型股票预测系统
-    """
-    # ==================== 配置参数 ====================
-    STOCK_CONFIG = {
-        "stock_code": "603288",
-        "stock_name": "海天味业",
-        "data_dir": r"D:\lianghuajiaoyi\Kronos\examples\data",
-        "pred_days": 60,
-        "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\yuce",
-        "history_years": 1
-    }
-
-    print("🤖 综合版Kronos模型股票价格预测系统")
-    print("=" * 50)
-    print("📊 新增功能: 多维度市场因素分析")
-    print("🎯 包含: 大盘趋势 + 板块共振 + 宏观政策 + 公司基本面")
-    print("🚀 使用模型: Kronos-base (更适合3070Ti显卡)")
-    print(f"当前预测股票: {STOCK_CONFIG['stock_name']}({STOCK_CONFIG['stock_code']})")
-    print(f"预测天数: {STOCK_CONFIG['pred_days']} 天")
-    print(f"输出目录: {STOCK_CONFIG['output_dir']}")
-    print()
-
-    # 运行综合版Kronos模型预测流程
-    run_comprehensive_kronos_prediction(**STOCK_CONFIG)
-
-    print(f"\n💡 提示：综合版模型已整合多维度市场环境分析因子")
-
-
-if __name__ == "__main__":
-    main()
-
-
-================================================================================
-FILE: Kronos-master\examples\prediction_new_GUI.py
-SIZE: 65400
-SHA256: 8AF93C21A37C8611AA1939D0173F79349041E87FD972469C1AC0AE6353F4CDEB
-================================================================================
-import pandas as pd
-import matplotlib.pyplot as plt
 import numpy as np
-import sys
-import os
-from datetime import datetime, timedelta
-import warnings
-import requests
-import json
-import time
-import random
-import akshare as ak
-from typing import Dict, List, Tuple, Optional
-import tkinter as tk
-from tkinter import ttk, messagebox, filedialog
-import threading
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-import matplotlib.dates as mdates
-import matplotlib.ticker as ticker
-
-warnings.filterwarnings('ignore')
-
-# 添加项目路径以便导入自定义模块
-sys.path.append("../")
-try:
-    from model import Kronos, KronosTokenizer, KronosPredictor
-except ImportError:
-    print("⚠️ 无法导入Kronos模型，预测功能将不可用")
-
-# 设置中文字体
-plt.rcParams['font.sans-serif'] = ['SimHei']  # 用来正常显示中文标签
-plt.rcParams['axes.unicode_minus'] = False  # 用来正常显示负号
-
-
-class StockPredictorGUI:
-    """股票预测图形界面"""
-
-    def __init__(self, root):
-        self.root = root
-        self.root.title("Kronos股票预测系统")
-        self.root.geometry("800x600")
-        self.root.configure(bg='#f0f0f0')
-
-        # 初始化市场分析器
-        self.market_analyzer = EnhancedMarketFactorAnalyzer()
-
-        # 创建界面
-        self.create_widgets()
-
-        # 默认配置
-        self.default_config = {
-            "stock_code": "600580",
-            "stock_name": "卧龙电驱",
-            "data_dir": r"D:\lianghuajiaoyi\Kronos\examples\data",
-            "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\yuce",
-            "pred_days": 60,
-            "history_years": 1
-        }
-
-    def create_widgets(self):
-        """创建界面组件"""
-        # 主标题
-        title_label = tk.Label(
-            self.root,
-            text="🤖 Kronos股票预测系统",
-            font=("Arial", 16, "bold"),
-            bg='#f0f0f0',
-            fg='#2c3e50'
-        )
-        title_label.pack(pady=10)
-
-        # 说明标签
-        desc_label = tk.Label(
-            self.root,
-            text="基于Kronos模型的多维度股票价格预测系统",
-            font=("Arial", 10),
-            bg='#f0f0f0',
-            fg='#7f8c8d'
-        )
-        desc_label.pack(pady=5)
-
-        # 创建主框架
-        main_frame = tk.Frame(self.root, bg='#f0f0f0')
-        main_frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=10)
-
-        # 输入框架
-        input_frame = tk.LabelFrame(main_frame, text="股票参数设置", font=("Arial", 11, "bold"),
-                                    bg='#f0f0f0', fg='#2c3e50')
-        input_frame.pack(fill=tk.X, pady=10)
-
-        # 股票代码输入
-        tk.Label(input_frame, text="股票代码:", bg='#f0f0f0', font=("Arial", 10)).grid(row=0, column=0, sticky=tk.W,
-                                                                                       padx=5, pady=5)
-        self.stock_code_var = tk.StringVar(value="600580")
-        stock_code_entry = tk.Entry(input_frame, textvariable=self.stock_code_var, font=("Arial", 10), width=15)
-        stock_code_entry.grid(row=0, column=1, padx=5, pady=5)
-
-        # 股票名称输入
-        tk.Label(input_frame, text="股票名称:", bg='#f0f0f0', font=("Arial", 10)).grid(row=0, column=2, sticky=tk.W,
-                                                                                       padx=5, pady=5)
-        self.stock_name_var = tk.StringVar(value="卧龙电驱")
-        stock_name_entry = tk.Entry(input_frame, textvariable=self.stock_name_var, font=("Arial", 10), width=15)
-        stock_name_entry.grid(row=0, column=3, padx=5, pady=5)
-
-        # 预测天数
-        tk.Label(input_frame, text="预测天数:", bg='#f0f0f0', font=("Arial", 10)).grid(row=1, column=0, sticky=tk.W,
-                                                                                       padx=5, pady=5)
-        self.pred_days_var = tk.StringVar(value="60")
-        pred_days_entry = tk.Entry(input_frame, textvariable=self.pred_days_var, font=("Arial", 10), width=15)
-        pred_days_entry.grid(row=1, column=1, padx=5, pady=5)
-
-        # 历史数据年限
-        tk.Label(input_frame, text="历史年限:", bg='#f0f0f0', font=("Arial", 10)).grid(row=1, column=2, sticky=tk.W,
-                                                                                       padx=5, pady=5)
-        self.history_years_var = tk.StringVar(value="1")
-        history_years_entry = tk.Entry(input_frame, textvariable=self.history_years_var, font=("Arial", 10), width=15)
-        history_years_entry.grid(row=1, column=3, padx=5, pady=5)
-
-        # 目录设置框架
-        dir_frame = tk.LabelFrame(main_frame, text="目录设置", font=("Arial", 11, "bold"),
-                                  bg='#f0f0f0', fg='#2c3e50')
-        dir_frame.pack(fill=tk.X, pady=10)
-
-        # 数据目录
-        tk.Label(dir_frame, text="数据目录:", bg='#f0f0f0', font=("Arial", 10)).grid(row=0, column=0, sticky=tk.W,
-                                                                                     padx=5, pady=5)
-        self.data_dir_var = tk.StringVar(value=r"D:\lianghuajiaoyi\Kronos\examples\data")
-        data_dir_entry = tk.Entry(dir_frame, textvariable=self.data_dir_var, font=("Arial", 10), width=40)
-        data_dir_entry.grid(row=0, column=1, padx=5, pady=5)
-        tk.Button(dir_frame, text="浏览", command=self.browse_data_dir, font=("Arial", 9)).grid(row=0, column=2, padx=5,
-                                                                                                pady=5)
-
-        # 输出目录
-        tk.Label(dir_frame, text="输出目录:", bg='#f0f0f0', font=("Arial", 10)).grid(row=1, column=0, sticky=tk.W,
-                                                                                     padx=5, pady=5)
-        self.output_dir_var = tk.StringVar(value=r"D:\lianghuajiaoyi\Kronos\examples\yuce")
-        output_dir_entry = tk.Entry(dir_frame, textvariable=self.output_dir_var, font=("Arial", 10), width=40)
-        output_dir_entry.grid(row=1, column=1, padx=5, pady=5)
-        tk.Button(dir_frame, text="浏览", command=self.browse_output_dir, font=("Arial", 9)).grid(row=1, column=2,
-                                                                                                  padx=5, pady=5)
-
-        # 功能按钮框架
-        button_frame = tk.Frame(main_frame, bg='#f0f0f0')
-        button_frame.pack(pady=20)
-
-        # 预测按钮
-        self.predict_button = tk.Button(
-            button_frame,
-            text="🚀 开始预测",
-            command=self.start_prediction,
-            font=("Arial", 12, "bold"),
-            bg='#3498db',
-            fg='white',
-            width=15,
-            height=2
-        )
-        self.predict_button.pack(side=tk.LEFT, padx=10)
-
-        # 重置按钮
-        reset_button = tk.Button(
-            button_frame,
-            text="🔄 重置",
-            command=self.reset_fields,
-            font=("Arial", 10),
-            bg='#95a5a6',
-            fg='white',
-            width=10,
-            height=2
-        )
-        reset_button.pack(side=tk.LEFT, padx=10)
-
-        # 退出按钮
-        exit_button = tk.Button(
-            button_frame,
-            text="❌ 退出",
-            command=self.root.quit,
-            font=("Arial", 10),
-            bg='#e74c3c',
-            fg='white',
-            width=10,
-            height=2
-        )
-        exit_button.pack(side=tk.LEFT, padx=10)
-
-        # 进度显示
-        self.progress_frame = tk.LabelFrame(main_frame, text="预测进度", font=("Arial", 11, "bold"),
-                                            bg='#f0f0f0', fg='#2c3e50')
-        self.progress_frame.pack(fill=tk.X, pady=10)
-
-        self.progress_var = tk.StringVar(value="等待开始预测...")
-        progress_label = tk.Label(self.progress_frame, textvariable=self.progress_var, bg='#f0f0f0',
-                                  font=("Arial", 10), wraplength=700, justify=tk.LEFT)
-        progress_label.pack(padx=10, pady=10, fill=tk.X)
-
-        # 进度条
-        self.progress_bar = ttk.Progressbar(self.progress_frame, mode='indeterminate')
-        self.progress_bar.pack(fill=tk.X, padx=10, pady=5)
-
-        # 结果展示区域
-        self.result_frame = tk.LabelFrame(main_frame, text="预测结果", font=("Arial", 11, "bold"),
-                                          bg='#f0f0f0', fg='#2c3e50')
-        self.result_frame.pack(fill=tk.BOTH, expand=True, pady=10)
-
-        self.result_text = tk.Text(self.result_frame, height=8, font=("Arial", 9), wrap=tk.WORD)
-        scrollbar = tk.Scrollbar(self.result_frame, command=self.result_text.yview)
-        self.result_text.configure(yscrollcommand=scrollbar.set)
-        self.result_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5, pady=5)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y, pady=5)
-
-    def browse_data_dir(self):
-        """浏览数据目录"""
-        directory = filedialog.askdirectory()
-        if directory:
-            self.data_dir_var.set(directory)
-
-    def browse_output_dir(self):
-        """浏览输出目录"""
-        directory = filedialog.askdirectory()
-        if directory:
-            self.output_dir_var.set(directory)
-
-    def reset_fields(self):
-        """重置输入字段"""
-        self.stock_code_var.set("600580")
-        self.stock_name_var.set("卧龙电驱")
-        self.pred_days_var.set("60")
-        self.history_years_var.set("1")
-        self.data_dir_var.set(r"D:\lianghuajiaoyi\Kronos\examples\data")
-        self.output_dir_var.set(r"D:\lianghuajiaoyi\Kronos\examples\yuce")
-        self.result_text.delete(1.0, tk.END)
-        self.progress_var.set("等待开始预测...")
-
-    def start_prediction(self):
-        """开始预测"""
-        # 验证输入
-        if not self.validate_inputs():
-            return
-
-        # 禁用预测按钮
-        self.predict_button.config(state=tk.DISABLED)
-
-        # 清空结果区域
-        self.result_text.delete(1.0, tk.END)
-
-        # 开始进度条
-        self.progress_bar.start()
-
-        # 在新线程中运行预测
-        prediction_thread = threading.Thread(target=self.run_prediction)
-        prediction_thread.daemon = True
-        prediction_thread.start()
-
-    def validate_inputs(self):
-        """验证输入参数"""
-        try:
-            stock_code = self.stock_code_var.get().strip()
-            stock_name = self.stock_name_var.get().strip()
-            pred_days = int(self.pred_days_var.get())
-            history_years = int(self.history_years_var.get())
-
-            if not stock_code:
-                messagebox.showerror("错误", "请输入股票代码")
-                return False
-
-            if not stock_name:
-                messagebox.showerror("错误", "请输入股票名称")
-                return False
-
-            if pred_days <= 0 or pred_days > 365:
-                messagebox.showerror("错误", "预测天数应在1-365天之间")
-                return False
-
-            if history_years <= 0 or history_years > 10:
-                messagebox.showerror("错误", "历史年限应在1-10年之间")
-                return False
-
-            return True
-
-        except ValueError:
-            messagebox.showerror("错误", "请输入有效的数字")
-            return False
-
-    def run_prediction(self):
-        """运行预测流程"""
-        try:
-            # 获取输入参数
-            stock_code = self.stock_code_var.get().strip()
-            stock_name = self.stock_name_var.get().strip()
-            pred_days = int(self.pred_days_var.get())
-            history_years = int(self.history_years_var.get())
-            data_dir = self.data_dir_var.get()
-            output_dir = self.output_dir_var.get()
-
-            # 更新进度
-            self.update_progress("🎯 开始股票预测流程...")
-
-            # 运行预测
-            success, result = run_comprehensive_prediction_gui(
-                stock_code, stock_name, data_dir, pred_days, output_dir, history_years,
-                progress_callback=self.update_progress,
-                result_callback=self.update_result
-            )
-
-            if success:
-                self.update_progress("✅ 预测完成！")
-                messagebox.showinfo("完成", f"{stock_name}({stock_code})预测完成！\n图表已保存到输出目录。")
-            else:
-                self.update_progress("❌ 预测失败")
-                messagebox.showerror("错误", f"预测失败: {result}")
-
-        except Exception as e:
-            self.update_progress(f"❌ 预测过程出现错误: {str(e)}")
-            messagebox.showerror("错误", f"预测过程出现错误: {str(e)}")
-        finally:
-            # 重新启用预测按钮
-            self.root.after(0, lambda: self.predict_button.config(state=tk.NORMAL))
-            # 停止进度条
-            self.root.after(0, self.progress_bar.stop)
-
-    def update_progress(self, message):
-        """更新进度信息"""
-        self.root.after(0, lambda: self.progress_var.set(message))
-        print(message)  # 同时在控制台输出
-
-    def update_result(self, message):
-        """更新结果信息"""
-        self.root.after(0, lambda: self.result_text.insert(tk.END, message + "\n"))
-        self.root.after(0, lambda: self.result_text.see(tk.END))
-
-
-# ==================== 基础数据获取函数 ====================
-def ensure_output_directory(output_dir):
-    """确保输出目录存在，如果不存在则创建"""
-    if not os.path.exists(output_dir):
-        os.makedirs(output_dir)
-        print(f"✅ 创建输出目录: {output_dir}")
-    return output_dir
-
-
-def fetch_real_stock_data(stock_code, period="daily", adjust="qfq"):
-    """
-    使用AKShare获取真实股票数据
-    """
-    try:
-        print(f"📡 正在通过AKShare获取 {stock_code} 的真实股票数据...")
-
-        # 获取股票数据
-        df = ak.stock_zh_a_hist(symbol=stock_code, period=period, adjust=adjust)
-
-        if df is None or df.empty:
-            print(f"❌ 未获取到 {stock_code} 的数据")
-            return None
-
-        # 重命名列以统一格式
-        column_mapping = {
-            '日期': 'timestamps',
-            '开盘': 'open',
-            '收盘': 'close',
-            '最高': 'high',
-            '最低': 'low',
-            '成交量': 'volume',
-            '成交额': 'amount',
-            '振幅': 'amplitude',
-            '涨跌幅': 'pct_chg',
-            '涨跌额': 'change_amount',
-            '换手率': 'turnover'
-        }
-
-        # 只映射存在的列
-        actual_mapping = {k: v for k, v in column_mapping.items() if k in df.columns}
-        df = df.rename(columns=actual_mapping)
-
-        # 确保时间戳格式正确
-        df['timestamps'] = pd.to_datetime(df['timestamps'])
-        df = df.sort_values('timestamps').reset_index(drop=True)
-
-        # 添加股票代码列
-        df['stock_code'] = stock_code
-
-        print(f"✅ 成功获取 {len(df)} 条真实数据")
-        print(f"📈 最新收盘价: {df['close'].iloc[-1]:.2f}元, 涨跌幅: {df['pct_chg'].iloc[-1]:.2f}%")
-        print(f"📅 时间范围: {df['timestamps'].min()} 到 {df['timestamps'].max()}")
-
-        return df
-
-    except Exception as e:
-        print(f"❌ AKShare数据获取失败: {e}")
-        return None
-
-
-def get_stock_data_with_retry_all_history(stock_code="600580", retry_count=2):
-    """
-    优化的数据获取函数 - 优先使用真实API数据
-    """
-    print(f"🔄 尝试获取股票 {stock_code} 的真实历史数据...")
-
-    # 优先使用AKShare获取真实数据
-    df = fetch_real_stock_data(stock_code, "daily", "qfq")
-
-    if df is not None:
-        return df
-    else:
-        print("⚠️ 真实数据获取失败，使用基于真实价格的模拟数据...")
-        return create_realistic_fallback_data(stock_code)
-
-
-def create_realistic_fallback_data(stock_code="600580"):
-    """
-    基于真实价格的备用数据生成函数
-    """
-    # 基于真实市场价格的参考数据
-    real_stock_references = {
-        '600580': {'name': '卧龙电驱', 'current_price': 15.20, 'range': (12.0, 20.0)},
-        '300207': {'name': '欣旺达', 'current_price': 33.79, 'range': (28.0, 38.0)},
-        '300418': {'name': '昆仑万维', 'current_price': 48.59, 'range': (40.0, 55.0)},
-        '002354': {'name': '天娱数科', 'current_price': 15.20, 'range': (12.0, 20.0)},
-        '000001': {'name': '平安银行', 'current_price': 12.50, 'range': (10.0, 16.0)},
-        '600036': {'name': '招商银行', 'current_price': 35.80, 'range': (30.0, 42.0)},
-    }
-
-    stock_info = real_stock_references.get(stock_code, {
-        'name': '未知股票',
-        'current_price': 20.0,
-        'range': (15.0, 25.0)
-    })
-
-    # 生成最近1年的交易日数据
-    end_date = datetime.now()
-    start_date = end_date - timedelta(days=365)
-    dates = pd.bdate_range(start=start_date, end=end_date, freq='B')
-
-    # 生成基于真实价格的价格序列
-    np.random.seed(42)
-    n_points = len(dates)
-
-    # 从当前价格反向生成历史价格
-    current_price = stock_info['current_price']
-    min_price, max_price = stock_info['range']
-
-    # 反向生成价格序列
-    prices = [current_price]
-    for i in range(1, n_points):
-        volatility = 0.02
-        historical_return = np.random.normal(-0.0002, volatility)
-
-        prev_price = prices[0] * (1 + historical_return)
-        prev_price = max(min_price * 0.9, min(max_price * 1.1, prev_price))
-        prices.insert(0, prev_price)
-
-    # 生成OHLC数据
-    stock_data = []
-    for i, date in enumerate(dates):
-        close_price = prices[i]
-
-        daily_volatility = abs(np.random.normal(0, 0.015))
-        open_price = close_price * (1 + np.random.normal(0, 0.005))
-        high_price = max(open_price, close_price) * (1 + daily_volatility)
-        low_price = min(open_price, close_price) * (1 - daily_volatility)
-
-        high_price = max(open_price, close_price, low_price, high_price)
-        low_price = min(open_price, close_price, high_price, low_price)
-
-        volume = int(abs(np.random.normal(1500000, 400000)))
-        amount = volume * close_price
-
-        if i > 0:
-            pct_chg = ((close_price - prices[i - 1]) / prices[i - 1]) * 100
-            change_amount = close_price - prices[i - 1]
-        else:
-            pct_chg = 0
-            change_amount = 0
-
-        stock_data.append({
-            'timestamps': date,
-            'stock_code': stock_code,
-            'open': round(open_price, 2),
-            'close': round(close_price, 2),
-            'high': round(high_price, 2),
-            'low': round(low_price, 2),
-            'volume': volume,
-            'amount': round(amount, 2),
-            'amplitude': round(((high_price - low_price) / open_price) * 100, 2),
-            'pct_chg': round(pct_chg, 2),
-            'change_amount': round(change_amount, 2),
-            'turnover': round(np.random.uniform(3.0, 8.0), 2)
-        })
-
-    df = pd.DataFrame(stock_data)
-    print(f"✅ 已生成基于真实价格的备用数据 {len(df)} 条")
-    return df
-
-
-def save_all_history_stock_data(df, stock_code, save_dir):
-    """
-    保存股票数据到指定目录
-    """
-    if df is not None and not df.empty:
-        os.makedirs(save_dir, exist_ok=True)
-        csv_file = os.path.join(save_dir, f"{stock_code}_stock_data.csv")
-        df_reset = df.reset_index()
-        df_reset.to_csv(csv_file, encoding='utf-8-sig', index=False)
-        print(f"📁 股票数据已保存: {csv_file}")
-        return True
-    return False
-
-
-def get_stock_data(stock_code, data_dir):
-    """
-    获取股票数据，如果数据文件不存在则从API获取真实数据
-    """
-    csv_file_path = os.path.join(data_dir, f"{stock_code}_stock_data.csv")
-
-    if os.path.exists(csv_file_path):
-        print(f"📁 使用现有数据文件: {csv_file_path}")
-        return True, csv_file_path
-    else:
-        print(f"📡 数据文件不存在，从API获取真实数据...")
-        df = get_stock_data_with_retry_all_history(stock_code)
-
-        if df is not None and not df.empty:
-            save_all_history_stock_data(df, stock_code, data_dir)
-            return True, csv_file_path
-        else:
-            print(f"❌ 无法获取股票数据")
-            return False, None
-
-
-def prepare_stock_data(csv_file_path, stock_code, history_years=1):
-    """
-    准备股票数据，转换为Kronos模型需要的格式
-    """
-    print(f"正在加载和预处理股票 {stock_code} 数据...")
-
-    # 读取CSV文件
-    df = pd.read_csv(csv_file_path, encoding='utf-8-sig')
-
-    # 标准化列名
-    column_mapping = {
-        '日期': 'timestamps',
-        '开盘价': 'open',
-        '最高价': 'high',
-        '最低价': 'low',
-        '收盘价': 'close',
-        '成交量': 'volume',
-        '成交额': 'amount',
-        '开盘': 'open',
-        '收盘': 'close',
-        '最高': 'high',
-        '最低': 'low'
-    }
-
-    actual_mapping = {k: v for k, v in column_mapping.items() if k in df.columns}
-    df = df.rename(columns=actual_mapping)
-
-    # 确保时间戳列存在并转换为datetime格式
-    if 'timestamps' not in df.columns:
-        if df.index.name == '日期':
-            df = df.reset_index()
-            df = df.rename(columns={'日期': 'timestamps'})
-
-    df['timestamps'] = pd.to_datetime(df['timestamps'])
-    df = df.sort_values('timestamps').reset_index(drop=True)
-
-    # 根据历史年限筛选数据
-    if history_years > 0:
-        cutoff_date = datetime.now() - timedelta(days=history_years * 365)
-        original_count = len(df)
-        df = df[df['timestamps'] >= cutoff_date]
-        print(f"📅 使用最近 {history_years} 年数据: {len(df)} 条记录 (从 {original_count} 条中筛选)")
-
-    # 数据验证
-    print(f"🔍 数据验证 - 最近5个交易日收盘价:")
-    recent_prices = df[['timestamps', 'close']].tail()
-    for _, row in recent_prices.iterrows():
-        print(f"  {row['timestamps'].strftime('%Y-%m-%d')}: {row['close']:.2f}元")
-
-    current_price = df['close'].iloc[-1]
-    print(f"✅ 数据加载完成，共 {len(df)} 条记录")
-    print(f"时间范围: {df['timestamps'].min()} 到 {df['timestamps'].max()}")
-    print(f"价格范围: {df['close'].min():.2f} - {df['close'].max():.2f}")
-    print(f"当前价格: {current_price:.2f}元")
-
-    return df
-
-
-def calculate_prediction_parameters(df, target_days=60):
-    """
-    根据目标预测天数计算合适的参数
-    """
-    # 计算平均交易日数量
-    total_days = (df['timestamps'].max() - df['timestamps'].min()).days
-    trading_days = len(df)
-    trading_ratio = trading_days / total_days if total_days > 0 else 0.7
-
-    # 计算目标预测的交易日数量
-    pred_trading_days = int(target_days * trading_ratio)
-
-    # 设置回看期数
-    max_lookback = int(len(df) * 0.7)
-    lookback = min(pred_trading_days * 3, max_lookback, len(df) - pred_trading_days)
-    pred_len = min(pred_trading_days, len(df) - lookback)
-
-    # 确保参数在合理范围内
-    lookback = max(100, min(lookback, 400))
-    pred_len = max(20, min(pred_len, 120))
-
-    print(f"📊 参数计算:")
-    print(f"  目标预测天数: {target_days} 天（自然日）")
-    print(f"  预计交易日数量: {pred_trading_days} 天")
-    print(f"  回看期数 (lookback): {lookback}")
-    print(f"  预测期数 (pred_len): {pred_len}")
-
-    return lookback, pred_len
-
-
-def generate_trading_dates_only(last_date, pred_len):
-    """
-    🎯 修复版：只生成交易日，排除周末和法定节假日
-    """
-    # 2025年法定节假日安排（修正版）
-    holidays_2025 = [
-        '2025-01-01',  # 元旦
-        '2025-01-27', '2025-01-28', '2025-01-29', '2025-01-30', '2025-01-31', '2025-02-01', '2025-02-02',  # 春节
-        '2025-04-04', '2025-04-05', '2025-04-06',  # 清明
-        '2025-05-01', '2025-05-02', '2025-05-03',  # 劳动节
-        '2025-06-08', '2025-06-09', '2025-06-10',  # 端午
-        '2025-10-01', '2025-10-02', '2025-10-03', '2025-10-04', '2025-10-05', '2025-10-06', '2025-10-07',  # 国庆节
-    ]
-
-    holidays = [datetime.strptime(date, '%Y-%m-%d').date() for date in holidays_2025]
-
-    trading_dates = []
-    current_date = last_date + timedelta(days=1)
-
-    while len(trading_dates) < pred_len:
-        # 排除周末和节假日
-        if current_date.weekday() < 5 and current_date.date() not in holidays:
-            trading_dates.append(current_date)
-        current_date += timedelta(days=1)
-
-    print(f"📅 生成的纯交易日: 共 {len(trading_dates)} 天")
-    if trading_dates:
-        print(f"   起始: {trading_dates[0].strftime('%Y-%m-%d')}")
-        print(f"   结束: {trading_dates[-1].strftime('%Y-%m-%d')}")
-
-    return trading_dates
-
-
-def calculate_optimal_interval(min_val, max_val):
-    """
-    计算最优的Y轴刻度间隔
-    """
-    range_val = max_val - min_val
-    if range_val <= 0:
-        return 1.0
-
-    if range_val < 1:
-        interval = 0.1
-    elif range_val < 5:
-        interval = 0.5
-    elif range_val < 10:
-        interval = 1.0
-    elif range_val < 20:
-        interval = 2.0
-    elif range_val < 50:
-        interval = 5.0
-    elif range_val < 100:
-        interval = 10.0
-    elif range_val < 200:
-        interval = 20.0
-    elif range_val < 500:
-        interval = 50.0
-    else:
-        interval = 100.0
-
-    return interval
-
-
-# ==================== 增强版市场因素分析器 ====================
-class EnhancedMarketFactorAnalyzer:
-    """增强版市场因素分析器 - 整合更多维度的市场因素"""
-
-    def __init__(self):
-        self.market_data = {}
-        self.sector_data = {}
-        self.macro_factors = {}
-        self.policy_factors = {}
-
-    def analyze_market_trend(self, index_codes=["000001", "399001"]):
-        """
-        分析大盘趋势 - 多指数综合分析
-        """
-        try:
-            print(f"📊 综合分析大盘趋势...")
-
-            market_analysis = {}
-
-            for index_code in index_codes:
-                index_name = "上证指数" if index_code == "000001" else "深证成指"
-                print(f"  分析{index_name}({index_code})...")
-
-                # 获取指数数据
-                index_df = ak.stock_zh_index_hist(symbol=index_code, period="daily")
-
-                if index_df is None or index_df.empty:
-                    print(f"  ❌ 无法获取{index_name}数据")
-                    continue
-
-                # 重命名列
-                index_df = index_df.rename(columns={
-                    '日期': 'date', '收盘': 'close', '开盘': 'open',
-                    '最高': 'high', '最低': 'low', '成交量': 'volume'
-                })
-                index_df['date'] = pd.to_datetime(index_df['date'])
-                index_df = index_df.sort_values('date').reset_index(drop=True)
-
-                # 计算技术指标
-                index_df['ma5'] = index_df['close'].rolling(5).mean()
-                index_df['ma20'] = index_df['close'].rolling(20).mean()
-                index_df['ma60'] = index_df['close'].rolling(60).mean()
-                index_df['vol_ma5'] = index_df['volume'].rolling(5).mean()
-
-                # 技术分析
-                current_data = index_df.iloc[-1]
-                prev_data = index_df.iloc[-2]
-
-                # 均线多头排列判断
-                ma_condition = (current_data['ma5'] > current_data['ma20'] > current_data['ma60'])
-
-                # 价格站在20日均线以上
-                price_above_ma20 = current_data['close'] > current_data['ma20']
-
-                # 成交量配合
-                volume_condition = current_data['volume'] > current_data['vol_ma5'] * 0.8
-
-                # 趋势强度
-                trend_strength = self._calculate_trend_strength(index_df)
-
-                is_main_uptrend = ma_condition and price_above_ma20 and trend_strength > 0.6
-
-                market_analysis[index_name] = {
-                    'is_main_uptrend': is_main_uptrend,
-                    'trend_strength': trend_strength,
-                    'current_close': current_data['close'],
-                    'price_change_pct': ((current_data['close'] - prev_data['close']) / prev_data['close']) * 100,
-                    'market_status': '主升浪' if is_main_uptrend else '震荡调整'
-                }
-
-            # 综合判断
-            if market_analysis:
-                avg_trend_strength = np.mean([data['trend_strength'] for data in market_analysis.values()])
-                uptrend_count = sum(1 for data in market_analysis.values() if data['is_main_uptrend'])
-                overall_uptrend = uptrend_count >= len(market_analysis) * 0.5
-
-                final_analysis = {
-                    'overall_is_main_uptrend': overall_uptrend,
-                    'overall_trend_strength': avg_trend_strength,
-                    'detailed_analysis': market_analysis,
-                    'market_status': '主升浪' if overall_uptrend else '震荡调整'
-                }
-
-                print(f"✅ 大盘分析完成: {final_analysis['market_status']}, 综合趋势强度: {avg_trend_strength:.2f}")
-                return final_analysis
-
-            return self._get_default_market_analysis()
-
-        except Exception as e:
-            print(f"❌ 大盘分析错误: {e}")
-            return self._get_default_market_analysis()
-
-    def analyze_sector_resonance(self, stock_code):
-        """
-        分析板块共振效应 - 增强版行业分析
-        """
-        try:
-            print(f"🔄 分析板块共振效应...")
-
-            # 获取股票所属行业和概念
-            industry = "未知"
-            concepts = []
-
-            try:
-                stock_info = ak.stock_individual_info_em(symbol=stock_code)
-                if not stock_info.empty and 'value' in stock_info.columns:
-                    industry_row = stock_info[stock_info['item'] == '行业']
-                    if not industry_row.empty:
-                        industry = industry_row['value'].iloc[0]
-            except:
-                pass
-
-            # 热门板块和概念映射
-            hot_sectors = {
-                '机器人': {'momentum': 0.85, 'limit_up_stocks': 18, 'active': True,
-                           'description': '人形机器人、工业自动化'},
-                '半导体': {'momentum': 0.8, 'limit_up_stocks': 15, 'active': True, 'description': '芯片国产替代'},
-                '人工智能': {'momentum': 0.75, 'limit_up_stocks': 12, 'active': True, 'description': 'AI大模型、算力'},
-                '低空经济': {'momentum': 0.7, 'limit_up_stocks': 10, 'active': True, 'description': '无人机、eVTOL'},
-                '新能源': {'momentum': 0.6, 'limit_up_stocks': 8, 'active': True, 'description': '光伏、储能'},
-                '医药': {'momentum': 0.5, 'limit_up_stocks': 5, 'active': False, 'description': '创新药'}
-            }
-
-            # 判断当前股票所属热门板块
-            matched_sectors = []
-            for sector, data in hot_sectors.items():
-                if (sector in industry or
-                        (stock_code == '600580' and sector in ['机器人', '低空经济']) or  # 卧龙电驱特殊处理
-                        (stock_code == '300207' and sector in ['新能源'])):
-                    matched_sectors.append({
-                        'sector': sector,
-                        'momentum': data['momentum'],
-                        'limit_up_stocks': data['limit_up_stocks'],
-                        'is_active': data['active'],
-                        'description': data['description']
-                    })
-
-            # 计算综合共振分数
-            if matched_sectors:
-                resonance_score = np.mean([sector['momentum'] for sector in matched_sectors])
-                is_sector_hot = any(sector['is_active'] for sector in matched_sectors)
-                main_sector = max(matched_sectors, key=lambda x: x['momentum'])
-            else:
-                resonance_score = 0.5
-                is_sector_hot = False
-                main_sector = {'sector': '传统行业', 'momentum': 0.5, 'description': '无热门概念'}
-
-            analysis = {
-                'industry': industry,
-                'matched_sectors': matched_sectors,
-                'main_sector': main_sector,
-                'is_sector_hot': is_sector_hot,
-                'resonance_score': resonance_score,
-                'sector_count': len(matched_sectors)
-            }
-
-            print(f"✅ 板块分析完成: {industry}, 匹配{len(matched_sectors)}个热门板块, 共振分数: {resonance_score:.2f}")
-            return analysis
-
-        except Exception as e:
-            print(f"❌ 板块分析错误: {e}")
-            return self._get_default_sector_analysis()
-
-    def analyze_macro_factors(self):
-        """
-        分析宏观因素 - 结合国内外政策
-        """
-        try:
-            print(f"🌍 分析宏观因素...")
-
-            # 美国降息周期分析 - 基于最新信息
-            us_rate_analysis = {
-                'current_rate': 4.25,  # 联邦基金利率目标区间4.00%-4.25%
-                'trend': '降息周期',
-                'recent_cut': '2025年9月降息25个基点',
-                'expected_cuts_2025': 2,  # 市场预期2025年还有两次降息
-                'expected_cuts_2026': 2,
-                'impact_on_emerging_markets': 'positive',
-                'usd_index_support': 95.0,  # 美元指数短期支撑位
-                'analysis': '美联储开启宽松周期，利好全球流动性'
-            }
-
-            # 国内政策因素 - 基于最新政策
-            domestic_policy = {
-                'monetary_policy': '稳健偏松',
-                'fiscal_policy': '积极财政',
-                'market_liquidity': '合理充裕',
-                'industrial_policy': '设备更新、以旧换新',  # 大规模设备更新政策
-                'employment_policy': '稳就业政策加力',  # 国务院稳就业政策
-                'analysis': '政策组合拳发力，经济稳中向好'
-            }
-
-            # 行业政策支持
-            industry_policy = {
-                'robot_policy': '机器人产业政策支持',
-                'chip_policy': '国产替代加速推进',
-                'AI_policy': '人工智能发展规划',
-                'low_altitude': '低空经济发展规划'
-            }
-
-            macro_analysis = {
-                'us_rate_cycle': us_rate_analysis,
-                'domestic_policy': domestic_policy,
-                'industry_policy': industry_policy,
-                'global_liquidity_outlook': '改善',
-                'overall_macro_score': 0.75  # 宏观环境整体偏积极
-            }
-
-            print(
-                f"✅ 宏观分析完成: 美国{us_rate_analysis['trend']}, 国内政策积极, 宏观评分: {macro_analysis['overall_macro_score']:.2f}")
-            return macro_analysis
-
-        except Exception as e:
-            print(f"❌ 宏观分析错误: {e}")
-            return self._get_default_macro_analysis()
-
-    def analyze_company_fundamentals(self, stock_code):
-        """
-        分析公司基本面 - 针对特定股票
-        """
-        try:
-            print(f"🏢 分析公司基本面...")
-
-            # 卧龙电驱特殊分析
-            if stock_code == '600580':
-                fundamentals = {
-                    'company_name': '卧龙电驱',
-                    'business_areas': ['工业电机', '机器人关键部件', '航空电机', '新能源汽车驱动'],
-                    'recent_developments': [
-                        '与智元机器人实现双向持股，推进具身智能机器人技术研发',
-                        '成立浙江龙飞电驱，专注航空电机业务',
-                        '发布AI外骨骼机器人及灵巧手',
-                        '布局高爆发关节模组、伺服驱动器等人形机器人关键部件'
-                    ],
-                    'growth_drivers': [
-                        '设备更新政策推动工业电机需求',
-                        '机器人产业快速发展',
-                        '低空经济政策支持',
-                        '出海战略加速'
-                    ],
-                    'risk_factors': [
-                        '机器人业务营收占比仅2.71%，占比较低',
-                        '工业需求景气度波动',
-                        '原料价格波动风险'
-                    ],
-                    'investment_rating': '积极关注',
-                    'fundamental_score': 0.7
-                }
-            else:
-                # 其他股票的基础分析
-                fundamentals = {
-                    'company_name': '未知',
-                    'business_areas': [],
-                    'recent_developments': [],
-                    'growth_drivers': [],
-                    'risk_factors': [],
-                    'investment_rating': '中性',
-                    'fundamental_score': 0.5
-                }
-
-            print(f"✅ 基本面分析完成: {fundamentals['company_name']}, 评分: {fundamentals['fundamental_score']:.2f}")
-            return fundamentals
-
-        except Exception as e:
-            print(f"❌ 基本面分析错误: {e}")
-            return self._get_default_fundamental_analysis()
-
-    def _calculate_trend_strength(self, df):
-        """计算趋势强度"""
-        if len(df) < 20:
-            return 0.5
-
-        ma_slope = (df['ma5'].iloc[-1] - df['ma5'].iloc[-20]) / df['ma5'].iloc[-20]
-        price_slope = (df['close'].iloc[-1] - df['close'].iloc[-20]) / df['close'].iloc[-20]
-
-        volume_trend = df['volume'].iloc[-5:].mean() / df['volume'].iloc[-10:-5].mean()
-
-        strength = (ma_slope * 0.4 + price_slope * 0.4 + min(volume_trend - 1, 0.2) * 0.2)
-        return max(0, min(1, strength * 10))
-
-    def _get_default_market_analysis(self):
-        return {
-            'overall_is_main_uptrend': False,
-            'overall_trend_strength': 0.5,
-            'market_status': '未知',
-            'detailed_analysis': {}
-        }
-
-    def _get_default_sector_analysis(self):
-        return {
-            'industry': '未知',
-            'matched_sectors': [],
-            'main_sector': {'sector': '未知', 'momentum': 0.5, 'description': ''},
-            'is_sector_hot': False,
-            'resonance_score': 0.5,
-            'sector_count': 0
-        }
-
-    def _get_default_macro_analysis(self):
-        return {
-            'us_rate_cycle': {'trend': '未知', 'expected_cuts_2025': 0},
-            'domestic_policy': {'monetary_policy': '中性'},
-            'overall_macro_score': 0.5
-        }
-
-    def _get_default_fundamental_analysis(self):
-        return {
-            'company_name': '未知',
-            'business_areas': [],
-            'recent_developments': [],
-            'growth_drivers': [],
-            'risk_factors': [],
-            'investment_rating': '中性',
-            'fundamental_score': 0.5
-        }
-
-
-# ==================== 优化的预测平滑函数 ====================
-def smooth_prediction_results(prediction_df, historical_df, smooth_factor=0.3):
-    """
-    🎯 优化预测结果的平滑处理，避免剧烈波动
-    """
-    print("🔄 应用预测结果平滑处理...")
-
-    smoothed_df = prediction_df.copy()
-
-    # 获取历史数据的趋势
-    recent_trend = calculate_recent_trend(historical_df)
-
-    # 对价格序列进行平滑
-    price_columns = ['close', 'open', 'high', 'low']
-    for col in price_columns:
-        if col in smoothed_df.columns:
-            original_values = smoothed_df[col].values
-
-            # 应用移动平均平滑
-            window_size = max(3, min(7, len(original_values) // 5))
-            smoothed_values = pd.Series(original_values).rolling(
-                window=window_size, center=True, min_periods=1
-            ).mean()
-
-            # 结合历史趋势进行微调
-            trend_adjusted = smoothed_values * (1 + recent_trend * smooth_factor)
-
-            smoothed_df[col] = trend_adjusted.values
-
-    # 对成交量进行合理调整
-    if 'volume' in smoothed_df.columns:
-        hist_volume_mean = historical_df['volume'].tail(20).mean()
-        current_volume = smoothed_df['volume'].values
-
-        # 保持成交量在合理范围内
-        volume_factor = 0.8 + 0.4 * np.random.random(len(current_volume))
-        adjusted_volume = current_volume * volume_factor
-
-        # 确保成交量不会异常波动
-        volume_std = historical_df['volume'].tail(50).std()
-        volume_min = hist_volume_mean * 0.3
-        volume_max = hist_volume_mean * 3.0
-
-        smoothed_df['volume'] = np.clip(adjusted_volume, volume_min, volume_max)
-
-    print("✅ 预测结果平滑完成")
-    return smoothed_df
-
-
-def calculate_recent_trend(historical_df, lookback_days=20):
-    """
-    计算近期价格趋势
-    """
-    if len(historical_df) < lookback_days:
-        lookback_days = len(historical_df)
-
-    recent_prices = historical_df['close'].tail(lookback_days).values
-    if len(recent_prices) < 2:
-        return 0
-
-    # 计算线性回归斜率作为趋势
-    x = np.arange(len(recent_prices))
-    slope = np.polyfit(x, recent_prices, 1)[0]
-
-    # 归一化为趋势强度 (-1 到 1)
-    price_range = np.ptp(recent_prices)
-    if price_range > 0:
-        trend_strength = slope / price_range * len(recent_prices)
-    else:
-        trend_strength = 0
-
-    return np.clip(trend_strength, -0.1, 0.1)  # 限制趋势强度
-
-
-def apply_post_holiday_adjustment(prediction_df, future_dates, holiday_periods):
-    """
-    🎯 修复版：应用节后调整，避免国庆后异常下跌
-    """
-    print("🔄 应用节后日历效应调整...")
-
-    adjusted_df = prediction_df.copy()
-
-    for holiday in holiday_periods:
-        holiday_start = pd.Timestamp(holiday['start'])
-        holiday_end = pd.Timestamp(holiday['end'])
-        adjustment_days = holiday['adjustment_days']
-        effect_strength = holiday['effect_strength']
-
-        # 计算调整期结束日期
-        adjustment_end = holiday_end + timedelta(days=adjustment_days)
-
-        # 找到在节后调整期内的日期索引
-        post_holiday_indices = []
-        for i, date in enumerate(future_dates):
-            if holiday_end <= date < adjustment_end:
-                post_holiday_indices.append(i)
-
-        # 应用节后效应调整
-        if post_holiday_indices:
-            for col in ['close', 'open', 'high', 'low']:
-                if col in adjusted_df.columns:
-                    for idx in post_holiday_indices:
-                        adjusted_df.iloc[idx][col] = adjusted_df.iloc[idx][col] * (1 + effect_strength)
-
-    print("✅ 节后调整完成")
-    return adjusted_df
-
-
-# ==================== 价格合理性检查函数 ====================
-def validate_prediction_results(historical_df, prediction_df, max_price_change=0.3):
-    """
-    🎯 验证预测结果的合理性，避免异常价格波动
-    """
-    print("🔍 验证预测结果合理性...")
-
-    validated_df = prediction_df.copy()
-    current_price = historical_df['close'].iloc[-1]
-
-    # 检查价格列的合理性
-    price_columns = ['close', 'open', 'high', 'low']
-
-    for col in price_columns:
-        if col in validated_df.columns:
-            # 计算最大允许的价格变化范围
-            max_allowed_change = current_price * max_price_change
-
-            # 检查每个预测价格
-            for i in range(len(validated_df)):
-                predicted_price = validated_df[col].iloc[i]
-
-                # 如果预测价格超出合理范围，进行修正
-                if abs(predicted_price - current_price) > max_allowed_change:
-                    # 基于历史波动率进行修正
-                    correction_factor = 0.8 + 0.4 * np.random.random()
-                    corrected_price = current_price * (1 + (predicted_price / current_price - 1) * correction_factor)
-                    validated_df.iloc[i][col] = corrected_price
-
-                    print(f"⚠️  修正异常{col}价格: {predicted_price:.2f} -> {corrected_price:.2f}")
-
-    print("✅ 预测结果验证完成")
-    return validated_df
-
-
-# ==================== GUI版本预测函数 ====================
-def run_comprehensive_prediction_gui(stock_code, stock_name, data_dir, pred_days, output_dir, history_years=1,
-                                     progress_callback=None, result_callback=None):
-    """
-    GUI版本的预测函数
-    """
-
-    def update_progress(message):
-        if progress_callback:
-            progress_callback(message)
-        print(message)
-
-    def update_result(message):
-        if result_callback:
-            result_callback(message)
-        print(message)
-
-    try:
-        # 初始化市场分析器
-        market_analyzer = EnhancedMarketFactorAnalyzer()
-
-        update_progress(f"🎯 开始 {stock_name}({stock_code}) 预测流程")
-        update_progress("=" * 50)
-
-        # 1. 获取数据
-        update_progress("\n步骤1: 获取股票数据...")
-        success, csv_file_path = get_stock_data(stock_code, data_dir)
-        if not success:
-            update_result("❌ 无法获取股票数据，预测终止")
-            return False, "无法获取股票数据"
-
-        # 2. 加载模型和分词器
-        update_progress("\n步骤2: 加载Kronos模型和分词器...")
-        try:
-            tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base")
-            model = Kronos.from_pretrained("NeoQuasar/Kronos-base")
-            update_progress("✅ 模型加载完成 - 使用Kronos-base模型")
-        except Exception as e:
-            error_msg = f"❌ 模型加载失败: {e}"
-            update_result(error_msg)
-            update_progress("⚠️ 预测功能不可用，请检查模型安装")
-            return False, error_msg
-
-        # 3. 实例化预测器
-        update_progress("步骤3: 初始化预测器...")
-        predictor = KronosPredictor(model, tokenizer, device="cuda:0", max_context=512)
-        update_progress("✅ 预测器初始化完成")
-
-        # 4. 准备数据
-        update_progress("步骤4: 准备股票数据...")
-        df = prepare_stock_data(csv_file_path, stock_code, history_years)
-
-        # 5. 计算预测参数
-        update_progress("步骤5: 计算预测参数...")
-        lookback, pred_len = calculate_prediction_parameters(df, target_days=pred_days)
-
-        if pred_len <= 0:
-            update_result("❌ 数据量不足，无法进行预测")
-            return False, "数据量不足"
-
-        update_progress(f"✅ 最终参数 - 回看期: {lookback}, 预测期: {pred_len}")
-
-        # 6. 准备输入数据
-        update_progress("步骤6: 准备输入数据...")
-        x_df = df.loc[-lookback:, ['open', 'high', 'low', 'close', 'volume', 'amount']].reset_index(drop=True)
-        x_timestamp = df.loc[-lookback:, 'timestamps'].reset_index(drop=True)
-
-        # 生成未来日期 - 🎯 修复：只生成交易日
-        last_historical_date = df['timestamps'].iloc[-1]
-        future_dates = generate_trading_dates_only(last_historical_date, pred_len)
-
-        if len(future_dates) < pred_len:
-            update_progress(f"⚠️ 警告：只生成了 {len(future_dates)} 个交易日，少于请求的 {pred_len} 天")
-            pred_len = len(future_dates)
-
-        update_progress(f"输入数据形状: {x_df.shape}")
-        update_progress(f"历史数据时间范围: {x_timestamp.iloc[0]} 到 {x_timestamp.iloc[-1]}")
-        if future_dates:
-            update_progress(f"预测时间范围: {future_dates[0]} 到 {future_dates[-1]}")
-
-        # 7. 执行基础预测
-        update_progress("步骤7: 执行基础价格预测...")
-        pred_df = predictor.predict(
-            df=x_df,
-            x_timestamp=x_timestamp,
-            y_timestamp=pd.Series(future_dates),
-            pred_len=pred_len,
-            T=1.0,
-            top_p=0.9,
-            sample_count=1,
-            verbose=True
-        )
-
-        update_progress("✅ 基础预测完成")
-
-        # 🎯 新增：对基础预测进行合理性检查
-        update_progress("步骤7.2: 验证预测结果合理性...")
-        historical_df_for_validation = df.loc[-lookback:].reset_index(drop=True)
-        validated_pred_df = validate_prediction_results(historical_df_for_validation, pred_df)
-
-        # 🎯 新增：对基础预测进行平滑处理
-        update_progress("步骤7.5: 对预测结果进行平滑优化...")
-        smoothed_pred_df = smooth_prediction_results(validated_pred_df, historical_df_for_validation)
-
-        # 🎯 修复：应用节后调整（特别是国庆节后）
-        holiday_periods = [
-            {
-                'start': '2025-10-01',
-                'end': '2025-10-09',  # 国庆后第一个交易日（10月9日周四）
-                'adjustment_days': 5,
-                'effect_strength': 0.03  # 节后通常有正面效应
-            }
-        ]
-
-        adjusted_pred_df = apply_post_holiday_adjustment(smoothed_pred_df, future_dates, holiday_periods)
-
-        # 8. 使用多维度市场因素增强预测
-        update_progress("步骤8: 应用多维度市场因素增强预测...")
-        enhanced_pred_df, enhancement_info = enhance_prediction_with_market_factors(
-            df.loc[-lookback:].reset_index(drop=True),
-            adjusted_pred_df,  # 使用平滑调整后的预测结果
-            stock_code,
-            market_analyzer
-        )
-
-        # 将增强预测结果添加到信息中
-        enhancement_info['enhanced_prediction'] = enhanced_pred_df
-
-        # 9. 创建综合市场分析报告
-        update_progress("步骤9: 创建市场分析报告...")
-        market_report = create_comprehensive_market_report(enhancement_info, output_dir, stock_code)
-
-        # 10. 生成预测图表
-        update_progress("步骤10: 生成预测图表...")
-        historical_df = df.loc[-lookback:].reset_index(drop=True)
-        chart_path = plot_optimized_prediction_gui(
-            historical_df, adjusted_pred_df, enhanced_pred_df, future_dates,
-            stock_code, stock_name, output_dir, enhancement_info
-        )
-
-        # 11. 生成预测报告
-        update_progress("步骤11: 生成预测报告...")
-        if len(enhanced_pred_df) > 0:
-            current_price = historical_df['close'].iloc[-1]
-            base_predicted_price = adjusted_pred_df['close'].iloc[-1] if len(adjusted_pred_df) > 0 else current_price
-            enhanced_predicted_price = enhanced_pred_df['close'].iloc[-1]
-
-            base_change_pct = (base_predicted_price / current_price - 1) * 100
-            enhanced_change_pct = (enhanced_predicted_price / current_price - 1) * 100
-
-            # 输出预测结果
-            update_result(f"\n📈 {stock_name}({stock_code}) 预测报告")
-            update_result("=" * 50)
-            update_result(f"当前价格: {current_price:.2f} 元")
-            update_result(f"平滑预测价格: {base_predicted_price:.2f} 元 ({base_change_pct:+.2f}%)")
-            update_result(f"增强预测价格: {enhanced_predicted_price:.2f} 元 ({enhanced_change_pct:+.2f}%)")
-            update_result(f"市场因素调整因子: {enhancement_info['adjustment_factor']:.4f}")
-            update_result(f"大盘状态: {enhancement_info['market_analysis']['market_status']}")
-            update_result(f"板块共振: {enhancement_info['sector_analysis']['main_sector']['sector']}")
-            update_result(f"宏观环境: 美国{enhancement_info['macro_analysis']['us_rate_cycle']['trend']}")
-            update_result(f"公司评级: {enhancement_info['fundamental_analysis']['investment_rating']}")
-
-            # 保存详细预测数据
-            prediction_details = pd.DataFrame({
-                '日期': future_dates,
-                '平滑预测收盘价': adjusted_pred_df['close'].values if len(
-                    adjusted_pred_df) > 0 else [current_price] * len(future_dates),
-                '增强预测收盘价': enhanced_pred_df['close'].values,
-                '预测成交量': enhanced_pred_df['volume'].values
-            })
-
-            prediction_file = os.path.join(output_dir, f'{stock_code}_comprehensive_predictions.csv')
-            prediction_details.to_csv(prediction_file, index=False, encoding='utf-8-sig')
-            update_progress(f"💾 详细预测数据已保存: {prediction_file}")
-
-        update_progress(f"\n🎉 {stock_name}({stock_code}) 预测完成!")
-        update_progress(f"📊 预测图表: {chart_path}")
-
-        return True, "预测完成"
-
-    except Exception as e:
-        error_msg = f"❌ 预测过程中出现错误: {e}"
-        update_result(error_msg)
-        import traceback
-        traceback.print_exc()
-        return False, error_msg
-
-
-def enhance_prediction_with_market_factors(historical_df, prediction_df, stock_code, market_analyzer):
-    """
-    使用市场因素增强预测结果
-    """
-    print("\n🎯 使用市场因素增强预测...")
-
-    # 获取各类市场分析
-    market_analysis = market_analyzer.analyze_market_trend()
-    sector_analysis = market_analyzer.analyze_sector_resonance(stock_code)
-    macro_analysis = market_analyzer.analyze_macro_factors()
-    fundamental_analysis = market_analyzer.analyze_company_fundamentals(stock_code)
-
-    # 计算综合调整因子
-    adjustment_factor = calculate_enhanced_adjustment_factor(
-        market_analysis, sector_analysis, macro_analysis, fundamental_analysis
-    )
-
-    print(f"📈 综合调整因子: {adjustment_factor:.4f}")
-
-    # 应用调整到预测结果
-    enhanced_prediction = prediction_df.copy()
-
-    # 对价格预测进行调整
-    price_columns = ['close', 'open', 'high', 'low']
-    for col in price_columns:
-        if col in enhanced_prediction.columns:
-            enhanced_prediction[col] = enhanced_prediction[col] * adjustment_factor
-
-    # 对成交量进行调整
-    if 'volume' in enhanced_prediction.columns:
-        volume_adjustment = 1 + (adjustment_factor - 1) * 0.3
-        enhanced_prediction['volume'] = enhanced_prediction['volume'] * volume_adjustment
-
-    return enhanced_prediction, {
-        'market_analysis': market_analysis,
-        'sector_analysis': sector_analysis,
-        'macro_analysis': macro_analysis,
-        'fundamental_analysis': fundamental_analysis,
-        'adjustment_factor': adjustment_factor
-    }
-
-
-def calculate_enhanced_adjustment_factor(market_analysis, sector_analysis, macro_analysis, fundamental_analysis):
-    """
-    计算基于多维度市场因素的调整因子
-    """
-    base_factor = 1.0
-
-    # 1. 大盘趋势影响 (权重25%)
-    if market_analysis['overall_is_main_uptrend']:
-        trend_strength = market_analysis['overall_trend_strength']
-        base_factor *= (1 + trend_strength * 0.08)
-    else:
-        trend_strength = market_analysis['overall_trend_strength']
-        base_factor *= (1 + (trend_strength - 0.5) * 0.04)
-
-    # 2. 板块共振影响 (权重25%)
-    resonance_score = sector_analysis['resonance_score']
-    sector_count = sector_analysis['sector_count']
-
-    if sector_analysis['is_sector_hot']:
-        base_factor *= (1 + resonance_score * 0.06 + min(sector_count * 0.01, 0.03))
-    else:
-        base_factor *= (1 + (resonance_score - 0.5) * 0.02)
-
-    # 3. 宏观因素影响 (权重20%)
-    macro_score = macro_analysis['overall_macro_score']
-    base_factor *= (1 + (macro_score - 0.5) * 0.06)
-
-    # 4. 美国降息周期特殊影响 (权重10%)
-    us_rate_trend = macro_analysis['us_rate_cycle']['trend']
-    if us_rate_trend == '降息周期':
-        expected_cuts = macro_analysis['us_rate_cycle']['expected_cuts_2025']
-        base_factor *= (1 + expected_cuts * 0.015)
-
-    # 5. 公司基本面影响 (权重20%)
-    fundamental_score = fundamental_analysis['fundamental_score']
-    base_factor *= (1 + (fundamental_score - 0.5) * 0.08)
-
-    # 🎯 限制调整幅度在更合理范围内 (0.9 ~ 1.1)，避免过度调整
-    return max(0.9, min(1.1, base_factor))
-
-
-def create_comprehensive_market_report(enhancement_info, output_dir, stock_code):
-    """
-    创建综合市场分析报告
-    """
-    report = {
-        'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-        'stock_code': stock_code,
-        'market_analysis': enhancement_info['market_analysis'],
-        'sector_analysis': enhancement_info['sector_analysis'],
-        'macro_analysis': enhancement_info['macro_analysis'],
-        'fundamental_analysis': enhancement_info['fundamental_analysis'],
-        'adjustment_factor': enhancement_info['adjustment_factor']
-    }
-
-    # 保存报告
-    report_file = os.path.join(output_dir, f'{stock_code}_comprehensive_analysis_report.json')
-    with open(report_file, 'w', encoding='utf-8') as f:
-        json.dump(report, f, ensure_ascii=False, indent=2)
-
-    print(f"📋 综合分析报告已保存: {report_file}")
-    return report
-
-
-def plot_optimized_prediction_gui(historical_df, base_pred_df, enhanced_pred_df, future_trading_dates,
-                                  stock_code, stock_name, output_dir, enhancement_info=None):
-    """
-    🎯 优化版：清晰显示每个交易日的预测图表
-    """
-    ensure_output_directory(output_dir)
-
-    # 设置配色
-    colors = {
-        'historical': '#1f77b4',
-        'prediction': '#ff7f0e',
-        'enhanced': '#2ca02c',
-        'background': '#f8f9fa',
-        'grid': '#e9ecef'
-    }
-
-    # 创建图表
-    fig, ((ax1, ax2), (ax3, ax4)) = plt.subplots(2, 2, figsize=(16, 12))
-    fig.suptitle(f'{stock_name}({stock_code}) - 优化版交易日预测图表', fontsize=16, fontweight='bold')
-
-    # 设置背景色
-    fig.patch.set_facecolor('white')
-    for ax in [ax1, ax2, ax3, ax4]:
-        ax.set_facecolor(colors['background'])
-
-    # 🎯 优化1: 使用实际日期作为x轴，但只显示交易日
-    all_dates = list(historical_df['timestamps']) + future_trading_dates
-
-    # 1. 主价格图表
-    current_price = historical_df['close'].iloc[-1]
-
-    # 绘制历史价格
-    ax1.plot(historical_df['timestamps'], historical_df['close'],
-             color=colors['historical'], linewidth=2.5, label='历史价格')
-
-    # 绘制预测价格
-    if len(future_trading_dates) > 0:
-        # 绘制基础预测
-        ax1.plot(future_trading_dates, base_pred_df['close'],
-                 color=colors['prediction'], linewidth=2, label='平滑预测', linestyle='--')
-
-        # 绘制增强预测
-        ax1.plot(future_trading_dates, enhanced_pred_df['close'],
-                 color=colors['enhanced'], linewidth=2.5, label='增强预测')
-
-        # 🎯 修复：使用更安全的关键日期标记
-        mark_key_dates_safe(ax1, future_trading_dates, enhanced_pred_df)
-
-    ax1.set_ylabel('收盘价 (元)', fontsize=12, fontweight='bold')
-    ax1.legend(loc='upper left', fontsize=10)
-    ax1.grid(True, color=colors['grid'], alpha=0.7)
-    ax1.set_title(f'价格走势预测 - 当前价: {current_price:.2f}元', fontweight='bold', fontsize=13)
-
-    # 🎯 优化2: 使用每周标记，避免过于密集
-    ax1.xaxis.set_major_formatter(mdates.DateFormatter('%m-%d'))
-    ax1.xaxis.set_major_locator(mdates.WeekdayLocator(byweekday=mdates.MO, interval=2))  # 每两周一个标记
-    plt.setp(ax1.xaxis.get_majorticklabels(), rotation=45, fontsize=9)
-
-    # 2. 成交量图表
-    ax2.bar(historical_df['timestamps'], historical_df['volume'],
-            alpha=0.6, color=colors['historical'], label='历史成交量')
-
-    if len(future_trading_dates) > 0:
-        ax2.bar(future_trading_dates, enhanced_pred_df['volume'],
-                alpha=0.6, color=colors['enhanced'], label='预测成交量')
-
-    ax2.set_ylabel('成交量', fontsize=12, fontweight='bold')
-    ax2.legend(loc='upper left', fontsize=10)
-    ax2.grid(True, color=colors['grid'], alpha=0.7)
-    ax2.set_title('成交量预测', fontweight='bold', fontsize=13)
-    ax2.xaxis.set_major_formatter(mdates.DateFormatter('%m-%d'))
-    ax2.xaxis.set_major_locator(mdates.WeekdayLocator(byweekday=mdates.MO, interval=2))
-    plt.setp(ax2.xaxis.get_majorticklabels(), rotation=45, fontsize=9)
-
-    # 3. 价格变化率图表
-    ax3.plot(historical_df['timestamps'], historical_df['close'].pct_change() * 100,
-             color=colors['historical'], linewidth=1.5, label='历史涨跌幅', alpha=0.7)
-
-    if len(future_trading_dates) > 0:
-        pred_returns = enhanced_pred_df['close'].pct_change() * 100
-        ax3.plot(future_trading_dates, pred_returns,
-                 color=colors['enhanced'], linewidth=2, label='预测涨跌幅')
-
-        # 添加零线参考
-        ax3.axhline(y=0, color='red', linestyle='-', alpha=0.3, linewidth=1)
-
-    ax3.set_ylabel('日涨跌幅 (%)', fontsize=12, fontweight='bold')
-    ax3.legend(loc='upper left', fontsize=10)
-    ax3.grid(True, color=colors['grid'], alpha=0.7)
-    ax3.set_title('价格变化率分析', fontweight='bold', fontsize=13)
-    ax3.xaxis.set_major_formatter(mdates.DateFormatter('%m-%d'))
-    ax3.xaxis.set_major_locator(mdates.WeekdayLocator(byweekday=mdates.MO, interval=2))
-    plt.setp(ax3.xaxis.get_majorticklabels(), rotation=45, fontsize=9)
-
-    # 4. 市场因素分析
-    if enhancement_info:
-        factors = ['大盘趋势', '板块共振', '宏观环境', '美国降息', '基本面']
-        scores = [
-            enhancement_info['market_analysis']['overall_trend_strength'],
-            enhancement_info['sector_analysis']['resonance_score'],
-            enhancement_info['macro_analysis']['overall_macro_score'],
-            0.7 if enhancement_info['macro_analysis']['us_rate_cycle']['trend'] == '降息周期' else 0.3,
-            enhancement_info['fundamental_analysis']['fundamental_score']
-        ]
-
-        colors_bars = [colors['historical'], colors['prediction'], colors['enhanced'], '#f39c12', '#9b59b6']
-
-        bars = ax4.bar(factors, scores, color=colors_bars, alpha=0.8, edgecolor='black', linewidth=1)
-        ax4.set_ylim(0, 1)
-        ax4.set_ylabel('评分', fontsize=12, fontweight='bold')
-        ax4.set_title('市场因素评分分析', fontweight='bold', fontsize=13)
-        ax4.grid(True, alpha=0.3, axis='y')
-
-        # 在柱状图上显示具体数值
-        for i, (bar, score) in enumerate(zip(bars, scores)):
-            height = bar.get_height()
-            ax4.text(bar.get_x() + bar.get_width() / 2., height + 0.02,
-                     f'{score:.2f}', ha='center', va='bottom', fontsize=10, fontweight='bold')
-
-        # 添加平均线
-        avg_score = np.mean(scores)
-        ax4.axhline(y=avg_score, color='red', linestyle='--', alpha=0.7,
-                    label=f'平均分: {avg_score:.2f}')
-        ax4.legend(loc='upper right', fontsize=9)
-
-    plt.tight_layout()
-
-    # 保存图片
-    chart_filename = os.path.join(output_dir, f'{stock_code}_optimized_prediction.png')
-    plt.savefig(chart_filename, dpi=300, bbox_inches='tight', facecolor='white')
-    plt.close()
-
-    print(f"📊 优化版预测图表已保存: {chart_filename}")
-    return chart_filename
-
-
-def mark_key_dates_safe(ax, future_dates, pred_df):
-    """
-    🎯 安全版：标记关键日期和价格点，避免类型错误
-    """
-    if len(future_dates) == 0 or len(pred_df) == 0:
-        return
-
-    try:
-        # 重置索引确保使用整数索引
-        pred_df_reset = pred_df.reset_index(drop=True)
-
-        # 获取最高点和最低点的整数索引
-        if hasattr(pred_df_reset['close'], 'idxmax'):
-            max_idx = pred_df_reset['close'].idxmax()
-            min_idx = pred_df_reset['close'].idxmin()
-        else:
-            # 备用方法
-            max_idx = np.argmax(pred_df_reset['close'].values)
-            min_idx = np.argmin(pred_df_reset['close'].values)
-
-        # 确保索引在有效范围内
-        max_idx = min(int(max_idx), len(future_dates) - 1)
-        min_idx = min(int(min_idx), len(future_dates) - 1)
-
-        # 标记最高点
-        if 0 <= max_idx < len(future_dates):
-            max_price = pred_df_reset['close'].iloc[max_idx]
-            ax.plot(future_dates[max_idx], max_price,
-                    'v', color='red', markersize=8, label=f'最高点: {max_price:.2f}')
-
-        # 标记最低点
-        if 0 <= min_idx < len(future_dates):
-            min_price = pred_df_reset['close'].iloc[min_idx]
-            ax.plot(future_dates[min_idx], min_price,
-                    '^', color='green', markersize=8, label=f'最低点: {min_price:.2f}')
-
-        # 标记预测结束点
-        if len(future_dates) > 0:
-            final_price = pred_df_reset['close'].iloc[-1]
-            ax.plot(future_dates[-1], final_price,
-                    's', color='blue', markersize=6, label=f'最终预测: {final_price:.2f}')
-
-    except Exception as e:
-        print(f"⚠️ 标记关键日期时出现错误: {e}")
-        # 如果出错，跳过标记但不影响整体流程
-
-
-# ==================== 主函数 ====================
-def main():
-    """主函数：启动GUI界面"""
-    root = tk.Tk()
-    app = StockPredictorGUI(root)
-    root.mainloop()
-
-
-if __name__ == "__main__":
-    main()
-
-
-================================================================================
-FILE: Kronos-master\examples\prediction_wo_vol_example.py
-SIZE: 1918
-SHA256: C388097DAE8AF34014FD7006D4B7CD69B7657937B0FD2833E2AE0557404CFE10
-================================================================================
-import pandas as pd
-import matplotlib.pyplot as plt
-import sys
-sys.path.append("../")
-from model import Kronos, KronosTokenizer, KronosPredictor
-
-
-def plot_prediction(kline_df, pred_df):
-    pred_df.index = kline_df.index[-pred_df.shape[0]:]
-    sr_close = kline_df['close']
-    sr_pred_close = pred_df['close']
-    sr_close.name = 'Ground Truth'
-    sr_pred_close.name = "Prediction"
-
-    close_df = pd.concat([sr_close, sr_pred_close], axis=1)
-
-    fig, ax = plt.subplots(1, 1, figsize=(8, 4))
-
-    ax.plot(close_df['Ground Truth'], label='Ground Truth', color='blue', linewidth=1.5)
-    ax.plot(close_df['Prediction'], label='Prediction', color='red', linewidth=1.5)
-    ax.set_ylabel('Close Price', fontsize=14)
-    ax.legend(loc='lower left', fontsize=12)
-    ax.grid(True)
-
-    plt.tight_layout()
-    plt.show()
-
-
-# 1. Load Model and Tokenizer
-tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base")
-model = Kronos.from_pretrained("NeoQuasar/Kronos-small")
-
-# 2. Instantiate Predictor
-predictor = KronosPredictor(model, tokenizer, device="cuda:0", max_context=512)
-
-# 3. Prepare Data
-df = pd.read_csv("./data/XSHG_5min_600977.csv")
-df['timestamps'] = pd.to_datetime(df['timestamps'])
-
-lookback = 400
-pred_len = 120
-
-x_df = df.loc[:lookback-1, ['open', 'high', 'low', 'close']]
-x_timestamp = df.loc[:lookback-1, 'timestamps']
-y_timestamp = df.loc[lookback:lookback+pred_len-1, 'timestamps']
-
-# 4. Make Prediction
-pred_df = predictor.predict(
-    df=x_df,
-    x_timestamp=x_timestamp,
-    y_timestamp=y_timestamp,
-    pred_len=pred_len,
-    T=1.0,
-    top_p=0.9,
-    sample_count=1,
-    verbose=True
-)
-
-# 5. Visualize Results
-print("Forecasted Data Head:")
-print(pred_df.head())
-
-# Combine historical and forecasted data for plotting
-kline_df = df.loc[:lookback+pred_len-1]
-
-# visualize
-plot_prediction(kline_df, pred_df)
-
-
-
-
-================================================================================
-FILE: Kronos-master\examples\run_backtest_kronos.py
-SIZE: 16811
-SHA256: 3BB7865D4B9F87CCE16FE6A4BE7D660F51176AC6A635139A3110089836F0AA83
-================================================================================
-# run_backtest.py
-import pandas as pd
-import numpy as np
-import matplotlib.pyplot as plt
-import os
-from datetime import datetime, timedelta
-import warnings
-
-warnings.filterwarnings('ignore')
-
-# 设置中文字体
-plt.rcParams['font.sans-serif'] = ['SimHei']
-plt.rcParams['axes.unicode_minus'] = False
-
-
-class KronosBacktester:
-    """
-    Kronos模型回测类
-    """
-
-    def __init__(self, data_dir, model_dir, initial_capital=100000):
-        """
-        初始化回测器
-
-        参数:
-        data_dir: 数据目录
-        model_dir: 模型预测结果目录
-        initial_capital: 初始资金
-        """
-        self.data_dir = data_dir
-        self.model_dir = model_dir
-        self.initial_capital = initial_capital
-        self.results = {}
-
-    def load_historical_data(self, stock_code):
-        """
-        加载历史数据
-        """
-        csv_file = os.path.join(self.data_dir, f"{stock_code}_stock_data.csv")
-        if not os.path.exists(csv_file):
-            raise FileNotFoundError(f"数据文件不存在: {csv_file}")
-
-        df = pd.read_csv(csv_file, encoding='utf-8-sig')
-
-        # 检查列名并标准化
-        column_mapping = {
-            '日期': 'date',
-            '开盘价': 'open',
-            '最高价': 'high',
-            '最低价': 'low',
-            '收盘价': 'close',
-            '成交量': 'volume',
-            '成交额': 'amount'
-        }
-
-        # 重命名列
-        for old_col, new_col in column_mapping.items():
-            if old_col in df.columns:
-                df = df.rename(columns={old_col: new_col})
-
-        df['date'] = pd.to_datetime(df['date'])
-        df.set_index('date', inplace=True)
-        df = df.sort_index()
-
-        print(f"✅ 加载历史数据: {len(df)} 条记录")
-        print(f"时间范围: {df.index.min()} 到 {df.index.max()}")
-
-        return df
-
-    def load_predictions(self, stock_code):
-        """
-        加载模型预测结果
-        """
-        # 尝试不同的预测文件命名
-        pred_files = [
-            os.path.join(self.model_dir, f"{stock_code}_kronos_predictions.csv"),
-            os.path.join(self.model_dir, f"{stock_code}_detailed_predictions.csv"),
-            os.path.join(self.model_dir, f"{stock_code}_predictions.csv")
-        ]
-
-        pred_df = None
-        for pred_file in pred_files:
-            if os.path.exists(pred_file):
-                pred_df = pd.read_csv(pred_file, encoding='utf-8-sig')
-                print(f"✅ 找到预测文件: {pred_file}")
-                break
-
-        if pred_df is None:
-            raise FileNotFoundError(f"未找到预测文件，请检查目录: {self.model_dir}")
-
-        # 标准化列名
-        column_mapping = {
-            '日期': 'date',
-            '预测收盘价': 'predicted_close',
-            '收盘价': 'predicted_close',
-            '预测成交量': 'predicted_volume',
-            '成交量': 'predicted_volume'
-        }
-
-        for old_col, new_col in column_mapping.items():
-            if old_col in pred_df.columns:
-                pred_df = pred_df.rename(columns={old_col: new_col})
-
-        pred_df['date'] = pd.to_datetime(pred_df['date'])
-        pred_df.set_index('date', inplace=True)
-        pred_df = pred_df.sort_index()
-
-        print(f"✅ 加载预测数据: {len(pred_df)} 条记录")
-        print(f"预测时间范围: {pred_df.index.min()} 到 {pred_df.index.max()}")
-
-        return pred_df
-
-    def align_data(self, hist_df, pred_df):
-        """
-        对齐历史数据和预测数据的时间范围
-        """
-        # 找到历史数据的最后日期
-        last_hist_date = hist_df.index.max()
-
-        # 筛选预测数据，从历史数据结束后开始
-        pred_df_aligned = pred_df[pred_df.index > last_hist_date]
-
-        if len(pred_df_aligned) == 0:
-            # 如果没有未来的预测数据，使用所有预测数据
-            pred_df_aligned = pred_df.copy()
-            print("⚠️ 警告：预测数据没有未来的日期，使用所有预测数据")
-
-        print(f"✅ 数据对齐: 历史数据结束于 {last_hist_date}, 预测数据从 {pred_df_aligned.index.min()} 开始")
-
-        return pred_df_aligned
-
-    def calculate_trading_signals(self, hist_df, pred_df, threshold=0.02):
-        """
-        计算交易信号
-        """
-        # 对齐数据
-        pred_df = self.align_data(hist_df, pred_df)
-
-        # 合并历史数据和预测数据
-        combined = pd.concat([
-            hist_df[['close']].rename(columns={'close': 'actual'}),
-            pred_df[['predicted_close']].rename(columns={'predicted_close': 'predicted'})
-        ], axis=1)
-
-        # 计算预测收益率
-        combined['pred_return'] = combined['predicted'].pct_change()
-
-        # 生成交易信号
-        combined['signal'] = 0
-        combined['signal'] = np.where(combined['pred_return'] > threshold, 1,  # 买入信号
-                                      np.where(combined['pred_return'] < -threshold, -1, 0))  # 卖出信号
-
-        # 过滤信号：避免频繁交易
-        combined['position'] = combined['signal'].replace(to_replace=0, method='ffill').fillna(0)
-
-        return combined
-
-    def run_backtest(self, combined_df):
-        """
-        运行回测
-        """
-        # 初始化资金和持仓
-        capital = self.initial_capital
-        position = 0
-        trades = []
-
-        # 回测记录
-        backtest_results = pd.DataFrame(index=combined_df.index)
-        backtest_results['capital'] = capital
-        backtest_results['position'] = 0
-        backtest_results['returns'] = 0.0
-        backtest_results['price'] = combined_df['actual'].combine_first(combined_df['predicted'])
-
-        for i, (date, row) in enumerate(combined_df.iterrows()):
-            current_price = row['actual'] if not pd.isna(row['actual']) else row['predicted']
-            signal = row['position']
-
-            # 跳过无效价格
-            if pd.isna(current_price):
-                continue
-
-            # 执行交易
-            if i > 0:  # 从第二天开始
-                prev_position = backtest_results['position'].iloc[i - 1] if i > 0 else 0
-
-                # 平仓信号
-                if prev_position != 0 and signal == 0:
-                    # 平仓
-                    capital = position * current_price
-                    position = 0
-                    trades.append({
-                        'date': date,
-                        'action': 'SELL',
-                        'price': current_price,
-                        'shares': prev_position,
-                        'capital': capital
-                    })
-
-                # 开仓信号
-                elif prev_position == 0 and signal != 0:
-                    # 计算可买股数（假设全仓交易）
-                    shares = int(capital / current_price)
-                    if shares > 0:
-                        position = shares * signal
-                        capital -= shares * current_price
-                        trades.append({
-                            'date': date,
-                            'action': 'BUY',
-                            'price': current_price,
-                            'shares': shares * signal,
-                            'capital': capital
-                        })
-
-            # 更新持仓市值
-            portfolio_value = capital + position * current_price
-
-            # 记录结果
-            backtest_results.loc[date, 'capital'] = portfolio_value
-            backtest_results.loc[date, 'position'] = position
-            backtest_results.loc[date, 'price'] = current_price
-
-            # 计算日收益率
-            if i > 0:
-                prev_value = backtest_results['capital'].iloc[i - 1]
-                if prev_value > 0:
-                    backtest_results.loc[date, 'returns'] = (portfolio_value - prev_value) / prev_value
-
-        return backtest_results, trades
-
-    def calculate_metrics(self, backtest_results, trades):
-        """
-        计算回测指标
-        """
-        returns = backtest_results['returns'].replace([np.inf, -np.inf], np.nan).dropna()
-
-        if len(returns) == 0:
-            return {
-                '总收益率': 0,
-                '年化收益率': 0,
-                '波动率': 0,
-                '夏普比率': 0,
-                '最大回撤': 0,
-                '胜率': 0,
-                '平均交易收益': 0,
-                '交易次数': 0,
-                '最终资金': self.initial_capital
-            }
-
-        total_return = (backtest_results['capital'].iloc[-1] - self.initial_capital) / self.initial_capital
-        annual_return = (1 + total_return) ** (252 / len(returns)) - 1
-
-        # 波动率
-        volatility = returns.std() * np.sqrt(252)
-
-        # 夏普比率（假设无风险利率为3%）
-        risk_free_rate = 0.03
-        sharpe_ratio = (annual_return - risk_free_rate) / volatility if volatility > 0 else 0
-
-        # 最大回撤
-        cumulative_returns = (1 + returns).cumprod()
-        peak = cumulative_returns.expanding().max()
-        drawdown = (cumulative_returns - peak) / peak
-        max_drawdown = drawdown.min()
-
-        # 交易统计
-        trade_returns = []
-        buy_trades = [t for t in trades if t['action'] == 'BUY']
-        sell_trades = [t for t in trades if t['action'] == 'SELL']
-
-        for i in range(min(len(buy_trades), len(sell_trades))):
-            buy = buy_trades[i]
-            sell = sell_trades[i]
-            trade_return = (sell['price'] - buy['price']) / buy['price']
-            trade_returns.append(trade_return)
-
-        win_rate = len([r for r in trade_returns if r > 0]) / len(trade_returns) if trade_returns else 0
-        avg_trade_return = np.mean(trade_returns) if trade_returns else 0
-
-        metrics = {
-            '总收益率': total_return,
-            '年化收益率': annual_return,
-            '波动率': volatility,
-            '夏普比率': sharpe_ratio,
-            '最大回撤': max_drawdown,
-            '胜率': win_rate,
-            '平均交易收益': avg_trade_return,
-            '交易次数': len(trades),
-            '最终资金': backtest_results['capital'].iloc[-1]
-        }
-
-        return metrics
-
-    def plot_backtest_results(self, backtest_results, metrics, stock_code, output_dir):
-        """
-        绘制回测结果图表
-        """
-        fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(15, 12))
-
-        # 1. 资金曲线
-        ax1.plot(backtest_results.index, backtest_results['capital'],
-                 linewidth=2, label='策略资金曲线', color='#1f77b4')
-        ax1.axhline(y=self.initial_capital, color='red', linestyle='--',
-                    label=f'初始资金 ({self.initial_capital:,.0f}元)')
-        ax1.set_ylabel('资金 (元)', fontsize=12)
-        ax1.legend()
-        ax1.grid(True, alpha=0.3)
-        ax1.set_title(f'{stock_code} Kronos模型回测结果', fontsize=14, fontweight='bold')
-
-        # 2. 收益率曲线
-        cumulative_returns = (1 + backtest_results['returns'].fillna(0)).cumprod()
-        ax2.plot(backtest_results.index, cumulative_returns,
-                 linewidth=2, label='策略累计收益', color='#2ca02c')
-
-        # 基准收益（买入持有）
-        price_returns = backtest_results['price'].pct_change().fillna(0)
-        benchmark_returns = (1 + price_returns).cumprod()
-        ax2.plot(backtest_results.index, benchmark_returns,
-                 linewidth=2, label='基准收益（买入持有）', color='#ff7f0e', alpha=0.7)
-
-        ax2.set_ylabel('累计收益', fontsize=12)
-        ax2.legend()
-        ax2.grid(True, alpha=0.3)
-
-        # 3. 回撤曲线
-        peak = cumulative_returns.expanding().max()
-        drawdown = (cumulative_returns - peak) / peak
-        ax3.fill_between(backtest_results.index, drawdown, 0,
-                         alpha=0.3, color='red', label='回撤')
-        ax3.set_ylabel('回撤', fontsize=12)
-        ax3.set_xlabel('日期', fontsize=12)
-        ax3.legend()
-        ax3.grid(True, alpha=0.3)
-
-        # 添加指标文本
-        metrics_text = (
-            f"总收益率: {metrics['总收益率']:.2%}\n"
-            f"年化收益率: {metrics['年化收益率']:.2%}\n"
-            f"夏普比率: {metrics['夏普比率']:.2f}\n"
-            f"最大回撤: {metrics['最大回撤']:.2%}\n"
-            f"胜率: {metrics['胜率']:.2%}\n"
-            f"交易次数: {metrics['交易次数']}\n"
-            f"最终资金: {metrics['最终资金']:,.0f}元"
-        )
-
-        ax1.text(0.02, 0.98, metrics_text, transform=ax1.transAxes, fontsize=10,
-                 verticalalignment='top', bbox=dict(boxstyle="round,pad=0.3",
-                                                    facecolor="lightyellow", alpha=0.8))
-
-        plt.tight_layout()
-
-        # 保存图表
-        os.makedirs(output_dir, exist_ok=True)
-        chart_file = os.path.join(output_dir, f'{stock_code}_backtest_results.png')
-        plt.savefig(chart_file, dpi=300, bbox_inches='tight')
-        print(f"📊 回测图表已保存: {chart_file}")
-
-        plt.show()
-
-    def run_complete_backtest(self, stock_code, output_dir, threshold=0.02):
-        """
-        运行完整的回测流程
-        """
-        print(f"🎯 开始 {stock_code} 回测分析")
-        print("=" * 50)
-
-        try:
-            # 1. 加载数据
-            print("步骤1: 加载历史数据和预测数据...")
-            hist_df = self.load_historical_data(stock_code)
-            pred_df = self.load_predictions(stock_code)
-
-            # 2. 计算交易信号
-            print("步骤2: 计算交易信号...")
-            combined_df = self.calculate_trading_signals(hist_df, pred_df, threshold)
-
-            # 3. 运行回测
-            print("步骤3: 运行回测...")
-            backtest_results, trades = self.run_backtest(combined_df)
-
-            # 4. 计算指标
-            print("步骤4: 计算回测指标...")
-            metrics = self.calculate_metrics(backtest_results, trades)
-
-            # 5. 绘制结果
-            print("步骤5: 生成回测图表...")
-            self.plot_backtest_results(backtest_results, metrics, stock_code, output_dir)
-
-            # 6. 打印详细报告
-            print("\n" + "=" * 70)
-            print(f"📊 {stock_code} 回测报告")
-            print("=" * 70)
-            for key, value in metrics.items():
-                if isinstance(value, float):
-                    if '率' in key or '收益' in key or '回撤' in key:
-                        print(f"  {key}: {value:.2%}")
-                    else:
-                        print(f"  {key}: {value:.2f}")
-                else:
-                    print(f"  {key}: {value}")
-
-            print(f"\n交易记录 (共{len(trades)}次交易):")
-            for i, trade in enumerate(trades[-10:], 1):  # 显示最后10次交易
-                print(f"  交易{i}: {trade['date'].strftime('%Y-%m-%d')} "
-                      f"{trade['action']} {abs(trade['shares'])}股 @ {trade['price']:.2f}元")
-
-            return metrics, backtest_results, trades
-
-        except Exception as e:
-            print(f"❌ 回测过程中出现错误: {e}")
-            import traceback
-            traceback.print_exc()
-            return None, None, None
-
-
-def main():
-    """
-    主函数：运行Kronos模型回测
-    """
-    # 配置参数
-    BACKTEST_CONFIG = {
-        "stock_code": "000831",  # 要回测的股票代码
-        "data_dir": r"D:\lianghuajiaoyi\Kronos\examples\data",  # 历史数据目录
-        "model_dir": r"D:\lianghuajiaoyi\Kronos\examples\yuce",  # 模型预测结果目录
-        "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\backtest",  # 回测结果输出目录
-        "initial_capital": 100000,  # 初始资金
-        "threshold": 0.02  # 交易阈值（2%）
-    }
-
-    print("🤖 Kronos模型回测系统")
-    print("=" * 50)
-    print(f"回测股票: {BACKTEST_CONFIG['stock_code']}")
-    print(f"初始资金: {BACKTEST_CONFIG['initial_capital']:,.0f}元")
-    print(f"交易阈值: {BACKTEST_CONFIG['threshold']:.1%}")
-    print()
-
-    # 创建回测器并运行
-    backtester = KronosBacktester(
-        data_dir=BACKTEST_CONFIG["data_dir"],
-        model_dir=BACKTEST_CONFIG["model_dir"],
-        initial_capital=BACKTEST_CONFIG["initial_capital"]
-    )
-
-    metrics, results, trades = backtester.run_complete_backtest(
-        stock_code=BACKTEST_CONFIG["stock_code"],
-        output_dir=BACKTEST_CONFIG["output_dir"],
-        threshold=BACKTEST_CONFIG["threshold"]
-    )
-
-    if metrics:
-        print(f"\n✅ {BACKTEST_CONFIG['stock_code']} 回测完成!")
-        print(f"📁 结果保存在: {BACKTEST_CONFIG['output_dir']}")
-
-
-if __name__ == "__main__":
-    main()
-
-
-================================================================================
-FILE: Kronos-master\examples\yuce\000021_comprehensive_analysis_report.json
-SIZE: 1793
-SHA256: 2766B78AB57A57BD2B8C3057C6397299B276F4E0145876909858CA68834E6759
-================================================================================
-{
-  "timestamp": "2025-10-10 16:09:38",
-  "stock_code": "000021",
-  "market_analysis": {
-    "overall_is_main_uptrend": false,
-    "overall_trend_strength": 0.5,
-    "market_status": "未知",
-    "detailed_analysis": {}
-  },
-  "sector_analysis": {
-    "industry": "消费电子",
-    "matched_sectors": [],
-    "main_sector": {
-      "sector": "传统行业",
-      "momentum": 0.5,
-      "description": "无热门概念"
-    },
-    "is_sector_hot": false,
-    "resonance_score": 0.5,
-    "sector_count": 0
-  },
-  "macro_analysis": {
-    "us_rate_cycle": {
-      "current_rate": 4.25,
-      "trend": "降息周期",
-      "recent_cut": "2025年9月降息25个基点",
-      "expected_cuts_2025": 2,
-      "expected_cuts_2026": 2,
-      "impact_on_emerging_markets": "positive",
-      "usd_index_support": 95.0,
-      "analysis": "美联储开启宽松周期，利好全球流动性"
-    },
-    "domestic_policy": {
-      "monetary_policy": "稳健偏松",
-      "fiscal_policy": "积极财政",
-      "market_liquidity": "合理充裕",
-      "industrial_policy": "设备更新、以旧换新",
-      "employment_policy": "稳就业政策加力",
-      "analysis": "政策组合拳发力，经济稳中向好"
-    },
-    "industry_policy": {
-      "robot_policy": "机器人产业政策支持",
-      "chip_policy": "国产替代加速推进",
-      "AI_policy": "人工智能发展规划",
-      "low_altitude": "低空经济发展规划"
-    },
-    "global_liquidity_outlook": "改善",
-    "overall_macro_score": 0.75
-  },
-  "fundamental_analysis": {
-    "company_name": "未知",
-    "business_areas": [],
-    "recent_developments": [],
-    "growth_drivers": [],
-    "risk_factors": [],
-    "investment_rating": "中性",
-    "fundamental_score": 0.5
-  },
-  "adjustment_factor": 1.04545
-}
-
-
-================================================================================
-FILE: Kronos-master\examples\yuce\002354_comprehensive_analysis_report.json
-SIZE: 1796
-SHA256: 37E98F985F88B75839097C48E5DB9F5065F9FCE9C77EF90B073C9FA64FC86704
-================================================================================
-{
-  "timestamp": "2025-10-01 01:55:50",
-  "stock_code": "002354",
-  "market_analysis": {
-    "overall_is_main_uptrend": false,
-    "overall_trend_strength": 0.5,
-    "market_status": "未知",
-    "detailed_analysis": {}
-  },
-  "sector_analysis": {
-    "industry": "互联网服务",
-    "matched_sectors": [],
-    "main_sector": {
-      "sector": "传统行业",
-      "momentum": 0.5,
-      "description": "无热门概念"
-    },
-    "is_sector_hot": false,
-    "resonance_score": 0.5,
-    "sector_count": 0
-  },
-  "macro_analysis": {
-    "us_rate_cycle": {
-      "current_rate": 4.25,
-      "trend": "降息周期",
-      "recent_cut": "2025年9月降息25个基点",
-      "expected_cuts_2025": 2,
-      "expected_cuts_2026": 2,
-      "impact_on_emerging_markets": "positive",
-      "usd_index_support": 95.0,
-      "analysis": "美联储开启宽松周期，利好全球流动性"
-    },
-    "domestic_policy": {
-      "monetary_policy": "稳健偏松",
-      "fiscal_policy": "积极财政",
-      "market_liquidity": "合理充裕",
-      "industrial_policy": "设备更新、以旧换新",
-      "employment_policy": "稳就业政策加力",
-      "analysis": "政策组合拳发力，经济稳中向好"
-    },
-    "industry_policy": {
-      "robot_policy": "机器人产业政策支持",
-      "chip_policy": "国产替代加速推进",
-      "AI_policy": "人工智能发展规划",
-      "low_altitude": "低空经济发展规划"
-    },
-    "global_liquidity_outlook": "改善",
-    "overall_macro_score": 0.75
-  },
-  "fundamental_analysis": {
-    "company_name": "未知",
-    "business_areas": [],
-    "recent_developments": [],
-    "growth_drivers": [],
-    "risk_factors": [],
-    "investment_rating": "中性",
-    "fundamental_score": 0.5
-  },
-  "adjustment_factor": 1.04545
-}
-
-
-================================================================================
-FILE: Kronos-master\examples\yuce\300207_comprehensive_analysis_report.json
-SIZE: 2022
-SHA256: 62F479820C239F01BE909A08E1CFFCBCDAA6441AE236E10413BD6D6696714AF6
-================================================================================
-{
-  "timestamp": "2025-10-01 01:54:37",
-  "stock_code": "300207",
-  "market_analysis": {
-    "overall_is_main_uptrend": false,
-    "overall_trend_strength": 0.5,
-    "market_status": "未知",
-    "detailed_analysis": {}
-  },
-  "sector_analysis": {
-    "industry": "电池",
-    "matched_sectors": [
-      {
-        "sector": "新能源",
-        "momentum": 0.6,
-        "limit_up_stocks": 8,
-        "is_active": true,
-        "description": "光伏、储能"
-      }
-    ],
-    "main_sector": {
-      "sector": "新能源",
-      "momentum": 0.6,
-      "limit_up_stocks": 8,
-      "is_active": true,
-      "description": "光伏、储能"
-    },
-    "is_sector_hot": true,
-    "resonance_score": 0.6,
-    "sector_count": 1
-  },
-  "macro_analysis": {
-    "us_rate_cycle": {
-      "current_rate": 4.25,
-      "trend": "降息周期",
-      "recent_cut": "2025年9月降息25个基点",
-      "expected_cuts_2025": 2,
-      "expected_cuts_2026": 2,
-      "impact_on_emerging_markets": "positive",
-      "usd_index_support": 95.0,
-      "analysis": "美联储开启宽松周期，利好全球流动性"
-    },
-    "domestic_policy": {
-      "monetary_policy": "稳健偏松",
-      "fiscal_policy": "积极财政",
-      "market_liquidity": "合理充裕",
-      "industrial_policy": "设备更新、以旧换新",
-      "employment_policy": "稳就业政策加力",
-      "analysis": "政策组合拳发力，经济稳中向好"
-    },
-    "industry_policy": {
-      "robot_policy": "机器人产业政策支持",
-      "chip_policy": "国产替代加速推进",
-      "AI_policy": "人工智能发展规划",
-      "low_altitude": "低空经济发展规划"
-    },
-    "global_liquidity_outlook": "改善",
-    "overall_macro_score": 0.75
-  },
-  "fundamental_analysis": {
-    "company_name": "未知",
-    "business_areas": [],
-    "recent_developments": [],
-    "growth_drivers": [],
-    "risk_factors": [],
-    "investment_rating": "中性",
-    "fundamental_score": 0.5
-  },
-  "adjustment_factor": 1.0935407000000001
-}
-
-
-================================================================================
-FILE: Kronos-master\examples\yuce\600580_comprehensive_analysis_report.json
-SIZE: 2937
-SHA256: 2578DDB7C39ADE879F277AD87070AE619CC4D0E3EEC7086279A2A2DF4E9225FF
-================================================================================
-{
-  "timestamp": "2025-10-01 01:53:45",
-  "stock_code": "600580",
-  "market_analysis": {
-    "overall_is_main_uptrend": false,
-    "overall_trend_strength": 0.5,
-    "market_status": "未知",
-    "detailed_analysis": {}
-  },
-  "sector_analysis": {
-    "industry": "电机",
-    "matched_sectors": [
-      {
-        "sector": "机器人",
-        "momentum": 0.85,
-        "limit_up_stocks": 18,
-        "is_active": true,
-        "description": "人形机器人、工业自动化"
-      },
-      {
-        "sector": "低空经济",
-        "momentum": 0.7,
-        "limit_up_stocks": 10,
-        "is_active": true,
-        "description": "无人机、eVTOL"
-      }
-    ],
-    "main_sector": {
-      "sector": "机器人",
-      "momentum": 0.85,
-      "limit_up_stocks": 18,
-      "is_active": true,
-      "description": "人形机器人、工业自动化"
-    },
-    "is_sector_hot": true,
-    "resonance_score": 0.7749999999999999,
-    "sector_count": 2
-  },
-  "macro_analysis": {
-    "us_rate_cycle": {
-      "current_rate": 4.25,
-      "trend": "降息周期",
-      "recent_cut": "2025年9月降息25个基点",
-      "expected_cuts_2025": 2,
-      "expected_cuts_2026": 2,
-      "impact_on_emerging_markets": "positive",
-      "usd_index_support": 95.0,
-      "analysis": "美联储开启宽松周期，利好全球流动性"
-    },
-    "domestic_policy": {
-      "monetary_policy": "稳健偏松",
-      "fiscal_policy": "积极财政",
-      "market_liquidity": "合理充裕",
-      "industrial_policy": "设备更新、以旧换新",
-      "employment_policy": "稳就业政策加力",
-      "analysis": "政策组合拳发力，经济稳中向好"
-    },
-    "industry_policy": {
-      "robot_policy": "机器人产业政策支持",
-      "chip_policy": "国产替代加速推进",
-      "AI_policy": "人工智能发展规划",
-      "low_altitude": "低空经济发展规划"
-    },
-    "global_liquidity_outlook": "改善",
-    "overall_macro_score": 0.75
-  },
-  "fundamental_analysis": {
-    "company_name": "卧龙电驱",
-    "business_areas": [
-      "工业电机",
-      "机器人关键部件",
-      "航空电机",
-      "新能源汽车驱动"
-    ],
-    "recent_developments": [
-      "与智元机器人实现双向持股，推进具身智能机器人技术研发",
-      "成立浙江龙飞电驱，专注航空电机业务",
-      "发布AI外骨骼机器人及灵巧手",
-      "布局高爆发关节模组、伺服驱动器等人形机器人关键部件"
-    ],
-    "growth_drivers": [
-      "设备更新政策推动工业电机需求",
-      "机器人产业快速发展",
-      "低空经济政策支持",
-      "出海战略加速"
-    ],
-    "risk_factors": [
-      "机器人业务营收占比仅2.71%，占比较低",
-      "工业需求景气度波动",
-      "原料价格波动风险"
-    ],
-    "investment_rating": "积极关注",
-    "fundamental_score": 0.7
-  },
-  "adjustment_factor": 1.1
-}
-
-
-================================================================================
-FILE: Kronos-master\examples\yuce\historical_backtest.py
-SIZE: 14807
-SHA256: 0F8DBD415B1621D844BCA702C73F42F3F482CE325846A3E3E71BE8A86BE5DB77
-================================================================================
-# historical_backtest.py
-import pandas as pd
-import numpy as np
-import matplotlib.pyplot as plt
-import os
-from datetime import datetime, timedelta
-import warnings
-
-warnings.filterwarnings('ignore')
-
-# 设置中文字体
-plt.rcParams['font.sans-serif'] = ['SimHei']
-plt.rcParams['axes.unicode_minus'] = False
-
-
-class HistoricalBacktester:
-    """
-    历史回测类：用历史数据验证模型预测效果
-    """
-
-    def __init__(self, data_dir, initial_capital=100000):
-        self.data_dir = data_dir
-        self.initial_capital = initial_capital
-
-    def load_historical_data(self, stock_code):
-        """加载历史数据"""
-        csv_file = os.path.join(self.data_dir, f"{stock_code}_stock_data.csv")
-        if not os.path.exists(csv_file):
-            raise FileNotFoundError(f"数据文件不存在: {csv_file}")
-
-        df = pd.read_csv(csv_file, encoding='utf-8-sig')
-
-        # 标准化列名
-        column_mapping = {
-            '日期': 'date',
-            '开盘价': 'open',
-            '最高价': 'high',
-            '最低价': 'low',
-            '收盘价': 'close',
-            '成交量': 'volume',
-            '成交额': 'amount'
-        }
-
-        for old_col, new_col in column_mapping.items():
-            if old_col in df.columns:
-                df = df.rename(columns={old_col: new_col})
-
-        df['date'] = pd.to_datetime(df['date'])
-        df.set_index('date', inplace=True)
-        df = df.sort_index()
-
-        print(f"✅ 加载历史数据: {len(df)} 条记录")
-        print(f"时间范围: {df.index.min()} 到 {df.index.max()}")
-
-        return df
-
-    def simulate_model_prediction(self, df, lookback_days=60, pred_days=30):
-        """
-        模拟模型预测：使用历史数据进行"预测"，然后与实际结果对比
-        """
-        results = []
-
-        # 从数据中选取多个时间点进行"预测"
-        test_points = range(lookback_days, len(df) - pred_days, pred_days)
-
-        for start_idx in test_points:
-            # 模拟预测：使用前lookback_days天数据"预测"后pred_days天
-            historical_data = df.iloc[start_idx - lookback_days:start_idx]
-            actual_future = df.iloc[start_idx:start_idx + pred_days]
-
-            # 简单的预测策略（这里应该替换为您的实际模型预测）
-            # 这里使用移动平均作为示例预测
-            pred_close = self.simple_prediction(historical_data, pred_days)
-
-            # 记录结果
-            for i in range(min(len(pred_close), len(actual_future))):
-                results.append({
-                    'date': actual_future.index[i],
-                    'actual_close': actual_future['close'].iloc[i],
-                    'predicted_close': pred_close[i],
-                    'lookback_start': historical_data.index[0],
-                    'prediction_date': historical_data.index[-1]
-                })
-
-        return pd.DataFrame(results)
-
-    def simple_prediction(self, historical_data, pred_days):
-        """简单的预测方法（示例）"""
-        # 使用移动平均 + 随机波动作为预测
-        last_price = historical_data['close'].iloc[-1]
-        avg_volatility = historical_data['close'].pct_change().std()
-
-        predictions = []
-        current_price = last_price
-
-        for _ in range(pred_days):
-            # 模拟价格变化（正态分布）
-            change = np.random.normal(0, avg_volatility)
-            current_price = current_price * (1 + change)
-            predictions.append(current_price)
-
-        return predictions
-
-    def calculate_prediction_accuracy(self, results_df):
-        """计算预测准确率"""
-        results_df['error'] = results_df['predicted_close'] - results_df['actual_close']
-        results_df['error_pct'] = results_df['error'] / results_df['actual_close']
-        results_df['abs_error_pct'] = abs(results_df['error_pct'])
-
-        accuracy_metrics = {
-            '平均绝对误差率': results_df['abs_error_pct'].mean(),
-            '预测准确率': (results_df['abs_error_pct'] < 0.05).mean(),  # 误差小于5%算准确
-            '方向准确率': (np.sign(results_df['predicted_close'].diff()) ==
-                           np.sign(results_df['actual_close'].diff())).mean(),
-            '相关系数': results_df['predicted_close'].corr(results_df['actual_close'])
-        }
-
-        return accuracy_metrics
-
-    def run_trading_strategy(self, results_df, threshold=0.03):
-        """基于预测结果运行交易策略"""
-        capital = self.initial_capital
-        position = 0
-        trades = []
-        portfolio_values = []
-
-        # 按日期排序
-        results_df = results_df.sort_index()
-
-        for date, row in results_df.iterrows():
-            current_price = row['actual_close']
-            predicted_price = row['predicted_close']
-            predicted_return = (predicted_price - current_price) / current_price
-
-            # 交易逻辑
-            if position == 0 and predicted_return > threshold:
-                # 买入信号
-                shares = int(capital / current_price)
-                if shares > 0:
-                    position = shares
-                    capital -= shares * current_price
-                    trades.append({
-                        'date': date,
-                        'action': 'BUY',
-                        'price': current_price,
-                        'shares': shares,
-                        'reason': f'预测上涨{predicted_return:.2%}'
-                    })
-
-            elif position > 0 and predicted_return < -threshold:
-                # 卖出信号
-                capital += position * current_price
-                trades.append({
-                    'date': date,
-                    'action': 'SELL',
-                    'price': current_price,
-                    'shares': position,
-                    'reason': f'预测下跌{predicted_return:.2%}'
-                })
-                position = 0
-
-            # 计算当前资产总值
-            portfolio_value = capital + position * current_price
-            portfolio_values.append({
-                'date': date,
-                'portfolio_value': portfolio_value,
-                'position': position,
-                'price': current_price
-            })
-
-        return pd.DataFrame(portfolio_values), trades
-
-    def calculate_performance(self, portfolio_df, trades):
-        """计算策略表现"""
-        portfolio_df = portfolio_df.set_index('date')
-        returns = portfolio_df['portfolio_value'].pct_change().dropna()
-
-        total_return = (portfolio_df['portfolio_value'].iloc[-1] - self.initial_capital) / self.initial_capital
-
-        if len(returns) > 0:
-            annual_return = (1 + total_return) ** (252 / len(returns)) - 1
-            volatility = returns.std() * np.sqrt(252)
-            sharpe_ratio = (annual_return - 0.03) / volatility if volatility > 0 else 0
-
-            # 最大回撤
-            cumulative = (1 + returns).cumprod()
-            peak = cumulative.expanding().max()
-            drawdown = (cumulative - peak) / peak
-            max_drawdown = drawdown.min()
-        else:
-            annual_return = 0
-            volatility = 0
-            sharpe_ratio = 0
-            max_drawdown = 0
-
-        # 买入持有策略对比
-        buy_hold_return = (portfolio_df['price'].iloc[-1] - portfolio_df['price'].iloc[0]) / portfolio_df['price'].iloc[
-            0]
-
-        performance = {
-            '策略总收益': total_return,
-            '策略年化收益': annual_return,
-            '买入持有收益': buy_hold_return,
-            '波动率': volatility,
-            '夏普比率': sharpe_ratio,
-            '最大回撤': max_drawdown,
-            '交易次数': len(trades),
-            '最终资金': portfolio_df['portfolio_value'].iloc[-1],
-            '超额收益': total_return - buy_hold_return
-        }
-
-        return performance
-
-    def plot_comparison(self, results_df, portfolio_df, stock_code, output_dir):
-        """绘制预测对比图表"""
-        fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(15, 12))
-
-        # 1. 价格预测对比
-        ax1.plot(results_df.index, results_df['actual_close'],
-                 label='实际价格', color='blue', linewidth=2)
-        ax1.plot(results_df.index, results_df['predicted_close'],
-                 label='预测价格', color='red', linestyle='--', alpha=0.7)
-        ax1.set_ylabel('价格 (元)')
-        ax1.legend()
-        ax1.set_title(f'{stock_code} - 价格预测 vs 实际走势', fontsize=14, fontweight='bold')
-        ax1.grid(True, alpha=0.3)
-
-        # 2. 预测误差
-        ax2.bar(results_df.index, results_df['error_pct'] * 100,
-                alpha=0.6, color='orange')
-        ax2.axhline(y=0, color='black', linestyle='-', linewidth=1)
-        ax2.set_ylabel('预测误差 (%)')
-        ax2.set_title('预测误差分析')
-        ax2.grid(True, alpha=0.3)
-
-        # 3. 策略表现
-        ax3.plot(portfolio_df['date'], portfolio_df['portfolio_value'],
-                 label='策略资金曲线', color='green', linewidth=2)
-        ax3.axhline(y=self.initial_capital, color='red', linestyle='--',
-                    label=f'初始资金 ({self.initial_capital:,.0f}元)')
-
-        # 买入持有对比
-        initial_shares = self.initial_capital / portfolio_df['price'].iloc[0]
-        buy_hold_values = portfolio_df['price'] * initial_shares
-        ax3.plot(portfolio_df['date'], buy_hold_values,
-                 label='买入持有策略', color='blue', linestyle=':', alpha=0.7)
-
-        ax3.set_ylabel('资金 (元)')
-        ax3.set_xlabel('日期')
-        ax3.legend()
-        ax3.set_title('策略表现对比')
-        ax3.grid(True, alpha=0.3)
-
-        plt.tight_layout()
-
-        # 保存图表
-        os.makedirs(output_dir, exist_ok=True)
-        chart_file = os.path.join(output_dir, f'{stock_code}_historical_backtest.png')
-        plt.savefig(chart_file, dpi=300, bbox_inches='tight')
-        print(f"📊 历史回测图表已保存: {chart_file}")
-
-        plt.show()
-
-    def run_complete_backtest(self, stock_code, output_dir, lookback_days=60, pred_days=30, threshold=0.03):
-        """运行完整的历史回测"""
-        print(f"🎯 开始 {stock_code} 历史回测分析")
-        print("=" * 60)
-
-        try:
-            # 1. 加载历史数据
-            print("步骤1: 加载历史数据...")
-            df = self.load_historical_data(stock_code)
-
-            # 2. 模拟模型预测
-            print("步骤2: 模拟模型预测...")
-            results_df = self.simulate_model_prediction(df, lookback_days, pred_days)
-
-            # 3. 计算预测准确率
-            print("步骤3: 计算预测准确率...")
-            accuracy_metrics = self.calculate_prediction_accuracy(results_df)
-
-            # 4. 运行交易策略
-            print("步骤4: 运行交易策略...")
-            portfolio_df, trades = self.run_trading_strategy(results_df, threshold)
-
-            # 5. 计算策略表现
-            print("步骤5: 计算策略表现...")
-            performance = self.calculate_performance(portfolio_df, trades)
-
-            # 6. 绘制结果
-            print("步骤6: 生成回测图表...")
-            self.plot_comparison(results_df, portfolio_df, stock_code, output_dir)
-
-            # 7. 打印报告
-            print("\n" + "=" * 70)
-            print(f"📊 {stock_code} 历史回测报告")
-            print("=" * 70)
-
-            print("\n🔍 预测准确率分析:")
-            for metric, value in accuracy_metrics.items():
-                if isinstance(value, float):
-                    print(f"  {metric}: {value:.2%}")
-                else:
-                    print(f"  {metric}: {value:.4f}")
-
-            print("\n💰 策略表现分析:")
-            for metric, value in performance.items():
-                if isinstance(value, float):
-                    if '收益' in metric or '回撤' in metric:
-                        print(f"  {metric}: {value:.2%}")
-                    else:
-                        print(f"  {metric}: {value:.4f}")
-                else:
-                    print(f"  {metric}: {value}")
-
-            print(f"\n📈 交易统计:")
-            print(f"  总交易次数: {len(trades)}")
-            print(f"  买入次数: {len([t for t in trades if t['action'] == 'BUY'])}")
-            print(f"  卖出次数: {len([t for t in trades if t['action'] == 'SELL'])}")
-
-            if len(trades) > 0:
-                print(f"\n最近5次交易:")
-                for trade in trades[-5:]:
-                    print(f"  {trade['date'].strftime('%Y-%m-%d')} {trade['action']} "
-                          f"{trade['shares']}股 @ {trade['price']:.2f}元 - {trade['reason']}")
-
-            return accuracy_metrics, performance, results_df
-
-        except Exception as e:
-            print(f"❌ 回测过程中出现错误: {e}")
-            import traceback
-            traceback.print_exc()
-            return None, None, None
-
-
-def main():
-    """主函数"""
-    # 配置参数
-    BACKTEST_CONFIG = {
-        "stock_code": "300418",
-        "data_dir": r"D:\lianghuajiaoyi\Kronos\examples\data",
-        "output_dir": r"D:\lianghuajiaoyi\Kronos\examples\historical_backtest",
-        "initial_capital": 100000,
-        "lookback_days": 60,  # 使用60天历史数据
-        "pred_days": 30,  # 预测30天
-        "threshold": 0.03  # 3%的交易阈值
-    }
-
-    print("🤖 Kronos模型历史回测系统")
-    print("=" * 50)
-    print(f"回测股票: {BACKTEST_CONFIG['stock_code']}")
-    print(f"回看天数: {BACKTEST_CONFIG['lookback_days']}天")
-    print(f"预测天数: {BACKTEST_CONFIG['pred_days']}天")
-    print(f"初始资金: {BACKTEST_CONFIG['initial_capital']:,.0f}元")
-    print()
-
-    # 创建回测器并运行
-    backtester = HistoricalBacktester(
-        data_dir=BACKTEST_CONFIG["data_dir"],
-        initial_capital=BACKTEST_CONFIG["initial_capital"]
-    )
-
-    accuracy, performance, results = backtester.run_complete_backtest(
-        stock_code=BACKTEST_CONFIG["stock_code"],
-        output_dir=BACKTEST_CONFIG["output_dir"],
-        lookback_days=BACKTEST_CONFIG["lookback_days"],
-        pred_days=BACKTEST_CONFIG["pred_days"],
-        threshold=BACKTEST_CONFIG["threshold"]
-    )
-
-    if accuracy and performance:
-        print(f"\n✅ {BACKTEST_CONFIG['stock_code']} 历史回测完成!")
-
-        # 简单结论
-        if performance['超额收益'] > 0:
-            print("🎉 结论: 模型策略跑赢了买入持有策略!")
-        else:
-            print("⚠️ 结论: 模型策略未能跑赢买入持有策略。")
-
-        print(f"📁 详细结果保存在: {BACKTEST_CONFIG['output_dir']}")
-
-
-if __name__ == "__main__":
-    main()
-
-
-================================================================================
-FILE: Kronos-master\examples\yuce\market_analysis_report.json
-SIZE: 1084
-SHA256: 0A5F35048AE70A83FE2E8D463C9CEC190576CD6828BBA4F33779B8423D88B689
-================================================================================
-{
-  "timestamp": "2025-09-30 22:45:36",
-  "market_analysis": {
-    "is_main_uptrend": false,
-    "trend_strength": 0.5,
-    "market_status": "未知",
-    "support_level": null,
-    "resistance_level": null
-  },
-  "sector_analysis": {
-    "industry": "电机",
-    "sector_momentum": 0.5,
-    "sector_limit_up_count": 0,
-    "is_sector_hot": false,
-    "resonance_score": 0.35
-  },
-  "macro_analysis": {
-    "us_rate_cycle": {
-      "current_rate": 4.25,
-      "trend": "降息周期",
-      "expected_cuts_2025": 2,
-      "expected_cuts_2026": 2,
-      "impact_on_emerging_markets": "positive",
-      "usd_index_support": 95.0
-    },
-    "domestic_policy": {
-      "monetary_policy": "宽松",
-      "fiscal_policy": "积极",
-      "market_liquidity": "充足",
-      "holiday_effect": {
-        "effect": "节前震荡，节后上涨概率大",
-        "historical_win_rate": 0.8,
-        "expected_return": 0.0227,
-        "period": "节后5个交易日"
-      }
-    },
-    "global_liquidity_outlook": "改善",
-    "overall_macro_score": 0.7
-  },
-  "adjustment_factor": 1.00776
-}
-
-
-================================================================================
-FILE: Kronos-master\finetune\config.py
-SIZE: 6247
-SHA256: 9368111B74A20D133C3DAA591EF6DB39EBA97AA6EE7FB27481CB08217B489D7A
-================================================================================
-import os
-
-class Config:
-    """
-    Configuration class for the entire project.
-    """
-
-    def __init__(self):
-        # =================================================================
-        # Data & Feature Parameters
-        # =================================================================
-        # TODO: Update this path to your Qlib data directory.
-        self.qlib_data_path = "~/.qlib/qlib_data/cn_data"
-        self.instrument = 'csi300'
-
-        # Overall time range for data loading from Qlib.
-        self.dataset_begin_time = "2011-01-01"
-        self.dataset_end_time = '2025-06-05'
-
-        # Sliding window parameters for creating samples.
-        self.lookback_window = 90  # Number of past time steps for input.
-        self.predict_window = 10  # Number of future time steps for prediction.
-        self.max_context = 512  # Maximum context length for the model.
-
-        # Features to be used from the raw data.
-        self.feature_list = ['open', 'high', 'low', 'close', 'vol', 'amt']
-        # Time-based features to be generated.
-        self.time_feature_list = ['minute', 'hour', 'weekday', 'day', 'month']
-
-        # =================================================================
-        # Dataset Splitting & Paths
-        # =================================================================
-        # Note: The validation/test set starts earlier than the training/validation set ends
-        # to account for the `lookback_window`.
-        self.train_time_range = ["2011-01-01", "2022-12-31"]
-        self.val_time_range = ["2022-09-01", "2024-06-30"]
-        self.test_time_range = ["2024-04-01", "2025-06-05"]
-        self.backtest_time_range = ["2024-07-01", "2025-06-05"]
-
-        # TODO: Directory to save the processed, pickled datasets.
-        self.dataset_path = "./data/processed_datasets"
-
-        # =================================================================
-        # Training Hyperparameters
-        # =================================================================
-        self.clip = 5.0  # Clipping value for normalized data to prevent outliers.
-
-        self.epochs = 30
-        self.log_interval = 100  # Log training status every N batches.
-        self.batch_size = 50  # Batch size per GPU.
-
-        # Number of samples to draw for one "epoch" of training/validation.
-        # This is useful for large datasets where a true epoch is too long.
-        self.n_train_iter = 2000 * self.batch_size
-        self.n_val_iter = 400 * self.batch_size
-
-        # Learning rates for different model components.
-        self.tokenizer_learning_rate = 2e-4
-        self.predictor_learning_rate = 4e-5
-
-        # Gradient accumulation to simulate a larger batch size.
-        self.accumulation_steps = 1
-
-        # AdamW optimizer parameters.
-        self.adam_beta1 = 0.9
-        self.adam_beta2 = 0.95
-        self.adam_weight_decay = 0.1
-
-        # Miscellaneous
-        self.seed = 100  # Global random seed for reproducibility.
-
-        # =================================================================
-        # Experiment Logging & Saving
-        # =================================================================
-        self.use_comet = True # Set to False if you don't want to use Comet ML
-        self.comet_config = {
-            # It is highly recommended to load secrets from environment variables
-            # for security purposes. Example: os.getenv("COMET_API_KEY")
-            "api_key": "YOUR_COMET_API_KEY",
-            "project_name": "Kronos-Finetune-Demo",
-            "workspace": "your_comet_workspace" # TODO: Change to your Comet ML workspace name
-        }
-        self.comet_tag = 'finetune_demo'
-        self.comet_name = 'finetune_demo'
-
-        # Base directory for saving model checkpoints and results.
-        # Using a general 'outputs' directory is a common practice.
-        self.save_path = "./outputs/models"
-        self.tokenizer_save_folder_name = 'finetune_tokenizer_demo'
-        self.predictor_save_folder_name = 'finetune_predictor_demo'
-        self.backtest_save_folder_name = 'finetune_backtest_demo'
-
-        # Path for backtesting results.
-        self.backtest_result_path = "./outputs/backtest_results"
-
-        # =================================================================
-        # Model & Checkpoint Paths
-        # =================================================================
-        # TODO: Update these paths to your pretrained model locations.
-        # These can be local paths or Hugging Face Hub model identifiers.
-        self.pretrained_tokenizer_path = "path/to/your/Kronos-Tokenizer-base"
-        self.pretrained_predictor_path = "path/to/your/Kronos-small"
-
-        # Paths to the fine-tuned models, derived from the save_path.
-        # These will be generated automatically during training.
-        self.finetuned_tokenizer_path = f"{self.save_path}/{self.tokenizer_save_folder_name}/checkpoints/best_model"
-        self.finetuned_predictor_path = f"{self.save_path}/{self.predictor_save_folder_name}/checkpoints/best_model"
-
-        # =================================================================
-        # Backtesting Parameters
-        # =================================================================
-        self.backtest_n_symbol_hold = 50  # Number of symbols to hold in the portfolio.
-        self.backtest_n_symbol_drop = 5  # Number of symbols to drop from the pool.
-        self.backtest_hold_thresh = 5  # Minimum holding period for a stock.
-        self.inference_T = 0.6
-        self.inference_top_p = 0.9
-        self.inference_top_k = 0
-        self.inference_sample_count = 5
-        self.backtest_batch_size = 1000
-        self.backtest_benchmark = self._set_benchmark(self.instrument)
-
-    def _set_benchmark(self, instrument):
-        dt_benchmark = {
-            'csi800': "SH000906",
-            'csi1000': "SH000852",
-            'csi300': "SH000300",
-        }
-        if instrument in dt_benchmark:
-            return dt_benchmark[instrument]
-        else:
-            raise ValueError(f"Benchmark not defined for instrument: {instrument}")
-
-
-
-================================================================================
-FILE: Kronos-master\finetune\dataset.py
-SIZE: 5434
-SHA256: 774A37A3003FF2DE31C078DA53F4DCBD068FC45C56ADA0D7B5A4BEFF4381B225
-================================================================================
-import pickle
-import random
-import numpy as np
-import torch
-from torch.utils.data import Dataset
-from config import Config
-
-
-class QlibDataset(Dataset):
-    """
-    A PyTorch Dataset for handling Qlib financial time series data.
-
-    This dataset pre-computes all possible start indices for sliding windows
-    and then randomly samples from them during training/validation.
-
-    Args:
-        data_type (str): The type of dataset to load, either 'train' or 'val'.
-
-    Raises:
-        ValueError: If `data_type` is not 'train' or 'val'.
-    """
-
-    def __init__(self, data_type: str = 'train'):
-        self.config = Config()
-        if data_type not in ['train', 'val']:
-            raise ValueError("data_type must be 'train' or 'val'")
-        self.data_type = data_type
-
-        # Use a dedicated random number generator for sampling to avoid
-        # interfering with other random processes (e.g., in model initialization).
-        self.py_rng = random.Random(self.config.seed)
-
-        # Set paths and number of samples based on the data type.
-        if data_type == 'train':
-            self.data_path = f"{self.config.dataset_path}/train_data.pkl"
-            self.n_samples = self.config.n_train_iter
-        else:
-            self.data_path = f"{self.config.dataset_path}/val_data.pkl"
-            self.n_samples = self.config.n_val_iter
-
-        with open(self.data_path, 'rb') as f:
-            self.data = pickle.load(f)
-
-        self.window = self.config.lookback_window + self.config.predict_window + 1
-
-        self.symbols = list(self.data.keys())
-        self.feature_list = self.config.feature_list
-        self.time_feature_list = self.config.time_feature_list
-
-        # Pre-compute all possible (symbol, start_index) pairs.
-        self.indices = []
-        print(f"[{data_type.upper()}] Pre-computing sample indices...")
-        for symbol in self.symbols:
-            df = self.data[symbol].reset_index()
-            series_len = len(df)
-            num_samples = series_len - self.window + 1
-
-            if num_samples > 0:
-                # Generate time features and store them directly in the dataframe.
-                df['minute'] = df['datetime'].dt.minute
-                df['hour'] = df['datetime'].dt.hour
-                df['weekday'] = df['datetime'].dt.weekday
-                df['day'] = df['datetime'].dt.day
-                df['month'] = df['datetime'].dt.month
-                # Keep only necessary columns to save memory.
-                self.data[symbol] = df[self.feature_list + self.time_feature_list]
-
-                # Add all valid starting indices for this symbol to the global list.
-                for i in range(num_samples):
-                    self.indices.append((symbol, i))
-
-        # The effective dataset size is the minimum of the configured iterations
-        # and the total number of available samples.
-        self.n_samples = min(self.n_samples, len(self.indices))
-        print(f"[{data_type.upper()}] Found {len(self.indices)} possible samples. Using {self.n_samples} per epoch.")
-
-    def set_epoch_seed(self, epoch: int):
-        """
-        Sets a new seed for the random sampler for each epoch. This is crucial
-        for reproducibility in distributed training.
-
-        Args:
-            epoch (int): The current epoch number.
-        """
-        epoch_seed = self.config.seed + epoch
-        self.py_rng.seed(epoch_seed)
-
-    def __len__(self) -> int:
-        """Returns the number of samples per epoch."""
-        return self.n_samples
-
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
-        
-        # Select a random sample from the entire pool of indices.
-        random_idx = self.py_rng.randint(0, len(self.indices) - 1)
-        symbol, start_idx = self.indices[random_idx]
-
-        # Extract the sliding window from the dataframe.
-        df = self.data[symbol]
-        end_idx = start_idx + self.window
-        win_df = df.iloc[start_idx:end_idx]
-
-        # Separate main features and time features.
-        x = win_df[self.feature_list].values.astype(np.float32)
-        x_stamp = win_df[self.time_feature_list].values.astype(np.float32)
-
-        # Normalize the window. Mean and std are calculated strictly on the
-        # lookback window (past data) to prevent future data leakage.
-        past_len = self.config.lookback_window
-        past_x = x[:past_len]
-
-        x_mean = np.mean(past_x, axis=0)
-        x_std  = np.std(past_x, axis=0)
-
-        # Apply normalization and robust clipping to the entire sequence
-        x = (x - x_mean) / (x_std + 1e-5)
-        x = np.clip(x, -self.config.clip, self.config.clip)
-
-        # Convert to PyTorch tensors.
-        x_tensor = torch.from_numpy(x)
-        x_stamp_tensor = torch.from_numpy(x_stamp)
-
-        return x_tensor, x_stamp_tensor
-
-
-if __name__ == '__main__':
-    # Example usage and verification.
-    print("Creating training dataset instance...")
-    train_dataset = QlibDataset(data_type='train')
-
-    print(f"Dataset length: {len(train_dataset)}")
-
-    if len(train_dataset) > 0:
-        try_x, try_x_stamp = train_dataset[100]  # Index 100 is ignored.
-        print(f"Sample feature shape: {try_x.shape}")
-        print(f"Sample time feature shape: {try_x_stamp.shape}")
-    else:
-        print("Dataset is empty.")
-
-
-
-================================================================================
-FILE: Kronos-master\finetune\qlib_data_preprocess.py
-SIZE: 5645
-SHA256: D699CA8E1FFCF0110670C1A89C1795AD77FFD0AD11851D24A9A9984C56FD221B
-================================================================================
-import os
-import pickle
-import numpy as np
-import pandas as pd
-import qlib
-from qlib.config import REG_CN
-from qlib.data import D
-from qlib.data.dataset.loader import QlibDataLoader
-from tqdm import trange
-
-from config import Config
-
-
-class QlibDataPreprocessor:
-    """
-    A class to handle the loading, processing, and splitting of Qlib financial data.
-    """
-
-    def __init__(self):
-        """Initializes the preprocessor with configuration and data fields."""
-        self.config = Config()
-        self.data_fields = ['open', 'close', 'high', 'low', 'volume', 'vwap']
-        self.data = {}  # A dictionary to store processed data for each symbol.
-
-    def initialize_qlib(self):
-        """Initializes the Qlib environment."""
-        print("Initializing Qlib...")
-        qlib.init(provider_uri=self.config.qlib_data_path, region=REG_CN)
-
-    def load_qlib_data(self):
-        """
-        Loads raw data from Qlib, processes it symbol by symbol, and stores
-        it in the `self.data` attribute.
-        """
-        print("Loading and processing data from Qlib...")
-        data_fields_qlib = ['$' + f for f in self.data_fields]
-        cal: np.ndarray = D.calendar()
-
-        # Determine the actual start and end times to load, including buffer for lookback and predict windows.
-        start_index = cal.searchsorted(pd.Timestamp(self.config.dataset_begin_time))
-        end_index = cal.searchsorted(pd.Timestamp(self.config.dataset_end_time))
-
-        # Check if start_index lookbackw_window will cause negative index
-        adjusted_start_index = max(start_index - self.config.lookback_window, 0)
-        real_start_time = cal[adjusted_start_index]
-
-        # Check if end_index exceeds the range of the array
-        if end_index >= len(cal):
-            end_index = len(cal) - 1
-        elif cal[end_index] != pd.Timestamp(self.config.dataset_end_time):
-            end_index -= 1
-
-        # Check if end_index+predictw_window will exceed the range of the array
-        adjusted_end_index = min(end_index + self.config.predict_window, len(cal) - 1)
-        real_end_time = cal[adjusted_end_index]
-
-        # Load data using Qlib's data loader.
-        data_df = QlibDataLoader(config=data_fields_qlib).load(
-            self.config.instrument, real_start_time, real_end_time
-        )
-        data_df = data_df.stack().unstack(level=1)  # Reshape for easier access.
-
-        symbol_list = list(data_df.columns)
-        for i in trange(len(symbol_list), desc="Processing Symbols"):
-            symbol = symbol_list[i]
-            symbol_df = data_df[symbol]
-
-            # Pivot the table to have features as columns and datetime as index.
-            symbol_df = symbol_df.reset_index().rename(columns={'level_1': 'field'})
-            symbol_df = pd.pivot(symbol_df, index='datetime', columns='field', values=symbol)
-            symbol_df = symbol_df.rename(columns={f'${field}': field for field in self.data_fields})
-
-            # Calculate amount and select final features.
-            symbol_df['vol'] = symbol_df['volume']
-            symbol_df['amt'] = (symbol_df['open'] + symbol_df['high'] + symbol_df['low'] + symbol_df['close']) / 4 * symbol_df['vol']
-            symbol_df = symbol_df[self.config.feature_list]
-
-            # Filter out symbols with insufficient data.
-            symbol_df = symbol_df.dropna()
-            if len(symbol_df) < self.config.lookback_window + self.config.predict_window + 1:
-                continue
-
-            self.data[symbol] = symbol_df
-
-    def prepare_dataset(self):
-        """
-        Splits the loaded data into train, validation, and test sets and saves them to disk.
-        """
-        print("Splitting data into train, validation, and test sets...")
-        train_data, val_data, test_data = {}, {}, {}
-
-        symbol_list = list(self.data.keys())
-        for i in trange(len(symbol_list), desc="Preparing Datasets"):
-            symbol = symbol_list[i]
-            symbol_df = self.data[symbol]
-
-            # Define time ranges from config.
-            train_start, train_end = self.config.train_time_range
-            val_start, val_end = self.config.val_time_range
-            test_start, test_end = self.config.test_time_range
-
-            # Create boolean masks for each dataset split.
-            train_mask = (symbol_df.index >= train_start) & (symbol_df.index <= train_end)
-            val_mask = (symbol_df.index >= val_start) & (symbol_df.index <= val_end)
-            test_mask = (symbol_df.index >= test_start) & (symbol_df.index <= test_end)
-
-            # Apply masks to create the final datasets.
-            train_data[symbol] = symbol_df[train_mask]
-            val_data[symbol] = symbol_df[val_mask]
-            test_data[symbol] = symbol_df[test_mask]
-
-        # Save the datasets using pickle.
-        os.makedirs(self.config.dataset_path, exist_ok=True)
-        with open(f"{self.config.dataset_path}/train_data.pkl", 'wb') as f:
-            pickle.dump(train_data, f)
-        with open(f"{self.config.dataset_path}/val_data.pkl", 'wb') as f:
-            pickle.dump(val_data, f)
-        with open(f"{self.config.dataset_path}/test_data.pkl", 'wb') as f:
-            pickle.dump(test_data, f)
-
-        print("Datasets prepared and saved successfully.")
-
-
-if __name__ == '__main__':
-    # This block allows the script to be run directly to perform data preprocessing.
-    preprocessor = QlibDataPreprocessor()
-    preprocessor.initialize_qlib()
-    preprocessor.load_qlib_data()
-    preprocessor.prepare_dataset()
-
-
-
-
-================================================================================
-FILE: Kronos-master\finetune\qlib_test.py
-SIZE: 15140
-SHA256: 027C04211AF371D6AC8408A0F17F4249FDEF068C6BA23A8FD46A16CA71B4E875
-================================================================================
-import os
-import sys
-import argparse
-import pickle
-from collections import defaultdict
-
-import numpy as np
-import pandas as pd
-import torch
-from torch.utils.data import Dataset, DataLoader
-from tqdm import trange, tqdm
-from matplotlib import pyplot as plt
-
-import qlib
-from qlib.config import REG_CN
-from qlib.backtest import backtest, executor, CommonInfrastructure
-from qlib.contrib.evaluate import risk_analysis
-from qlib.contrib.strategy import TopkDropoutStrategy
-from qlib.utils import flatten_dict
-from qlib.utils.time import Freq
-
-# Ensure project root is in the Python path
-sys.path.append("../")
-from config import Config
-from model.kronos import Kronos, KronosTokenizer, auto_regressive_inference
-
-
-# =================================================================================
-# 1. Data Loading and Processing for Inference
-# =================================================================================
-
-class QlibTestDataset(Dataset):
-    """
-    PyTorch Dataset for handling Qlib test data, specifically for inference.
-
-    This dataset iterates through all possible sliding windows sequentially. It also
-    yields metadata like symbol and timestamp, which are crucial for mapping
-    predictions back to the original time series.
-    """
-
-    def __init__(self, data: dict, config: Config):
-        self.data = data
-        self.config = config
-        self.window_size = config.lookback_window + config.predict_window
-        self.symbols = list(self.data.keys())
-        self.feature_list = config.feature_list
-        self.time_feature_list = config.time_feature_list
-        self.indices = []
-
-        print("Preprocessing and building indices for test dataset...")
-        for symbol in self.symbols:
-            df = self.data[symbol].reset_index()
-            # Generate time features on-the-fly
-            df['minute'] = df['datetime'].dt.minute
-            df['hour'] = df['datetime'].dt.hour
-            df['weekday'] = df['datetime'].dt.weekday
-            df['day'] = df['datetime'].dt.day
-            df['month'] = df['datetime'].dt.month
-            self.data[symbol] = df  # Store preprocessed dataframe
-
-            num_samples = len(df) - self.window_size + 1
-            if num_samples > 0:
-                for i in range(num_samples):
-                    timestamp = df.iloc[i + self.config.lookback_window - 1]['datetime']
-                    self.indices.append((symbol, i, timestamp))
-
-    def __len__(self) -> int:
-        return len(self.indices)
-
-    def __getitem__(self, idx: int):
-        symbol, start_idx, timestamp = self.indices[idx]
-        df = self.data[symbol]
-
-        context_end = start_idx + self.config.lookback_window
-        predict_end = context_end + self.config.predict_window
-
-        context_df = df.iloc[start_idx:context_end]
-        predict_df = df.iloc[context_end:predict_end]
-
-        x = context_df[self.feature_list].values.astype(np.float32)
-        x_stamp = context_df[self.time_feature_list].values.astype(np.float32)
-        y_stamp = predict_df[self.time_feature_list].values.astype(np.float32)
-
-        # Instance-level normalization, consistent with training
-        x_mean, x_std = np.mean(x, axis=0), np.std(x, axis=0)
-        x = (x - x_mean) / (x_std + 1e-5)
-        x = np.clip(x, -self.config.clip, self.config.clip)
-
-        return torch.from_numpy(x), torch.from_numpy(x_stamp), torch.from_numpy(y_stamp), symbol, timestamp
-
-
-# =================================================================================
-# 2. Backtesting Logic
-# =================================================================================
-
-class QlibBacktest:
-    """
-    A wrapper class for conducting backtesting experiments using Qlib.
-    """
-
-    def __init__(self, config: Config):
-        self.config = config
-        self.initialize_qlib()
-
-    def initialize_qlib(self):
-        """Initializes the Qlib environment."""
-        print("Initializing Qlib for backtesting...")
-        qlib.init(provider_uri=self.config.qlib_data_path, region=REG_CN)
-
-    def run_single_backtest(self, signal_series: pd.Series) -> pd.DataFrame:
-        """
-        Runs a single backtest for a given prediction signal.
-
-        Args:
-            signal_series (pd.Series): A pandas Series with a MultiIndex
-                                       (instrument, datetime) and prediction scores.
-        Returns:
-            pd.DataFrame: A DataFrame containing the performance report.
-        """
-        strategy = TopkDropoutStrategy(
-            topk=self.config.backtest_n_symbol_hold,
-            n_drop=self.config.backtest_n_symbol_drop,
-            hold_thresh=self.config.backtest_hold_thresh,
-            signal=signal_series,
-        )
-        executor_config = {
-            "time_per_step": "day",
-            "generate_portfolio_metrics": True,
-            "delay_execution": True,
-        }
-        backtest_config = {
-            "start_time": self.config.backtest_time_range[0],
-            "end_time": self.config.backtest_time_range[1],
-            "account": 100_000_000,
-            "benchmark": self.config.backtest_benchmark,
-            "exchange_kwargs": {
-                "freq": "day", "limit_threshold": 0.095, "deal_price": "open",
-                "open_cost": 0.001, "close_cost": 0.0015, "min_cost": 5,
-            },
-            "executor": executor.SimulatorExecutor(**executor_config),
-        }
-
-        portfolio_metric_dict, _ = backtest(strategy=strategy, **backtest_config)
-        analysis_freq = "{0}{1}".format(*Freq.parse("day"))
-        report, _ = portfolio_metric_dict.get(analysis_freq)
-
-        # --- Analysis and Reporting ---
-        analysis = {
-            "excess_return_without_cost": risk_analysis(report["return"] - report["bench"], freq=analysis_freq),
-            "excess_return_with_cost": risk_analysis(report["return"] - report["bench"] - report["cost"], freq=analysis_freq),
-        }
-        print("\n--- Backtest Analysis ---")
-        print("Benchmark Return:", risk_analysis(report["bench"], freq=analysis_freq), sep='\n')
-        print("\nExcess Return (w/o cost):", analysis["excess_return_without_cost"], sep='\n')
-        print("\nExcess Return (w/ cost):", analysis["excess_return_with_cost"], sep='\n')
-
-        report_df = pd.DataFrame({
-            "cum_bench": report["bench"].cumsum(),
-            "cum_return_w_cost": (report["return"] - report["cost"]).cumsum(),
-            "cum_ex_return_w_cost": (report["return"] - report["bench"] - report["cost"]).cumsum(),
-        })
-        return report_df
-
-    def run_and_plot_results(self, signals: dict[str, pd.DataFrame]):
-        """
-        Runs backtests for multiple signals and plots the cumulative return curves.
-
-        Args:
-            signals (dict[str, pd.DataFrame]): A dictionary where keys are signal names
-                                               and values are prediction DataFrames.
-        """
-        return_df, ex_return_df, bench_df = pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
-
-        for signal_name, pred_df in signals.items():
-            print(f"\nBacktesting signal: {signal_name}...")
-            pred_series = pred_df.stack()
-            pred_series.index.names = ['datetime', 'instrument']
-            pred_series = pred_series.swaplevel().sort_index()
-            report_df = self.run_single_backtest(pred_series)
-
-            return_df[signal_name] = report_df['cum_return_w_cost']
-            ex_return_df[signal_name] = report_df['cum_ex_return_w_cost']
-            if 'return' not in bench_df:
-                bench_df['return'] = report_df['cum_bench']
-
-        # Plotting results
-        fig, axes = plt.subplots(2, 1, figsize=(12, 8), sharex=True)
-        return_df.plot(ax=axes[0], title='Cumulative Return with Cost', grid=True)
-        axes[0].plot(bench_df['return'], label=self.config.instrument.upper(), color='black', linestyle='--')
-        axes[0].legend()
-        axes[0].set_ylabel("Cumulative Return")
-
-        ex_return_df.plot(ax=axes[1], title='Cumulative Excess Return with Cost', grid=True)
-        axes[1].legend()
-        axes[1].set_xlabel("Date")
-        axes[1].set_ylabel("Cumulative Excess Return")
-
-        plt.tight_layout()
-        plt.savefig("../figures/backtest_result_example.png", dpi=200)
-        plt.show()
-
-
-# =================================================================================
-# 3. Inference Logic
-# =================================================================================
-
-def load_models(config: dict) -> tuple[KronosTokenizer, Kronos]:
-    """Loads the fine-tuned tokenizer and predictor model."""
-    device = torch.device(config['device'])
-    print(f"Loading models onto device: {device}...")
-    tokenizer = KronosTokenizer.from_pretrained(config['tokenizer_path']).to(device).eval()
-    model = Kronos.from_pretrained(config['model_path']).to(device).eval()
-    return tokenizer, model
-
-
-def collate_fn_for_inference(batch):
-    """
-    Custom collate function to handle batches containing Tensors, strings, and Timestamps.
-
-    Args:
-        batch (list): A list of samples, where each sample is the tuple returned by
-                      QlibTestDataset.__getitem__.
-
-    Returns:
-        A single tuple containing the batched data.
-    """
-    # Unzip the list of samples into separate lists for each data type
-    x, x_stamp, y_stamp, symbols, timestamps = zip(*batch)
-
-    # Stack the tensors to create a batch
-    x_batch = torch.stack(x, dim=0)
-    x_stamp_batch = torch.stack(x_stamp, dim=0)
-    y_stamp_batch = torch.stack(y_stamp, dim=0)
-
-    # Return the strings and timestamps as lists
-    return x_batch, x_stamp_batch, y_stamp_batch, list(symbols), list(timestamps)
-
-
-def generate_predictions(config: dict, test_data: dict) -> dict[str, pd.DataFrame]:
-    """
-    Runs inference on the test dataset to generate prediction signals.
-
-    Args:
-        config (dict): A dictionary containing inference parameters.
-        test_data (dict): The raw test data loaded from a pickle file.
-
-    Returns:
-        A dictionary where keys are signal types (e.g., 'mean', 'last') and
-        values are DataFrames of predictions (datetime index, symbol columns).
-    """
-    tokenizer, model = load_models(config)
-    device = torch.device(config['device'])
-
-    # Use the Dataset and DataLoader for efficient batching and processing
-    dataset = QlibTestDataset(data=test_data, config=Config())
-    loader = DataLoader(
-        dataset,
-        batch_size=config['batch_size'] // config['sample_count'],
-        shuffle=False,
-        num_workers=os.cpu_count() // 2,
-        collate_fn=collate_fn_for_inference
-    )
-
-    results = defaultdict(list)
-    with torch.no_grad():
-        for x, x_stamp, y_stamp, symbols, timestamps in tqdm(loader, desc="Inference"):
-            preds = auto_regressive_inference(
-                tokenizer, model, x.to(device), x_stamp.to(device), y_stamp.to(device),
-                max_context=config['max_context'], pred_len=config['pred_len'], clip=config['clip'],
-                T=config['T'], top_k=config['top_k'], top_p=config['top_p'], sample_count=config['sample_count']
-            )
-            # You can try commenting on this line to keep the history data
-            preds = preds[:, -config['pred_len']:, :]
-
-            # The 'close' price is at index 3 in `feature_list`
-            last_day_close = x[:, -1, 3].numpy()
-            signals = {
-                'last': preds[:, -1, 3] - last_day_close,
-                'mean': np.mean(preds[:, :, 3], axis=1) - last_day_close,
-                'max': np.max(preds[:, :, 3], axis=1) - last_day_close,
-                'min': np.min(preds[:, :, 3], axis=1) - last_day_close,
-            }
-
-            for i in range(len(symbols)):
-                for sig_type, sig_values in signals.items():
-                    results[sig_type].append((timestamps[i], symbols[i], sig_values[i]))
-
-    print("Post-processing predictions into DataFrames...")
-    prediction_dfs = {}
-    for sig_type, records in results.items():
-        df = pd.DataFrame(records, columns=['datetime', 'instrument', 'score'])
-        pivot_df = df.pivot_table(index='datetime', columns='instrument', values='score')
-        prediction_dfs[sig_type] = pivot_df.sort_index()
-
-    return prediction_dfs
-
-
-# =================================================================================
-# 4. Main Execution
-# =================================================================================
-
-def main():
-    """Main function to set up config, run inference, and execute backtesting."""
-    parser = argparse.ArgumentParser(description="Run Kronos Inference and Backtesting")
-    parser.add_argument("--device", type=str, default="cuda:1", help="Device for inference (e.g., 'cuda:0', 'cpu')")
-    args = parser.parse_args()
-
-    # --- 1. Configuration Setup ---
-    base_config = Config()
-
-    # Create a dedicated dictionary for this run's configuration
-    run_config = {
-        'device': args.device,
-        'data_path': base_config.dataset_path,
-        'result_save_path': base_config.backtest_result_path,
-        'result_name': base_config.backtest_save_folder_name,
-        'tokenizer_path': base_config.finetuned_tokenizer_path,
-        'model_path': base_config.finetuned_predictor_path,
-        'max_context': base_config.max_context,
-        'pred_len': base_config.predict_window,
-        'clip': base_config.clip,
-        'T': base_config.inference_T,
-        'top_k': base_config.inference_top_k,
-        'top_p': base_config.inference_top_p,
-        'sample_count': base_config.inference_sample_count,
-        'batch_size': base_config.backtest_batch_size,
-    }
-
-    print("--- Running with Configuration ---")
-    for key, val in run_config.items():
-        print(f"{key:>20}: {val}")
-    print("-" * 35)
-
-    # --- 2. Load Data ---
-    test_data_path = os.path.join(run_config['data_path'], "test_data.pkl")
-    print(f"Loading test data from {test_data_path}...")
-    with open(test_data_path, 'rb') as f:
-        test_data = pickle.load(f)
-    print(test_data)
-    # --- 3. Generate Predictions ---
-    model_preds = generate_predictions(run_config, test_data)
-
-    # --- 4. Save Predictions ---
-    save_dir = os.path.join(run_config['result_save_path'], run_config['result_name'])
-    os.makedirs(save_dir, exist_ok=True)
-    predictions_file = os.path.join(save_dir, "predictions.pkl")
-    print(f"Saving prediction signals to {predictions_file}...")
-    with open(predictions_file, 'wb') as f:
-        pickle.dump(model_preds, f)
-
-    # --- 5. Run Backtesting ---
-    with open(predictions_file, 'rb') as f:
-        model_preds = pickle.load(f)
-
-    backtester = QlibBacktest(base_config)
-    backtester.run_and_plot_results(model_preds)
-
-
-if __name__ == '__main__':
-    main()
-
-
-
-
-
-================================================================================
-FILE: Kronos-master\finetune\train_predictor.py
-SIZE: 10026
-SHA256: B0D31D94DA98E96636326674CEF7EBC01C72D0DE8A1B9E5B27123FD258529790
-================================================================================
-import os
-import sys
-import json
-import time
-from time import gmtime, strftime
-import torch.distributed as dist
-import torch
-from torch.utils.data import DataLoader
-from torch.utils.data.distributed import DistributedSampler
-from torch.nn.parallel import DistributedDataParallel as DDP
-
-import comet_ml
-
-# Ensure project root is in path
-sys.path.append('../')
-from config import Config
-from dataset import QlibDataset
-from model.kronos import KronosTokenizer, Kronos
-# Import shared utilities
-from utils.training_utils import (
-    setup_ddp,
-    cleanup_ddp,
-    set_seed,
-    get_model_size,
-    format_time
-)
-
-
-def create_dataloaders(config: dict, rank: int, world_size: int):
-    """
-    Creates and returns distributed dataloaders for training and validation.
-
-    Args:
-        config (dict): A dictionary of configuration parameters.
-        rank (int): The global rank of the current process.
-        world_size (int): The total number of processes.
-
-    Returns:
-        tuple: (train_loader, val_loader, train_dataset, valid_dataset).
-    """
-    print(f"[Rank {rank}] Creating distributed dataloaders...")
-    train_dataset = QlibDataset('train')
-    valid_dataset = QlibDataset('val')
-    print(f"[Rank {rank}] Train dataset size: {len(train_dataset)}, Validation dataset size: {len(valid_dataset)}")
-
-    train_sampler = DistributedSampler(train_dataset, num_replicas=world_size, rank=rank, shuffle=True)
-    val_sampler = DistributedSampler(valid_dataset, num_replicas=world_size, rank=rank, shuffle=False)
-
-    train_loader = DataLoader(
-        train_dataset, batch_size=config['batch_size'], sampler=train_sampler,
-        num_workers=config.get('num_workers', 2), pin_memory=True, drop_last=True
-    )
-    val_loader = DataLoader(
-        valid_dataset, batch_size=config['batch_size'], sampler=val_sampler,
-        num_workers=config.get('num_workers', 2), pin_memory=True, drop_last=False
-    )
-    return train_loader, val_loader, train_dataset, valid_dataset
-
-
-def train_model(model, tokenizer, device, config, save_dir, logger, rank, world_size):
-    """
-    The main training and validation loop for the predictor.
-    """
-    start_time = time.time()
-    if rank == 0:
-        effective_bs = config['batch_size'] * world_size
-        print(f"Effective BATCHSIZE per GPU: {config['batch_size']}, Total: {effective_bs}")
-
-    train_loader, val_loader, train_dataset, valid_dataset = create_dataloaders(config, rank, world_size)
-
-    optimizer = torch.optim.AdamW(
-        model.parameters(),
-        lr=config['predictor_learning_rate'],
-        betas=(config['adam_beta1'], config['adam_beta2']),
-        weight_decay=config['adam_weight_decay']
-    )
-    scheduler = torch.optim.lr_scheduler.OneCycleLR(
-        optimizer, max_lr=config['predictor_learning_rate'],
-        steps_per_epoch=len(train_loader), epochs=config['epochs'],
-        pct_start=0.03, div_factor=10
-    )
-
-    best_val_loss = float('inf')
-    dt_result = {}
-    batch_idx_global = 0
-
-    for epoch_idx in range(config['epochs']):
-        epoch_start_time = time.time()
-        model.train()
-        train_loader.sampler.set_epoch(epoch_idx)
-
-        train_dataset.set_epoch_seed(epoch_idx * 10000 + rank)
-        valid_dataset.set_epoch_seed(0)
-
-        for i, (batch_x, batch_x_stamp) in enumerate(train_loader):
-            batch_x = batch_x.to(device, non_blocking=True)
-            batch_x_stamp = batch_x_stamp.to(device, non_blocking=True)
-
-            # Tokenize input data on-the-fly
-            with torch.no_grad():
-                token_seq_0, token_seq_1 = tokenizer.encode(batch_x, half=True)
-
-            # Prepare inputs and targets for the language model
-            token_in = [token_seq_0[:, :-1], token_seq_1[:, :-1]]
-            token_out = [token_seq_0[:, 1:], token_seq_1[:, 1:]]
-
-            # Forward pass and loss calculation
-            logits = model(token_in[0], token_in[1], batch_x_stamp[:, :-1, :])
-            loss, s1_loss, s2_loss = model.module.head.compute_loss(logits[0], logits[1], token_out[0], token_out[1])
-
-            # Backward pass and optimization
-            optimizer.zero_grad()
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=3.0)
-            optimizer.step()
-            scheduler.step()
-
-            # Logging (Master Process Only)
-            if rank == 0 and (batch_idx_global + 1) % config['log_interval'] == 0:
-                lr = optimizer.param_groups[0]['lr']
-                print(
-                    f"[Rank {rank}, Epoch {epoch_idx + 1}/{config['epochs']}, Step {i + 1}/{len(train_loader)}] "
-                    f"LR {lr:.6f}, Loss: {loss.item():.4f}"
-                )
-            if rank == 0 and logger:
-                lr = optimizer.param_groups[0]['lr']
-                logger.log_metric('train_predictor_loss_batch', loss.item(), step=batch_idx_global)
-                logger.log_metric('train_S1_loss_each_batch', s1_loss.item(), step=batch_idx_global)
-                logger.log_metric('train_S2_loss_each_batch', s2_loss.item(), step=batch_idx_global)
-                logger.log_metric('predictor_learning_rate', lr, step=batch_idx_global)
-
-            batch_idx_global += 1
-
-        # --- Validation Loop ---
-        model.eval()
-        tot_val_loss_sum_rank = 0.0
-        val_batches_processed_rank = 0
-        with torch.no_grad():
-            for batch_x, batch_x_stamp in val_loader:
-                batch_x = batch_x.to(device, non_blocking=True)
-                batch_x_stamp = batch_x_stamp.to(device, non_blocking=True)
-
-                token_seq_0, token_seq_1 = tokenizer.encode(batch_x, half=True)
-                token_in = [token_seq_0[:, :-1], token_seq_1[:, :-1]]
-                token_out = [token_seq_0[:, 1:], token_seq_1[:, 1:]]
-
-                logits = model(token_in[0], token_in[1], batch_x_stamp[:, :-1, :])
-                val_loss, _, _ = model.module.head.compute_loss(logits[0], logits[1], token_out[0], token_out[1])
-
-                tot_val_loss_sum_rank += val_loss.item()
-                val_batches_processed_rank += 1
-
-        # Reduce validation metrics
-        val_loss_sum_tensor = torch.tensor(tot_val_loss_sum_rank, device=device)
-        val_batches_tensor = torch.tensor(val_batches_processed_rank, device=device)
-        dist.all_reduce(val_loss_sum_tensor, op=dist.ReduceOp.SUM)
-        dist.all_reduce(val_batches_tensor, op=dist.ReduceOp.SUM)
-
-        avg_val_loss = val_loss_sum_tensor.item() / val_batches_tensor.item() if val_batches_tensor.item() > 0 else 0
-
-        # --- End of Epoch Summary & Checkpointing (Master Process Only) ---
-        if rank == 0:
-            print(f"\n--- Epoch {epoch_idx + 1}/{config['epochs']} Summary ---")
-            print(f"Validation Loss: {avg_val_loss:.4f}")
-            print(f"Time This Epoch: {format_time(time.time() - epoch_start_time)}")
-            print(f"Total Time Elapsed: {format_time(time.time() - start_time)}\n")
-            if logger:
-                logger.log_metric('val_predictor_loss_epoch', avg_val_loss, epoch=epoch_idx)
-
-            if avg_val_loss < best_val_loss:
-                best_val_loss = avg_val_loss
-                save_path = f"{save_dir}/checkpoints/best_model"
-                model.module.save_pretrained(save_path)
-                print(f"Best model saved to {save_path} (Val Loss: {best_val_loss:.4f})")
-
-        dist.barrier()
-
-    dt_result['best_val_loss'] = best_val_loss
-    return dt_result
-
-
-def main(config: dict):
-    """Main function to orchestrate the DDP training process."""
-    rank, world_size, local_rank = setup_ddp()
-    device = torch.device(f"cuda:{local_rank}")
-    set_seed(config['seed'], rank)
-
-    save_dir = os.path.join(config['save_path'], config['predictor_save_folder_name'])
-
-    # Logger and summary setup (master process only)
-    comet_logger, master_summary = None, {}
-    if rank == 0:
-        os.makedirs(os.path.join(save_dir, 'checkpoints'), exist_ok=True)
-        master_summary = {
-            'start_time': strftime("%Y-%m-%dT%H-%M-%S", gmtime()),
-            'save_directory': save_dir,
-            'world_size': world_size,
-        }
-        if config['use_comet']:
-            comet_logger = comet_ml.Experiment(
-                api_key=config['comet_config']['api_key'],
-                project_name=config['comet_config']['project_name'],
-                workspace=config['comet_config']['workspace'],
-            )
-            comet_logger.add_tag(config['comet_tag'])
-            comet_logger.set_name(config['comet_name'])
-            comet_logger.log_parameters(config)
-            print("Comet Logger Initialized.")
-
-    dist.barrier()
-
-    # Model Initialization
-    tokenizer = KronosTokenizer.from_pretrained(config['finetuned_tokenizer_path'])
-    tokenizer.eval().to(device)
-
-    model = Kronos.from_pretrained(config['pretrained_predictor_path'])
-    model.to(device)
-    model = DDP(model, device_ids=[local_rank], find_unused_parameters=False)
-
-    if rank == 0:
-        print(f"Predictor Model Size: {get_model_size(model.module)}")
-
-    # Start Training
-    dt_result = train_model(
-        model, tokenizer, device, config, save_dir, comet_logger, rank, world_size
-    )
-
-    if rank == 0:
-        master_summary['final_result'] = dt_result
-        with open(os.path.join(save_dir, 'summary.json'), 'w') as f:
-            json.dump(master_summary, f, indent=4)
-        print('Training finished. Summary file saved.')
-        if comet_logger: comet_logger.end()
-
-    cleanup_ddp()
-
-
-if __name__ == '__main__':
-    # Usage: torchrun --standalone --nproc_per_node=NUM_GPUS train_predictor.py
-    if "WORLD_SIZE" not in os.environ:
-        raise RuntimeError("This script must be launched with `torchrun`.")
-
-    config_instance = Config()
-    main(config_instance.__dict__)
-
-
-
-================================================================================
-FILE: Kronos-master\finetune\train_tokenizer.py
-SIZE: 11455
-SHA256: 2E1AE7E569DE6FC03E4219A796AAF2D276663C44F61497495EEE30261E3F0E98
-================================================================================
-import os
-import sys
-import json
-import time
-from time import gmtime, strftime
-import argparse
-import datetime
-import torch.distributed as dist
 import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
+from time import gmtime, strftime
+import datetime
+import logging
+from logging.handlers import RotatingFileHandler
+import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel as DDP
 
-import comet_ml
-
-# Ensure project root is in path
 sys.path.append("../")
-from config import Config
-from dataset import QlibDataset
-from model.kronos import KronosTokenizer
-# Import shared utilities
-from utils.training_utils import (
-    setup_ddp,
-    cleanup_ddp,
-    set_seed,
-    get_model_size,
-    format_time,
-)
-
-
-def create_dataloaders(config: dict, rank: int, world_size: int):
-    """
-    Creates and returns distributed dataloaders for training and validation.
-
-    Args:
-        config (dict): A dictionary of configuration parameters.
-        rank (int): The global rank of the current process.
-        world_size (int): The total number of processes.
-
-    Returns:
-        tuple: A tuple containing (train_loader, val_loader, train_dataset, valid_dataset).
-    """
-    print(f"[Rank {rank}] Creating distributed dataloaders...")
-    train_dataset = QlibDataset('train')
-    valid_dataset = QlibDataset('val')
-    print(f"[Rank {rank}] Train dataset size: {len(train_dataset)}, Validation dataset size: {len(valid_dataset)}")
-
-    train_sampler = DistributedSampler(train_dataset, num_replicas=world_size, rank=rank, shuffle=True)
-    val_sampler = DistributedSampler(valid_dataset, num_replicas=world_size, rank=rank, shuffle=False)
-
-    train_loader = DataLoader(
-        train_dataset,
-        batch_size=config['batch_size'],
-        sampler=train_sampler,
-        shuffle=False,  # Shuffle is handled by the sampler
-        num_workers=config.get('num_workers', 2),
-        pin_memory=True,
-        drop_last=True
-    )
-    val_loader = DataLoader(
-        valid_dataset,
-        batch_size=config['batch_size'],
-        sampler=val_sampler,
-        shuffle=False,
-        num_workers=config.get('num_workers', 2),
-        pin_memory=True,
-        drop_last=False
-    )
-    print(f"[Rank {rank}] Dataloaders created. Train steps/epoch: {len(train_loader)}, Val steps: {len(val_loader)}")
-    return train_loader, val_loader, train_dataset, valid_dataset
-
-
-def train_model(model, device, config, save_dir, logger, rank, world_size):
-    """
-    The main training and validation loop for the tokenizer.
-
-    Args:
-        model (DDP): The DDP-wrapped model to train.
-        device (torch.device): The device for the current process.
-        config (dict): Configuration dictionary.
-        save_dir (str): Directory to save checkpoints.
-        logger (comet_ml.Experiment): Comet logger instance.
-        rank (int): Global rank of the process.
-        world_size (int): Total number of processes.
-
-    Returns:
-        tuple: A tuple containing the trained model and a dictionary of results.
-    """
-    start_time = time.time()
-    if rank == 0:
-        effective_bs = config['batch_size'] * world_size * config['accumulation_steps']
-        print(f"[Rank {rank}] BATCHSIZE (per GPU): {config['batch_size']}")
-        print(f"[Rank {rank}] Effective total batch size: {effective_bs}")
-
-    train_loader, val_loader, train_dataset, valid_dataset = create_dataloaders(config, rank, world_size)
-
-    optimizer = torch.optim.AdamW(
-        model.parameters(),
-        lr=config['tokenizer_learning_rate'],
-        weight_decay=config['adam_weight_decay']
-    )
-
-    scheduler = torch.optim.lr_scheduler.OneCycleLR(
-        optimizer=optimizer,
-        max_lr=config['tokenizer_learning_rate'],
-        steps_per_epoch=len(train_loader),
-        epochs=config['epochs'],
-        pct_start=0.03,
-        div_factor=10
-    )
-
-    best_val_loss = float('inf')
-    dt_result = {}
-    batch_idx_global_train = 0
-
-    for epoch_idx in range(config['epochs']):
-        epoch_start_time = time.time()
-        model.train()
-        train_loader.sampler.set_epoch(epoch_idx)
-
-        # Set dataset seeds for reproducible sampling
-        train_dataset.set_epoch_seed(epoch_idx * 10000 + rank)
-        valid_dataset.set_epoch_seed(0)  # Keep validation sampling consistent
-
-        for i, (ori_batch_x, _) in enumerate(train_loader):
-            ori_batch_x = ori_batch_x.to(device, non_blocking=True)
-
-            # --- Gradient Accumulation Loop ---
-            current_batch_total_loss = 0.0
-            for j in range(config['accumulation_steps']):
-                start_idx = j * (ori_batch_x.shape[0] // config['accumulation_steps'])
-                end_idx = (j + 1) * (ori_batch_x.shape[0] // config['accumulation_steps'])
-                batch_x = ori_batch_x[start_idx:end_idx]
-
-                # Forward pass
-                zs, bsq_loss, _, _ = model(batch_x)
-                z_pre, z = zs
-
-                # Loss calculation
-                recon_loss_pre = F.mse_loss(z_pre, batch_x)
-                recon_loss_all = F.mse_loss(z, batch_x)
-                recon_loss = recon_loss_pre + recon_loss_all
-                loss = (recon_loss + bsq_loss) / 2  # Assuming w_1=w_2=1
-
-                loss_scaled = loss / config['accumulation_steps']
-                current_batch_total_loss += loss.item()
-                loss_scaled.backward()
-
-            # --- Optimizer Step after Accumulation ---
-            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=2.0)
-            optimizer.step()
-            scheduler.step()
-            optimizer.zero_grad()
-
-            # --- Logging (Master Process Only) ---
-            if rank == 0 and (batch_idx_global_train + 1) % config['log_interval'] == 0:
-                avg_loss = current_batch_total_loss / config['accumulation_steps']
-                print(
-                    f"[Rank {rank}, Epoch {epoch_idx + 1}/{config['epochs']}, Step {i + 1}/{len(train_loader)}] "
-                    f"LR {optimizer.param_groups[0]['lr']:.6f}, Loss: {avg_loss:.4f}"
-                )
-            if rank == 0 and logger:
-                avg_loss = current_batch_total_loss / config['accumulation_steps']
-                logger.log_metric('train_tokenizer_loss_batch', avg_loss, step=batch_idx_global_train)
-                logger.log_metric(f'train_vqvae_vq_loss_each_batch', bsq_loss.item(), step=batch_idx_global_train)
-                logger.log_metric(f'train_recon_loss_pre_each_batch', recon_loss_pre.item(), step=batch_idx_global_train)
-                logger.log_metric(f'train_recon_loss_each_batch', recon_loss_all.item(), step=batch_idx_global_train)
-                logger.log_metric('tokenizer_learning_rate', optimizer.param_groups[0]["lr"], step=batch_idx_global_train)
-
-            batch_idx_global_train += 1
-
-        # --- Validation Loop ---
-        model.eval()
-        tot_val_loss_sum_rank = 0.0
-        val_sample_count_rank = 0
-        with torch.no_grad():
-            for ori_batch_x, _ in val_loader:
-                ori_batch_x = ori_batch_x.to(device, non_blocking=True)
-                zs, _, _, _ = model(ori_batch_x)
-                _, z = zs
-                val_loss_item = F.mse_loss(z, ori_batch_x)
-
-                tot_val_loss_sum_rank += val_loss_item.item() * ori_batch_x.size(0)
-                val_sample_count_rank += ori_batch_x.size(0)
-
-        # Reduce validation losses from all processes
-        val_loss_sum_tensor = torch.tensor(tot_val_loss_sum_rank, device=device)
-        val_count_tensor = torch.tensor(val_sample_count_rank, device=device)
-        dist.all_reduce(val_loss_sum_tensor, op=dist.ReduceOp.SUM)
-        dist.all_reduce(val_count_tensor, op=dist.ReduceOp.SUM)
-
-        avg_val_loss = val_loss_sum_tensor.item() / val_count_tensor.item() if val_count_tensor.item() > 0 else 0
-
-        # --- End of Epoch Summary & Checkpointing (Master Process Only) ---
-        if rank == 0:
-            print(f"\n--- Epoch {epoch_idx + 1}/{config['epochs']} Summary ---")
-            print(f"Validation Loss: {avg_val_loss:.4f}")
-            print(f"Time This Epoch: {format_time(time.time() - epoch_start_time)}")
-            print(f"Total Time Elapsed: {format_time(time.time() - start_time)}\n")
-            if logger:
-                logger.log_metric('val_tokenizer_loss_epoch', avg_val_loss, epoch=epoch_idx)
-
-            if avg_val_loss < best_val_loss:
-                best_val_loss = avg_val_loss
-                save_path = f"{save_dir}/checkpoints/best_model"
-                model.module.save_pretrained(save_path)
-                print(f"Best model saved to {save_path} (Val Loss: {best_val_loss:.4f})")
-                if logger:
-                    logger.log_model("best_model", save_path)
-
-        dist.barrier()  # Ensure all processes finish the epoch before starting the next one.
-
-    dt_result['best_val_loss'] = best_val_loss
-    return model, dt_result
-
-
-def main(config: dict):
-    """
-    Main function to orchestrate the DDP training process.
-    """
-    rank, world_size, local_rank = setup_ddp()
-    device = torch.device(f"cuda:{local_rank}")
-    set_seed(config['seed'], rank)
-
-    save_dir = os.path.join(config['save_path'], config['tokenizer_save_folder_name'])
-
-    # Logger and summary setup (master process only)
-    comet_logger, master_summary = None, {}
-    if rank == 0:
-        os.makedirs(os.path.join(save_dir, 'checkpoints'), exist_ok=True)
-        master_summary = {
-            'start_time': strftime("%Y-%m-%dT%H-%M-%S", gmtime()),
-            'save_directory': save_dir,
-            'world_size': world_size,
-        }
-        if config['use_comet']:
-            comet_logger = comet_ml.Experiment(
-                api_key=config['comet_config']['api_key'],
-                project_name=config['comet_config']['project_name'],
-                workspace=config['comet_config']['workspace'],
-            )
-            comet_logger.add_tag(config['comet_tag'])
-            comet_logger.set_name(config['comet_name'])
-            comet_logger.log_parameters(config)
-            print("Comet Logger Initialized.")
-
-    dist.barrier()  # Ensure save directory is created before proceeding
-
-    # Model Initialization
-    model = KronosTokenizer.from_pretrained(config['pretrained_tokenizer_path'])
-    model.to(device)
-    model = DDP(model, device_ids=[local_rank], find_unused_parameters=False)
-
-    if rank == 0:
-        print(f"Model Size: {get_model_size(model.module)}")
-
-    # Start Training
-    _, dt_result = train_model(
-        model, device, config, save_dir, comet_logger, rank, world_size
-    )
-
-    # Finalize and save summary (master process only)
-    if rank == 0:
-        master_summary['final_result'] = dt_result
-        with open(os.path.join(save_dir, 'summary.json'), 'w') as f:
-            json.dump(master_summary, f, indent=4)
-        print('Training finished. Summary file saved.')
-        if comet_logger:
-            comet_logger.end()
-
-    cleanup_ddp()
-
-
-if __name__ == '__main__':
-    # Usage: torchrun --standalone --nproc_per_node=NUM_GPUS train_tokenizer.py
-    if "WORLD_SIZE" not in os.environ:
-        raise RuntimeError("This script must be launched with `torchrun`.")
-
-    config_instance = Config()
-    main(config_instance.__dict__)
-
-
-
-================================================================================
-FILE: Kronos-master\finetune\utils\__init__.py
-SIZE: 0
-SHA256: E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855
-================================================================================
-
-
-
-================================================================================
-FILE: Kronos-master\finetune\utils\training_utils.py
-SIZE: 3830
-SHA256: 4339A9DDE41A7FB2A949414C9C3E5D2C551A0E10C6B87E4B83E2444BF92A30E1
-================================================================================
-import os
-import random
-import datetime
-import numpy as np
-import torch
-import torch.distributed as dist
-
-
-def setup_ddp():
-    """
-    Initializes the distributed data parallel environment.
-
-    This function relies on environment variables set by `torchrun` or a similar
-    launcher. It initializes the process group and sets the CUDA device for the
-    current process.
-
-    Returns:
-        tuple: A tuple containing (rank, world_size, local_rank).
-    """
-    if not dist.is_available():
-        raise RuntimeError("torch.distributed is not available.")
-
-    dist.init_process_group(backend="nccl")
-    rank = int(os.environ["RANK"])
-    world_size = int(os.environ["WORLD_SIZE"])
-    local_rank = int(os.environ["LOCAL_RANK"])
-    torch.cuda.set_device(local_rank)
-    print(
-        f"[DDP Setup] Global Rank: {rank}/{world_size}, "
-        f"Local Rank (GPU): {local_rank} on device {torch.cuda.current_device()}"
-    )
-    return rank, world_size, local_rank
-
-
-def cleanup_ddp():
-    """Cleans up the distributed process group."""
-    if dist.is_initialized():
-        dist.destroy_process_group()
+from model import KronosTokenizer
+from finetune_base_model import CustomKlineDataset
+from config_loader import CustomFinetuneConfig
 
 
 def set_seed(seed: int, rank: int = 0):
-    """
-    Sets the random seed for reproducibility across all relevant libraries.
-
-    Args:
-        seed (int): The base seed value.
-        rank (int): The process rank, used to ensure different processes have
-                    different seeds, which can be important for data loading.
-    """
-    actual_seed = seed + rank
+    actual_seed = seed
     random.seed(actual_seed)
     np.random.seed(actual_seed)
     torch.manual_seed(actual_seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(actual_seed)
-        # The two lines below can impact performance, so they are often
-        # reserved for final experiments where reproducibility is critical.
         torch.backends.cudnn.deterministic = True
         torch.backends.cudnn.benchmark = False
 
 
 def get_model_size(model: torch.nn.Module) -> str:
-    """
-    Calculates the number of trainable parameters in a PyTorch model and returns
-    it as a human-readable string.
-
-    Args:
-        model (torch.nn.Module): The PyTorch model.
-
-    Returns:
-        str: A string representing the model size (e.g., "175.0B", "7.1M", "50.5K").
-    """
     total_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
-
     if total_params >= 1e9:
-        return f"{total_params / 1e9:.1f}B"  # Billions
+        return f"{total_params / 1e9:.1f}B"
     elif total_params >= 1e6:
-        return f"{total_params / 1e6:.1f}M"  # Millions
+        return f"{total_params / 1e6:.1f}M"
     else:
-        return f"{total_params / 1e3:.1f}K"  # Thousands
-
-
-def reduce_tensor(tensor: torch.Tensor, world_size: int, op=dist.ReduceOp.SUM) -> torch.Tensor:
-    """
-    Reduces a tensor's value across all processes in a distributed setup.
-
-    Args:
-        tensor (torch.Tensor): The tensor to be reduced.
-        world_size (int): The total number of processes.
-        op (dist.ReduceOp, optional): The reduction operation (SUM, AVG, etc.).
-                                      Defaults to dist.ReduceOp.SUM.
-
-    Returns:
-        torch.Tensor: The reduced tensor, which will be identical on all processes.
-    """
-    rt = tensor.clone()
-    dist.all_reduce(rt, op=op)
-    # Note: `dist.ReduceOp.AVG` is available in newer torch versions.
-    # For compatibility, manual division is sometimes used after a SUM.
-    if op == dist.ReduceOp.AVG:
-        rt /= world_size
-    return rt
+        return f"{total_params / 1e3:.1f}K"
 
 
 def format_time(seconds: float) -> str:
-    """
-    Formats a duration in seconds into a human-readable H:M:S string.
-
-    Args:
-        seconds (float): The total seconds.
-
-    Returns:
-        str: The formatted time string (e.g., "0:15:32").
-    """
     return str(datetime.timedelta(seconds=int(seconds)))
-
-
-
-
-
-
-================================================================================
-FILE: Kronos-master\finetune_csv\config_loader.py
-SIZE: 11688
-SHA256: 42DE95078C9445DC9BBC2374C98CE2F0E5B2B420BC80BB0806A8CC666744CD15
-================================================================================
-import os
-import yaml
-from typing import Dict, Any
-
-
-class ConfigLoader:
-    
-    def __init__(self, config_path: str):
-
-        self.config_path = config_path
-        self.config = self._load_config()
-    
-    def _load_config(self) -> Dict[str, Any]:
-
-        if not os.path.exists(self.config_path):
-            raise FileNotFoundError(f"config file not found: {self.config_path}")
-        
-        with open(self.config_path, 'r', encoding='utf-8') as f:
-            config = yaml.safe_load(f)
-        
-        config = self._resolve_dynamic_paths(config)
-        
-        return config
-    
-    def _resolve_dynamic_paths(self, config: Dict[str, Any]) -> Dict[str, Any]:
-
-        exp_name = config.get('model_paths', {}).get('exp_name', '')
-        if not exp_name:
-            return config
-        
-        base_path = config.get('model_paths', {}).get('base_path', '')
-        path_templates = {
-            'base_save_path': f"{base_path}/{exp_name}",
-            'finetuned_tokenizer': f"{base_path}/{exp_name}/tokenizer/best_model"
-        }
-        
-        if 'model_paths' in config:
-            for key, template in path_templates.items():
-                if key in config['model_paths']:
-                    # only use template when the original value is empty string
-                    current_value = config['model_paths'][key]
-                    if current_value == "" or current_value is None:
-                        config['model_paths'][key] = template
-                    else:
-                        # if the original value is not empty, use template to replace the {exp_name} placeholder
-                        if isinstance(current_value, str) and '{exp_name}' in current_value:
-                            config['model_paths'][key] = current_value.format(exp_name=exp_name)
-        
-        return config
-    
-    def get(self, key: str, default=None):
- 
-        keys = key.split('.')
-        value = self.config
-        
-        try:
-            for k in keys:
-                value = value[k]
-            return value
-        except (KeyError, TypeError):
-            return default
-    
-    def get_data_config(self) -> Dict[str, Any]:
-        return self.config.get('data', {})
-    
-    def get_training_config(self) -> Dict[str, Any]:
-        return self.config.get('training', {})
-    
-    def get_model_paths(self) -> Dict[str, str]:
-        return self.config.get('model_paths', {})
-    
-    def get_experiment_config(self) -> Dict[str, Any]:
-        return self.config.get('experiment', {})
-    
-    def get_device_config(self) -> Dict[str, Any]:
-        return self.config.get('device', {})
-    
-    def get_distributed_config(self) -> Dict[str, Any]:
-        return self.config.get('distributed', {})
-    
-    def update_config(self, updates: Dict[str, Any]):
-
-        def update_nested_dict(d, u):
-            for k, v in u.items():
-                if isinstance(v, dict):
-                    d[k] = update_nested_dict(d.get(k, {}), v)
-                else:
-                    d[k] = v
-            return d
-        
-        self.config = update_nested_dict(self.config, updates)
-    
-    def save_config(self, save_path: str = None):
-
-        if save_path is None:
-            save_path = self.config_path
-        
-        with open(save_path, 'w', encoding='utf-8') as f:
-            yaml.dump(self.config, f, default_flow_style=False, allow_unicode=True, indent=2)
-    
-    def print_config(self):
-        print("=" * 50)
-        print("Current configuration:")
-        print("=" * 50)
-        yaml.dump(self.config, default_flow_style=False, allow_unicode=True, indent=2)
-        print("=" * 50)
-
-
-class CustomFinetuneConfig:
-    
-    def __init__(self, config_path: str = None):
-
-        if config_path is None:
-            config_path = os.path.join(os.path.dirname(__file__), 'config.yaml')
-        
-        self.loader = ConfigLoader(config_path)
-        self._load_all_configs()
-    
-    def _load_all_configs(self):
-
-        data_config = self.loader.get_data_config()
-        self.data_path = data_config.get('data_path')
-        self.lookback_window = data_config.get('lookback_window', 512)
-        self.predict_window = data_config.get('predict_window', 48)
-        self.max_context = data_config.get('max_context', 512)
-        self.clip = data_config.get('clip', 5.0)
-        self.train_ratio = data_config.get('train_ratio', 0.9)
-        self.val_ratio = data_config.get('val_ratio', 0.1)
-        self.test_ratio = data_config.get('test_ratio', 0.0)
-        
-        # training configuration
-        training_config = self.loader.get_training_config()
-        # support training epochs of tokenizer and basemodel separately
-        self.tokenizer_epochs = training_config.get('tokenizer_epochs', 30)
-        self.basemodel_epochs = training_config.get('basemodel_epochs', 30)
-
-        if 'epochs' in training_config and 'tokenizer_epochs' not in training_config:
-            self.tokenizer_epochs = training_config.get('epochs', 30)
-        if 'epochs' in training_config and 'basemodel_epochs' not in training_config:
-            self.basemodel_epochs = training_config.get('epochs', 30)
-        
-        self.batch_size = training_config.get('batch_size', 160)
-        self.log_interval = training_config.get('log_interval', 50)
-        self.num_workers = training_config.get('num_workers', 6)
-        self.seed = training_config.get('seed', 100)
-        self.tokenizer_learning_rate = training_config.get('tokenizer_learning_rate', 2e-4)
-        self.predictor_learning_rate = training_config.get('predictor_learning_rate', 4e-5)
-        self.adam_beta1 = training_config.get('adam_beta1', 0.9)
-        self.adam_beta2 = training_config.get('adam_beta2', 0.95)
-        self.adam_weight_decay = training_config.get('adam_weight_decay', 0.1)
-        self.accumulation_steps = training_config.get('accumulation_steps', 1)
-        
-        model_paths = self.loader.get_model_paths()
-        self.exp_name = model_paths.get('exp_name', 'default_experiment')
-        self.pretrained_tokenizer_path = model_paths.get('pretrained_tokenizer')
-        self.pretrained_predictor_path = model_paths.get('pretrained_predictor')
-        self.base_save_path = model_paths.get('base_save_path')
-        self.tokenizer_save_name = model_paths.get('tokenizer_save_name', 'tokenizer')
-        self.basemodel_save_name = model_paths.get('basemodel_save_name', 'basemodel')
-        self.finetuned_tokenizer_path = model_paths.get('finetuned_tokenizer')
-        
-        experiment_config = self.loader.get_experiment_config()
-        self.experiment_name = experiment_config.get('name', 'kronos_custom_finetune')
-        self.experiment_description = experiment_config.get('description', '')
-        self.use_comet = experiment_config.get('use_comet', False)
-        self.train_tokenizer = experiment_config.get('train_tokenizer', True)
-        self.train_basemodel = experiment_config.get('train_basemodel', True)
-        self.skip_existing = experiment_config.get('skip_existing', False)
-
-        unified_pretrained = experiment_config.get('pre_trained', None)
-        self.pre_trained_tokenizer = experiment_config.get('pre_trained_tokenizer', unified_pretrained if unified_pretrained is not None else True)
-        self.pre_trained_predictor = experiment_config.get('pre_trained_predictor', unified_pretrained if unified_pretrained is not None else True)
-        
-        device_config = self.loader.get_device_config()
-        self.use_cuda = device_config.get('use_cuda', True)
-        self.device_id = device_config.get('device_id', 0)
-        
-        distributed_config = self.loader.get_distributed_config()
-        self.use_ddp = distributed_config.get('use_ddp', False)
-        self.ddp_backend = distributed_config.get('backend', 'nccl')
-        
-        self._compute_full_paths()
-    
-    def _compute_full_paths(self):
-
-        self.tokenizer_save_path = os.path.join(self.base_save_path, self.tokenizer_save_name)
-        self.tokenizer_best_model_path = os.path.join(self.tokenizer_save_path, 'best_model')
-        
-        self.basemodel_save_path = os.path.join(self.base_save_path, self.basemodel_save_name)
-        self.basemodel_best_model_path = os.path.join(self.basemodel_save_path, 'best_model')
-    
-    def get_tokenizer_config(self):
-
-        return {
-            'data_path': self.data_path,
-            'lookback_window': self.lookback_window,
-            'predict_window': self.predict_window,
-            'max_context': self.max_context,
-            'clip': self.clip,
-            'train_ratio': self.train_ratio,
-            'val_ratio': self.val_ratio,
-            'test_ratio': self.test_ratio,
-            'epochs': self.tokenizer_epochs,
-            'batch_size': self.batch_size,
-            'log_interval': self.log_interval,
-            'num_workers': self.num_workers,
-            'seed': self.seed,
-            'learning_rate': self.tokenizer_learning_rate,
-            'adam_beta1': self.adam_beta1,
-            'adam_beta2': self.adam_beta2,
-            'adam_weight_decay': self.adam_weight_decay,
-            'accumulation_steps': self.accumulation_steps,
-            'pretrained_model_path': self.pretrained_tokenizer_path,
-            'save_path': self.tokenizer_save_path,
-            'use_comet': self.use_comet
-        }
-    
-    def get_basemodel_config(self):
-
-        return {
-            'data_path': self.data_path,
-            'lookback_window': self.lookback_window,
-            'predict_window': self.predict_window,
-            'max_context': self.max_context,
-            'clip': self.clip,
-            'train_ratio': self.train_ratio,
-            'val_ratio': self.val_ratio,
-            'test_ratio': self.test_ratio,
-            'epochs': self.basemodel_epochs,
-            'batch_size': self.batch_size,
-            'log_interval': self.log_interval,
-            'num_workers': self.num_workers,
-            'seed': self.seed,
-            'predictor_learning_rate': self.predictor_learning_rate,
-            'tokenizer_learning_rate': self.tokenizer_learning_rate,
-            'adam_beta1': self.adam_beta1,
-            'adam_beta2': self.adam_beta2,
-            'adam_weight_decay': self.adam_weight_decay,
-            'pretrained_tokenizer_path': self.finetuned_tokenizer_path,
-            'pretrained_predictor_path': self.pretrained_predictor_path,
-            'save_path': self.basemodel_save_path,
-            'use_comet': self.use_comet
-        }
-    
-    def print_config_summary(self):
-
-        print("=" * 60)
-        print("Kronos finetuning configuration summary")
-        print("=" * 60)
-        print(f"Experiment name: {self.exp_name}")
-        print(f"Data path: {self.data_path}")
-        print(f"Lookback window: {self.lookback_window}")
-        print(f"Predict window: {self.predict_window}")
-        print(f"Tokenizer training epochs: {self.tokenizer_epochs}")
-        print(f"Basemodel training epochs: {self.basemodel_epochs}")
-        print(f"Batch size: {self.batch_size}")
-        print(f"Tokenizer learning rate: {self.tokenizer_learning_rate}")
-        print(f"Predictor learning rate: {self.predictor_learning_rate}")
-        print(f"Train tokenizer: {self.train_tokenizer}")
-        print(f"Train basemodel: {self.train_basemodel}")
-        print(f"Skip existing: {self.skip_existing}")
-        print(f"Use pre-trained tokenizer: {self.pre_trained_tokenizer}")
-        print(f"Use pre-trained predictor: {self.pre_trained_predictor}")
-        print(f"Base save path: {self.base_save_path}")
-        print(f"Tokenizer save path: {self.tokenizer_save_path}")
-        print(f"Basemodel save path: {self.basemodel_save_path}")
-        print("=" * 60)
-
-
-
-================================================================================
-FILE: Kronos-master\finetune_csv\configs\config_ali09988_candle-5min.yaml
-SIZE: 2132
-SHA256: 623B4CFEBA27C92F5567E488E421AED23B119CD32279A2B08B1F3627752855E3
-================================================================================
-#This is a template config for custom finetuning kronos on csv data
-#这是一份模板config，用于kronos的csv自定义数据微调
-
-data:
-  data_path: "/xxxx/Kronos/finetune_csv/data/HK_ali_09988_kline_5min_all.csv"
-  lookback_window: 512
-  predict_window: 48
-  max_context: 512
-  clip: 5.0
-  # dataset split ratio
-  train_ratio: 0.9
-  val_ratio: 0.1
-  test_ratio: 0.0
-
-training:
-  # control the training epochs of tokenizer and basemodel
-  tokenizer_epochs: 30
-  basemodel_epochs: 20
-  batch_size: 32
-  log_interval: 50
-  num_workers: 6
-  seed: 42
-  
-  tokenizer_learning_rate: 0.0002
-  predictor_learning_rate: 0.000001
-  
-  adam_beta1: 0.9
-  adam_beta2: 0.95
-  adam_weight_decay: 0.1
-  
-  # gradient accumulation steps for tokenizer training
-  accumulation_steps: 1
-
-# model path configuration
-model_paths:
-  # pretrained model path
-  pretrained_tokenizer: "/xxx/Kronos/pretrained/Kronos-Tokenizer-base"
-  pretrained_predictor: "/xxx/Kronos/pretrained/Kronos-base"
-  
-  # experiment name - other paths will be generated based on this
-  exp_name: "HK_ali_09988_kline_5min_all"
-  base_path: "/xxx/Kronos/finetune_csv/finetuned/"
-
-  # the following paths will be generated based on exp_name, no need to modify manually
-  # way 1: leave empty string, the system will generate the full path
-  base_save_path: ""  #  /xxxx/Kronos/finetune_csv/finetuned/{exp_name}
-  finetuned_tokenizer: ""  # /xxxx/Kronos/finetune_csv/finetuned/{exp_name}/tokenizer/best_model
-  
-  # way 2: use template string, {exp_name} will be replaced with the actual experiment name
-  # base_save_path: "/xxxx/Kronos/finetune_csv/finetuned/{exp_name}"
-  # finetuned_tokenizer: "/xxxx/Kronos/finetune_csv/finetuned/{exp_name}/tokenizer/best_model"
-  
-  tokenizer_save_name: "tokenizer"
-  basemodel_save_name: "basemodel"
-
-experiment:
-  name: "kronos_custom_finetune"
-  description: "Custom finetune for HK stock data"
-  use_comet: false
-  
-  # control the training phase
-  train_tokenizer: true
-  train_basemodel: true
-  
-  # if true, skip the existing model training
-  skip_existing: false
-
-# device configuration
-device:
-  use_cuda: true
-  device_id: 0
-  
-
-
-
-================================================================================
-FILE: Kronos-master\finetune_csv\finetune_base_model.py
-SIZE: 19127
-SHA256: 42C89111582B932F8B2D099F2748D84C7A7B5843BE101167B4B15B0D978ECE30
-================================================================================
-import os
-import sys
-import json
-import time
-import pickle
-import random
-import pandas as pd
-import numpy as np
-import torch
-import torch.nn as nn
-from torch.utils.data import Dataset, DataLoader
-from torch.utils.data.distributed import DistributedSampler
-from time import gmtime, strftime
-import logging
-from logging.handlers import RotatingFileHandler
-import datetime
-import torch.distributed as dist
-from torch.nn.parallel import DistributedDataParallel as DDP
-
-sys.path.append('../')
-from model import Kronos, KronosTokenizer, KronosPredictor
-from config_loader import CustomFinetuneConfig
-
-
-class CustomKlineDataset(Dataset):
-    
-    def __init__(self, data_path, data_type='train', lookback_window=90, predict_window=10, 
-                 clip=5.0, seed=100, train_ratio=0.7, val_ratio=0.15, test_ratio=0.15):
-        self.data_path = data_path
-        self.data_type = data_type
-        self.lookback_window = lookback_window
-        self.predict_window = predict_window
-        self.window = lookback_window + predict_window + 1
-        self.clip = clip
-        self.seed = seed
-        self.train_ratio = train_ratio
-        self.val_ratio = val_ratio
-        self.test_ratio = test_ratio
-        
-        self.feature_list = ['open', 'high', 'low', 'close', 'volume', 'amount']
-        self.time_feature_list = ['minute', 'hour', 'weekday', 'day', 'month']
-        
-        self.py_rng = random.Random(seed)
-        
-        self._load_and_preprocess_data()
-        self._split_data_by_time()
-        
-        self.n_samples = len(self.data) - self.window + 1
-            
-        print(f"[{data_type.upper()}] Data length: {len(self.data)}, Available samples: {self.n_samples}")
-    
-    def _load_and_preprocess_data(self):
-        df = pd.read_csv(self.data_path)
-        
-        df['timestamps'] = pd.to_datetime(df['timestamps'])
-        df = df.sort_values('timestamps').reset_index(drop=True)
-        
-        self.timestamps = df['timestamps'].copy()
-        
-        df['minute'] = df['timestamps'].dt.minute
-        df['hour'] = df['timestamps'].dt.hour
-        df['weekday'] = df['timestamps'].dt.weekday
-        df['day'] = df['timestamps'].dt.day
-        df['month'] = df['timestamps'].dt.month
-        
-        self.data = df[self.feature_list + self.time_feature_list].copy()
-        
-        if self.data.isnull().any().any():
-            print("Warning: Missing values found in data, performing forward fill")
-            self.data = self.data.fillna(method='ffill')
-        
-        print(f"Original data time range: {self.timestamps.min()} to {self.timestamps.max()}")
-        print(f"Original data total length: {len(df)} records")
-    
-    def _split_data_by_time(self):
-        total_length = len(self.data)
-        
-        train_end = int(total_length * self.train_ratio)
-        val_end = int(total_length * (self.train_ratio + self.val_ratio))
-        
-        if self.data_type == 'train':
-            self.data = self.data.iloc[:train_end].copy()
-            self.timestamps = self.timestamps.iloc[:train_end].copy()
-            print(f"[{self.data_type.upper()}] Training set: first {train_end} time points ({self.train_ratio})")
-            print(f"[{self.data_type.upper()}] Training set time range: {self.timestamps.min()} to {self.timestamps.max()}")
-        elif self.data_type == 'val':
-            self.data = self.data.iloc[train_end:val_end].copy()
-            self.timestamps = self.timestamps.iloc[train_end:val_end].copy()
-            print(f"[{self.data_type.upper()}] Validation set: time points {train_end+1} to {val_end} ({self.val_ratio})")
-            print(f"[{self.data_type.upper()}] Validation set time range: {self.timestamps.min()} to {self.timestamps.max()}")
-        elif self.data_type == 'test':
-            self.data = self.data.iloc[val_end:].copy()
-            self.timestamps = self.timestamps.iloc[val_end:].copy()
-            print(f"[{self.data_type.upper()}] Test set: after time point {val_end+1}")
-            print(f"[{self.data_type.upper()}] Test set time range: {self.timestamps.min()} to {self.timestamps.max()}")
-        
-        print(f"[{self.data_type.upper()}] Data length after split: {len(self.data)} records")
-    
-    def set_epoch_seed(self, epoch):
-        epoch_seed = self.seed + epoch
-        self.py_rng.seed(epoch_seed)
-        self.current_epoch = epoch
-    
-    def __len__(self):
-        return self.n_samples
-    
-    def __getitem__(self, idx):
-        max_start = len(self.data) - self.window
-        if max_start <= 0:
-            raise ValueError("Data length insufficient to create samples")
-        
-        if self.data_type == 'train':
-            epoch = getattr(self, 'current_epoch', 0)
-            start_idx = (idx * 9973 + (epoch + 1) * 104729) % (max_start + 1)
-        else:
-            start_idx = idx % (max_start + 1)
-        
-        end_idx = start_idx + self.window
-        
-        window_data = self.data.iloc[start_idx:end_idx]
-        
-        x = window_data[self.feature_list].values.astype(np.float32)
-        x_stamp = window_data[self.time_feature_list].values.astype(np.float32)
-        
-        x_mean, x_std = np.mean(x, axis=0), np.std(x, axis=0)
-        x = (x - x_mean) / (x_std + 1e-5)
-        x = np.clip(x, -self.clip, self.clip)
-        
-        x_tensor = torch.from_numpy(x)
-        x_stamp_tensor = torch.from_numpy(x_stamp)
-        
-        return x_tensor, x_stamp_tensor
-
-
 
 
 def setup_logging(exp_name: str, log_dir: str, rank: int = 0) -> logging.Logger:
     os.makedirs(log_dir, exist_ok=True)
     
-    logger = logging.getLogger(f"basemodel_training_rank_{rank}")
+    logger = logging.getLogger(f"tokenizer_training_rank_{rank}")
     logger.setLevel(logging.INFO)
     
     if logger.handlers:
         return logger
     
-    log_file = os.path.join(log_dir, f"basemodel_training_rank_{rank}.log")
+    log_file = os.path.join(log_dir, f"tokenizer_training_rank_{rank}.log")
     file_handler = RotatingFileHandler(
         log_file, 
         maxBytes=10*1024*1024,
@@ -12456,7 +88,7 @@ def setup_logging(exp_name: str, log_dir: str, rank: int = 0) -> logging.Logger:
     if console_handler is not None:
         logger.addHandler(console_handler)
     
-    logger.info(f"=== Basemodel Training Started ===")
+    logger.info(f"=== Tokenizer Training Started ===")
     logger.info(f"Experiment Name: {exp_name}")
     logger.info(f"Log Directory: {log_dir}")
     logger.info(f"Rank: {rank}")
@@ -12467,11 +99,11 @@ def setup_logging(exp_name: str, log_dir: str, rank: int = 0) -> logging.Logger:
 
 def create_dataloaders(config):
     if not dist.is_available() or not dist.is_initialized() or dist.get_rank() == 0:
-        print("Creating data loaders...")
+        print("Creating tokenizer training data loaders...")
     
     train_dataset = CustomKlineDataset(
         data_path=config.data_path,
-        data_type='train',
+        data_type="train",
         lookback_window=config.lookback_window,
         predict_window=config.predict_window,
         clip=config.clip,
@@ -12483,7 +115,7 @@ def create_dataloaders(config):
     
     val_dataset = CustomKlineDataset(
         data_path=config.data_path,
-        data_type='val',
+        data_type="val",
         lookback_window=config.lookback_window,
         predict_window=config.predict_window,
         clip=config.clip,
@@ -12523,25 +155,25 @@ def create_dataloaders(config):
     return train_loader, val_loader, train_dataset, val_dataset, train_sampler, val_sampler
 
 
-def train_model(model, tokenizer, device, config, save_dir, logger):
-    logger.info("Starting training...")
+def train_tokenizer(model, device, config, save_dir, logger):
+    logger.info("Starting tokenizer training...")
     use_ddp = dist.is_available() and dist.is_initialized()
     rank = dist.get_rank() if use_ddp else 0
     world_size = dist.get_world_size() if use_ddp else 1
     
     train_loader, val_loader, train_dataset, val_dataset, train_sampler, val_sampler = create_dataloaders(config)
+    
     optimizer = torch.optim.AdamW(
         model.parameters(),
-        lr=config.predictor_learning_rate,
-        betas=(config.adam_beta1, config.adam_beta2),
+        lr=config.tokenizer_learning_rate,
         weight_decay=config.adam_weight_decay
     )
     
     scheduler = torch.optim.lr_scheduler.OneCycleLR(
         optimizer,
-        max_lr=config.predictor_learning_rate,
+        max_lr=config.tokenizer_learning_rate,
         steps_per_epoch=len(train_loader),
-        epochs=config.basemodel_epochs,
+        epochs=config.tokenizer_epochs,
         pct_start=0.03,
         div_factor=10
     )
@@ -12550,10 +182,12 @@ def train_model(model, tokenizer, device, config, save_dir, logger):
         local_rank = int(os.environ.get("LOCAL_RANK", "0"))
         model = DDP(model, device_ids=[local_rank], output_device=local_rank, find_unused_parameters=False)
 
-    best_val_loss = float('inf')
+    best_val_loss = float("inf")
     batch_idx_global = 0
     
-    for epoch in range(config.basemodel_epochs):
+    accumulation_steps = getattr(config, 'accumulation_steps', 1)
+    
+    for epoch in range(config.tokenizer_epochs):
         epoch_start_time = time.time()
         model.train()
         
@@ -12562,78 +196,78 @@ def train_model(model, tokenizer, device, config, save_dir, logger):
         if train_sampler is not None:
             train_sampler.set_epoch(epoch)
         
-        epoch_train_loss = 0.0
-        train_batches = 0
-        
-        for batch_idx, (batch_x, batch_x_stamp) in enumerate(train_loader):
-            batch_x = batch_x.to(device, non_blocking=True)
-            batch_x_stamp = batch_x_stamp.to(device, non_blocking=True)
+        for batch_idx, (ori_batch_x, _) in enumerate(train_loader):
+            ori_batch_x = ori_batch_x.to(device, non_blocking=True)
             
-            with torch.no_grad():
-                token_seq_0, token_seq_1 = tokenizer.encode(batch_x, half=True)
+            current_batch_total_loss = 0.0
+            for j in range(accumulation_steps):
+                start_idx = j * (ori_batch_x.shape[0] // accumulation_steps)
+                end_idx = (j + 1) * (ori_batch_x.shape[0] // accumulation_steps)
+                batch_x = ori_batch_x[start_idx:end_idx]
+                
+                zs, bsq_loss, _, _ = (model.module if use_ddp else model)(batch_x)
+                z_pre, z = zs
+                
+                recon_loss_pre = F.mse_loss(z_pre, batch_x)
+                recon_loss_all = F.mse_loss(z, batch_x)
+                recon_loss = recon_loss_pre + recon_loss_all
+                loss = (recon_loss + bsq_loss) / 2
+                
+                loss_scaled = loss / accumulation_steps
+                current_batch_total_loss += loss.item()
+                loss_scaled.backward()
             
-            token_in = [token_seq_0[:, :-1], token_seq_1[:, :-1]]
-            token_out = [token_seq_0[:, 1:], token_seq_1[:, 1:]]
-            
-            logits = (model.module if use_ddp else model)(token_in[0], token_in[1], batch_x_stamp[:, :-1, :])
-            loss, s1_loss, s2_loss = (model.module if use_ddp else model).head.compute_loss(logits[0], logits[1], token_out[0], token_out[1])
-            
-            optimizer.zero_grad()
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_((model.module if use_ddp else model).parameters(), max_norm=3.0)
+            torch.nn.utils.clip_grad_norm_((model.module if use_ddp else model).parameters(), max_norm=2.0)
             optimizer.step()
             scheduler.step()
-            
-            epoch_train_loss += loss.item()
-            train_batches += 1
+            optimizer.zero_grad()
             
             if (batch_idx_global + 1) % config.log_interval == 0:
-                lr = optimizer.param_groups[0]['lr']
-                log_msg = (f"[Epoch {epoch+1}/{config.basemodel_epochs}, Step {batch_idx+1}/{len(train_loader)}] "
-                          f"LR: {lr:.6f}, Loss: {loss.item():.4f}")
+                avg_loss = current_batch_total_loss / accumulation_steps
+                lr = optimizer.param_groups[0]["lr"]
+                log_msg = (f"[Epoch {epoch+1}/{config.tokenizer_epochs}, Step {batch_idx+1}/{len(train_loader)}] "
+                          f"LR: {lr:.6f}, Loss: {avg_loss:.4f}")
                 logger.info(log_msg)
                 if rank == 0:
                     print(log_msg)
+                
+                detail_msg = (f"  - VQ Loss: {bsq_loss.item():.4f}\n"
+                            f"  - Recon Loss Pre: {recon_loss_pre.item():.4f}\n"
+                            f"  - Recon Loss All: {recon_loss_all.item():.4f}")
+                logger.info(detail_msg)
+                if rank == 0:
+                    print(detail_msg)
             
             batch_idx_global += 1
         
         model.eval()
-        val_loss = 0.0
-        val_batches = 0
+        tot_val_loss_sum_rank = 0.0
+        val_sample_count_rank = 0
         
         with torch.no_grad():
-            for batch_x, batch_x_stamp in val_loader:
-                batch_x = batch_x.to(device, non_blocking=True)
-                batch_x_stamp = batch_x_stamp.to(device, non_blocking=True)
+            for ori_batch_x, _ in val_loader:
+                ori_batch_x = ori_batch_x.to(device, non_blocking=True)
+                zs, _, _, _ = (model.module if use_ddp else model)(ori_batch_x)
+                _, z = zs
+                val_loss_item = F.mse_loss(z, ori_batch_x)
                 
-                token_seq_0, token_seq_1 = tokenizer.encode(batch_x, half=True)
-                token_in = [token_seq_0[:, :-1], token_seq_1[:, :-1]]
-                token_out = [token_seq_0[:, 1:], token_seq_1[:, 1:]]
-                
-                logits = (model.module if use_ddp else model)(token_in[0], token_in[1], batch_x_stamp[:, :-1, :])
-                loss, _, _ = (model.module if use_ddp else model).head.compute_loss(logits[0], logits[1], token_out[0], token_out[1])
-                
-                val_loss += loss.item()
-                val_batches += 1
+                tot_val_loss_sum_rank += val_loss_item.item() * ori_batch_x.size(0)
+                val_sample_count_rank += ori_batch_x.size(0)
         
         if use_ddp:
-            tensor_sum = torch.tensor([epoch_train_loss, train_batches, val_loss, val_batches], dtype=torch.float64, device=device)
+            tensor_sum = torch.tensor([tot_val_loss_sum_rank, val_sample_count_rank], dtype=torch.float64, device=device)
             dist.all_reduce(tensor_sum, op=dist.ReduceOp.SUM)
-            epoch_train_loss_all = tensor_sum[0].item()
-            train_batches_all = int(tensor_sum[1].item())
-            val_loss_all = tensor_sum[2].item()
-            val_batches_all = int(tensor_sum[3].item())
-            avg_train_loss = (epoch_train_loss_all / train_batches_all) if train_batches_all > 0 else 0.0
-            avg_val_loss = (val_loss_all / val_batches_all) if val_batches_all > 0 else 0.0
+            tot_val_loss_all = tensor_sum[0].item()
+            val_count_all = int(tensor_sum[1].item())
+            avg_val_loss = (tot_val_loss_all / val_count_all) if val_count_all > 0 else 0.0
         else:
-            avg_train_loss = epoch_train_loss / train_batches if train_batches > 0 else 0
-            avg_val_loss = val_loss / val_batches if val_batches > 0 else 0
+            avg_val_loss = tot_val_loss_sum_rank / val_sample_count_rank if val_sample_count_rank > 0 else 0
         
         epoch_time = time.time() - epoch_start_time
-        epoch_summary = (f"\n--- Epoch {epoch+1}/{config.basemodel_epochs} Summary ---\n"
-                       f"Training Loss: {avg_train_loss:.4f}\n"
+        epoch_summary = (f"\n--- Epoch {epoch+1}/{config.tokenizer_epochs} Summary ---\n"
                        f"Validation Loss: {avg_val_loss:.4f}\n"
-                       f"Epoch Time: {epoch_time:.2f} seconds\n")
+                       f"Epoch Time: {format_time(epoch_time)}\n"
+                       f"Total Training Time: {format_time(time.time() - epoch_start_time)}\n")
         logger.info(epoch_summary)
         if rank == 0:
             print(epoch_summary)
@@ -12654,103 +288,13915 @@ def train_model(model, tokenizer, device, config, save_dir, logger):
 def main():
     import argparse
     
-    parser = argparse.ArgumentParser(description='Kronos Basemodel Fine-tuning Training')
+    parser = argparse.ArgumentParser(description='Kronos Tokenizer Fine-tuning Training')
     parser.add_argument('--config', type=str, default='config.yaml', 
                        help='Configuration file path (default: config.yaml)')
     args = parser.parse_args()
     
+    config = CustomFinetuneConfig(args.config)
+
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
     
     config = CustomFinetuneConfig(args.config)
     
-    os.makedirs(config.basemodel_save_path, exist_ok=True)
+    os.makedirs(config.tokenizer_save_path, exist_ok=True)
     
     log_dir = os.path.join(config.base_save_path, "logs")
     logger = setup_logging(config.exp_name, log_dir, 0)
     
-    torch.manual_seed(config.seed)
-    np.random.seed(config.seed)
-    random.seed(config.seed)
+    set_seed(config.seed)
     
-    logger.info("Loading pretrained model or random initialization...")
-    print("Loading pretrained model or random initialization...")
+    # 加载预训练tokenizer
     if getattr(config, 'pre_trained_tokenizer', True):
-        tokenizer = KronosTokenizer.from_pretrained(config.finetuned_tokenizer_path)
+        logger.info("Loading pretrained tokenizer...")
+        print("Loading pretrained tokenizer...")
+        tokenizer = KronosTokenizer.from_pretrained(config.pretrained_tokenizer_path)
     else:
+        print("pre_trained_tokenizer=False, randomly initializing Tokenizer architecture")
         import json, os
-        print("pre_trained_tokenizer=False, randomly initializing Tokenizer architecture for training")
-        cfg_path_tok = os.path.join(config.pretrained_tokenizer_path if hasattr(config, 'pretrained_tokenizer_path') else config.finetuned_tokenizer_path, 'config.json')
-        with open(cfg_path_tok, 'r') as f:
-            arch_t = json.load(f)
-        tokenizer = KronosTokenizer(
-            d_in=arch_t.get('d_in', 6),
-            d_model=arch_t.get('d_model', 256),
-            n_heads=arch_t.get('n_heads', 4),
-            ff_dim=arch_t.get('ff_dim', 512),
-            n_enc_layers=arch_t.get('n_enc_layers', 4),
-            n_dec_layers=arch_t.get('n_dec_layers', 4),
-            ffn_dropout_p=arch_t.get('ffn_dropout_p', 0.0),
-            attn_dropout_p=arch_t.get('attn_dropout_p', 0.0),
-            resid_dropout_p=arch_t.get('resid_dropout_p', 0.0),
-            s1_bits=arch_t.get('s1_bits', 10),
-            s2_bits=arch_t.get('s2_bits', 10),
-            beta=arch_t.get('beta', 0.05),
-            gamma0=arch_t.get('gamma0', 1.0),
-            gamma=arch_t.get('gamma', 1.1),
-            zeta=arch_t.get('zeta', 0.05),
-            group_size=arch_t.get('group_size', 4)
-        )
-
-    if getattr(config, 'pre_trained_predictor', True):
-        model = Kronos.from_pretrained(config.pretrained_predictor_path)
-    else:
-        import json, os
-        print("pre_trained_predictor=False, randomly initializing Predictor architecture for training")
-        cfg_path = os.path.join(config.pretrained_predictor_path, 'config.json')
+        cfg_path = os.path.join(config.pretrained_tokenizer_path, 'config.json')
         with open(cfg_path, 'r') as f:
             arch = json.load(f)
-        model = Kronos(
+        tokenizer = KronosTokenizer(
+            d_in=arch.get('d_in', 6),
+            d_model=arch.get('d_model', 256),
+            n_heads=arch.get('n_heads', 4),
+            ff_dim=arch.get('ff_dim', 512),
+            n_enc_layers=arch.get('n_enc_layers', 4),
+            n_dec_layers=arch.get('n_dec_layers', 4),
+            ffn_dropout_p=arch.get('ffn_dropout_p', 0.0),
+            attn_dropout_p=arch.get('attn_dropout_p', 0.0),
+            resid_dropout_p=arch.get('resid_dropout_p', 0.0),
             s1_bits=arch.get('s1_bits', 10),
             s2_bits=arch.get('s2_bits', 10),
-            n_layers=arch.get('n_layers', 12),
-            d_model=arch.get('d_model', 832),
-            n_heads=arch.get('n_heads', 16),
-            ff_dim=arch.get('ff_dim', 2048),
-            ffn_dropout_p=arch.get('ffn_dropout_p', 0.2),
-            attn_dropout_p=arch.get('attn_dropout_p', 0.0),
-            resid_dropout_p=arch.get('resid_dropout_p', 0.2),
-            token_dropout_p=arch.get('token_dropout_p', 0.0),
-            learn_te=arch.get('learn_te', True)
+            beta=arch.get('beta', 0.05),
+            gamma0=arch.get('gamma0', 1.0),
+            gamma=arch.get('gamma', 1.1),
+            zeta=arch.get('zeta', 0.05),
+            group_size=arch.get('group_size', 4)
         )
-    
     tokenizer = tokenizer.to(device)
-    model = model.to(device)
     
-    model_size = sum(p.numel() for p in model.parameters())
-    logger.info(f"Model parameters: {model_size:,}")
-    print(f"Model parameters: {model_size:,}")
+    model_size = get_model_size(tokenizer)
+    logger.info(f"Tokenizer parameters: {model_size}")
+    print(f"Tokenizer parameters: {model_size}")
     
     logger.info("=== Training Configuration ===")
     logger.info(f"Data path: {config.data_path}")
     logger.info(f"Lookback window: {config.lookback_window}")
     logger.info(f"Predict window: {config.predict_window}")
     logger.info(f"Batch size: {config.batch_size}")
-    logger.info(f"Learning rate: {config.predictor_learning_rate}")
-    logger.info(f"Training epochs: {config.basemodel_epochs}")
+    logger.info(f"Learning rate: {config.tokenizer_learning_rate}")
+    logger.info(f"Training epochs: {config.tokenizer_epochs}")
     logger.info(f"Device: {device}")
-    logger.info(f"Tokenizer path: {config.finetuned_tokenizer_path}")
-    logger.info(f"Pretrained model path: {config.pretrained_predictor_path}")
+    logger.info(f"Distributed training: False")
     
-    logger.info("Starting fine-tuning training...")
-    print("Starting fine-tuning training...")
-    best_val_loss = train_model(model, tokenizer, device, config, config.basemodel_save_path, logger)
+    logger.info("Starting tokenizer fine-tuning training...")
+    print("Starting tokenizer fine-tuning training...")
+    best_val_loss = train_tokenizer(tokenizer, device, config, config.tokenizer_save_path, logger)
     
-    final_msg = f"Training completed! Best validation loss: {best_val_loss:.4f}\nModel saved to: {config.basemodel_save_path}"
+    final_msg = f"Tokenizer training completed! Best validation loss: {best_val_loss:.4f}\nModel saved to: {config.tokenizer_save_path}"
     logger.info(final_msg)
     print(final_msg)
 
 
 if __name__ == "__main__":
     main()
+    
 
+
+
+================================================================================
+FILE: Kronos-master\finetune_csv\train_sequential.py
+SIZE: 15358
+SHA256: 6A2A8C95284767F85A5D9CCED71DCC0E2FC42C6E8CAE6BE1BFF81F059E83679E
+================================================================================
+import os
+import sys
+import time
+import argparse
+import torch
+import torch.nn as nn
+from torch.utils.data import DataLoader
+import torch.distributed as dist
+
+sys.path.append('../')
+from model import Kronos, KronosTokenizer, KronosPredictor
+
+from config_loader import CustomFinetuneConfig
+from finetune_tokenizer import train_tokenizer, set_seed, setup_logging as setup_tokenizer_logging
+from finetune_base_model import train_model, create_dataloaders, setup_logging as setup_basemodel_logging
+
+
+class SequentialTrainer:
+    
+    def __init__(self, config_path: str = None):
+        self.config = CustomFinetuneConfig(config_path)
+        self.rank = int(os.environ.get("RANK", "0"))
+        self.world_size = int(os.environ.get("WORLD_SIZE", "1"))
+        self.local_rank = int(os.environ.get("LOCAL_RANK", str(self.config.device_id if hasattr(self.config, 'device_id') else 0)))
+        self.device = self._setup_device()
+        
+        self.config.print_config_summary()
+    
+    def _setup_device(self):
+        if self.config.use_cuda and torch.cuda.is_available():
+            torch.cuda.set_device(self.local_rank)
+            device = torch.device(f"cuda:{self.local_rank}")
+        else:
+            device = torch.device("cpu")
+        
+        if self.rank == 0:
+            print(f"Using device: {device} (rank={self.rank}, world_size={self.world_size}, local_rank={self.local_rank})")
+        return device
+    
+    def _setup_distributed(self):
+        if self.world_size > 1 and torch.cuda.is_available():
+            backend = os.environ.get("DIST_BACKEND", "nccl").lower()
+            if not dist.is_initialized():
+                dist.init_process_group(backend=backend)
+            if self.rank == 0:
+                print(f"Distributed training initialized: backend={backend}, world_size={self.world_size}")
+        else:
+            if self.rank == 0:
+                print("Distributed training not enabled, using single GPU/CPU training")
+    
+    def _check_existing_models(self):
+        tokenizer_exists = os.path.exists(self.config.tokenizer_best_model_path)
+        basemodel_exists = os.path.exists(self.config.basemodel_best_model_path)
+        
+        print(f"Tokenizer model exists: {tokenizer_exists}")
+        print(f"Basemodel model exists: {basemodel_exists}")
+        
+        return tokenizer_exists, basemodel_exists
+    
+    def _create_directories(self):
+        os.makedirs(self.config.tokenizer_save_path, exist_ok=True)
+        os.makedirs(self.config.basemodel_save_path, exist_ok=True)
+        print(f"Created directory: {self.config.tokenizer_save_path}")
+        print(f"Created directory: {self.config.basemodel_save_path}")
+    
+    def train_tokenizer_phase(self):
+        print("\n" + "="*60)
+        print("Starting Tokenizer Fine-tuning Phase")
+        print("="*60)
+        
+        tokenizer_exists, _ = self._check_existing_models()
+        if tokenizer_exists and self.config.skip_existing:
+            print("Tokenizer model already exists, skipping training")
+            return True
+        
+        log_dir = os.path.join(self.config.base_save_path, "logs")
+        logger = setup_tokenizer_logging(self.config.exp_name, log_dir, self.rank)
+        
+        set_seed(self.config.seed)
+        
+        if getattr(self.config, 'pre_trained_tokenizer', True):
+            logger.info("Loading pretrained tokenizer...")
+            if self.rank == 0:
+                print("Loading pretrained tokenizer...")
+            tokenizer = KronosTokenizer.from_pretrained(self.config.pretrained_tokenizer_path)
+        else:
+            if self.rank == 0:
+                print("pre_trained_tokenizer=False, randomly initializing Tokenizer architecture")
+            import json
+            cfg_path = os.path.join(self.config.pretrained_tokenizer_path, 'config.json')
+            with open(cfg_path, 'r') as f:
+                arch = json.load(f)
+            tokenizer = KronosTokenizer(
+                d_in=arch.get('d_in', 6),
+                d_model=arch.get('d_model', 256),
+                n_heads=arch.get('n_heads', 4),
+                ff_dim=arch.get('ff_dim', 512),
+                n_enc_layers=arch.get('n_enc_layers', 4),
+                n_dec_layers=arch.get('n_dec_layers', 4),
+                ffn_dropout_p=arch.get('ffn_dropout_p', 0.0),
+                attn_dropout_p=arch.get('attn_dropout_p', 0.0),
+                resid_dropout_p=arch.get('resid_dropout_p', 0.0),
+                s1_bits=arch.get('s1_bits', 10),
+                s2_bits=arch.get('s2_bits', 10),
+                beta=arch.get('beta', 0.05),
+                gamma0=arch.get('gamma0', 1.0),
+                gamma=arch.get('gamma', 1.1),
+                zeta=arch.get('zeta', 0.05),
+                group_size=arch.get('group_size', 4)
+            )
+        tokenizer = tokenizer.to(self.device)
+        
+        model_size = sum(p.numel() for p in tokenizer.parameters())
+        logger.info(f"Tokenizer parameters: {model_size:,}")
+        if self.rank == 0:
+            print(f"Tokenizer parameters: {model_size:,}")
+        
+        logger.info("=== Training Configuration ===")
+        logger.info(f"Data path: {self.config.data_path}")
+        logger.info(f"Lookback window: {self.config.lookback_window}")
+        logger.info(f"Predict window: {self.config.predict_window}")
+        logger.info(f"Batch size: {self.config.batch_size}")
+        logger.info(f"Learning rate: {self.config.tokenizer_learning_rate}")
+        logger.info(f"Training epochs: {self.config.tokenizer_epochs}")
+        logger.info(f"Device: {self.device}")
+        logger.info(f"Distributed training: False")
+        
+        logger.info("Starting tokenizer fine-tuning training...")
+        if self.rank == 0:
+            print("Starting tokenizer fine-tuning training...")
+        start_time = time.time()
+        best_val_loss = train_tokenizer(
+            tokenizer,
+            self.device,
+            self.config,
+            self.config.tokenizer_save_path,
+            logger,
+        )
+        training_time = time.time() - start_time
+        
+        final_msg = f"Tokenizer training completed! Best validation loss: {best_val_loss:.4f}\nTraining time: {training_time/60:.2f} minutes\nModel saved to: {self.config.tokenizer_save_path}"
+        logger.info(final_msg)
+        if self.rank == 0:
+            print(f"\n{final_msg}")
+        
+        return True
+    
+    def train_basemodel_phase(self):
+        print("\n" + "="*60)
+        print("Starting Basemodel Fine-tuning Phase")
+        print("="*60)
+        
+        if getattr(self.config, 'pre_trained_tokenizer', True):
+            if not os.path.exists(self.config.finetuned_tokenizer_path):
+                raise FileNotFoundError(f"Fine-tuned tokenizer does not exist: {self.config.finetuned_tokenizer_path}")
+        
+        _, basemodel_exists = self._check_existing_models()
+        if basemodel_exists and self.config.skip_existing:
+            print("Basemodel model already exists, skipping training")
+            return True
+        
+        log_dir = os.path.join(self.config.base_save_path, "logs")
+        logger = setup_basemodel_logging(self.config.exp_name, log_dir, self.rank)
+        
+        set_seed(self.config.seed)
+        
+        if getattr(self.config, 'pre_trained_tokenizer', True):
+            logger.info("Loading fine-tuned tokenizer...")
+            if self.rank == 0:
+                print("Loading fine-tuned tokenizer...")
+            tokenizer = KronosTokenizer.from_pretrained(self.config.finetuned_tokenizer_path)
+        else:
+            if self.rank == 0:
+                print("pre_trained_tokenizer=False, randomly initializing Tokenizer architecture for Predictor training")
+            import json
+            cfg_path = os.path.join(self.config.pretrained_tokenizer_path, 'config.json')
+            with open(cfg_path, 'r') as f:
+                arch = json.load(f)
+            tokenizer = KronosTokenizer(
+                d_in=arch.get('d_in', 6),
+                d_model=arch.get('d_model', 256),
+                n_heads=arch.get('n_heads', 4),
+                ff_dim=arch.get('ff_dim', 512),
+                n_enc_layers=arch.get('n_enc_layers', 4),
+                n_dec_layers=arch.get('n_dec_layers', 4),
+                ffn_dropout_p=arch.get('ffn_dropout_p', 0.0),
+                attn_dropout_p=arch.get('attn_dropout_p', 0.0),
+                resid_dropout_p=arch.get('resid_dropout_p', 0.0),
+                s1_bits=arch.get('s1_bits', 10),
+                s2_bits=arch.get('s2_bits', 10),
+                beta=arch.get('beta', 0.05),
+                gamma0=arch.get('gamma0', 1.0),
+                gamma=arch.get('gamma', 1.1),
+                zeta=arch.get('zeta', 0.05),
+                group_size=arch.get('group_size', 4)
+            )
+        tokenizer = tokenizer.to(self.device)
+        
+        if getattr(self.config, 'pre_trained_predictor', True):
+            logger.info("Loading pretrained predictor...")
+            if self.rank == 0:
+                print("Loading pretrained predictor...")
+            model = Kronos.from_pretrained(self.config.pretrained_predictor_path)
+        else:
+            if self.rank == 0:
+                print("pre_trained_predictor=False, randomly initializing Predictor architecture")
+            import json
+            cfg_path = os.path.join(self.config.pretrained_predictor_path, 'config.json')
+            with open(cfg_path, 'r') as f:
+                arch = json.load(f)
+            print("model_config: ", arch)
+            model = Kronos(
+                s1_bits=arch.get('s1_bits', 10),
+                s2_bits=arch.get('s2_bits', 10),
+                n_layers=arch.get('n_layers', 12),
+                d_model=arch.get('d_model', 832),
+                n_heads=arch.get('n_heads', 16),
+                ff_dim=arch.get('ff_dim', 2048),
+                ffn_dropout_p=arch.get('ffn_dropout_p', 0.2),
+                attn_dropout_p=arch.get('attn_dropout_p', 0.0),
+                resid_dropout_p=arch.get('resid_dropout_p', 0.2),
+                token_dropout_p=arch.get('token_dropout_p', 0.0),
+                learn_te=arch.get('learn_te', True)
+            )
+        model = model.to(self.device)
+        
+        model_size = sum(p.numel() for p in model.parameters())
+        logger.info(f"Model parameters: {model_size:,}")
+        if self.rank == 0:
+            print(f"Model parameters: {model_size:,}")
+        
+        logger.info("=== Training Configuration ===")
+        logger.info(f"Data path: {self.config.data_path}")
+        logger.info(f"Lookback window: {self.config.lookback_window}")
+        logger.info(f"Predict window: {self.config.predict_window}")
+        logger.info(f"Batch size: {self.config.batch_size}")
+        logger.info(f"Learning rate: {self.config.predictor_learning_rate}")
+        logger.info(f"Training epochs: {self.config.basemodel_epochs}")
+        logger.info(f"Device: {self.device}")
+        logger.info(f"Tokenizer path: {self.config.finetuned_tokenizer_path}")
+        logger.info(f"Pretrained model path: {self.config.pretrained_predictor_path}")
+        
+        logger.info("Starting fine-tuning training...")
+        if self.rank == 0:
+            print("Starting fine-tuning training...")
+        start_time = time.time()
+        best_val_loss = train_model(
+            model,
+            tokenizer,
+            self.device,
+            self.config,
+            self.config.basemodel_save_path,
+            logger,
+        )
+        training_time = time.time() - start_time
+        
+        final_msg = f"Basemodel training completed! Best validation loss: {best_val_loss:.4f}\nTraining time: {training_time/60:.2f} minutes\nModel saved to: {self.config.basemodel_save_path}"
+        logger.info(final_msg)
+        if self.rank == 0:
+            print(f"\n{final_msg}")
+        
+        return True
+    
+    def run_training(self):
+        if self.rank == 0:
+            print("Starting Kronos model sequential fine-tuning training")
+            print(f"Experiment name: {self.config.experiment_name}")
+            print(f"Experiment description: {self.config.experiment_description}")
+        
+        self._setup_distributed()
+        
+        self._create_directories()
+        
+        tokenizer_exists, basemodel_exists = self._check_existing_models()
+        
+        total_start_time = time.time()
+        
+        try:
+            if self.config.train_tokenizer:
+                success = self.train_tokenizer_phase()
+                if not success:
+                    print("Tokenizer training failed, terminating training")
+                    return False
+            else:
+                print("Skipping Tokenizer training phase")
+            
+            if self.config.train_basemodel:
+                success = self.train_basemodel_phase()
+                if not success:
+                    print("Basemodel training failed, terminating training")
+                    return False
+            else:
+                print("Skipping Basemodel training phase")
+            
+            total_time = time.time() - total_start_time
+            
+            if self.rank == 0:
+                print("\n" + "="*60)
+                print("Training completed!")
+                print("="*60)
+                print(f"Total training time: {total_time/60:.2f} minutes")
+                print(f"Tokenizer model: {self.config.tokenizer_best_model_path}")
+                print(f"Basemodel model: {self.config.basemodel_best_model_path}")
+                print("="*60)
+            
+            return True
+            
+        except Exception as e:
+            if self.rank == 0:
+                print(f"Error occurred during training: {str(e)}")
+            import traceback
+            traceback.print_exc()
+            return False
+        
+        finally:
+            pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Kronos Model Sequential Fine-tuning Training')
+    parser.add_argument('--config', type=str, default='config.yaml', 
+                       help='Configuration file path (default: config.yaml)')
+    parser.add_argument('--skip-tokenizer', action='store_true', 
+                       help='Skip tokenizer training phase')
+    parser.add_argument('--skip-basemodel', action='store_true', 
+                       help='Skip basemodel training phase')
+    parser.add_argument('--skip-existing', action='store_true', 
+                       help='Skip training for existing models')
+    
+    args = parser.parse_args()
+    
+    trainer = SequentialTrainer(args.config)
+    
+    if args.skip_tokenizer:
+        trainer.config.train_tokenizer = False
+    if args.skip_basemodel:
+        trainer.config.train_basemodel = False
+    if args.skip_existing:
+        trainer.config.skip_existing = True
+    
+    success = trainer.run_training()
+    
+    if success:
+        print("Training completed successfully!")
+        if dist.is_available() and dist.is_initialized():
+            dist.barrier()
+            dist.destroy_process_group()
+        sys.exit(0)
+    else:
+        print("Training failed!")
+        if dist.is_available() and dist.is_initialized():
+            try:
+                dist.barrier()
+                dist.destroy_process_group()
+            except Exception:
+                pass
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
+
+
+
+================================================================================
+FILE: Kronos-master\model\__init__.py
+SIZE: 412
+SHA256: F8F856CA3FEDADCAAC97E196BE23D1AEDA1C3C9FFE8903D66D43EA3BCAC6240C
+================================================================================
+from .kronos import KronosTokenizer, Kronos, KronosPredictor
+
+model_dict = {
+    'kronos_tokenizer': KronosTokenizer,
+    'kronos': Kronos,
+    'kronos_predictor': KronosPredictor
+}
+
+
+def get_model_class(model_name):
+    if model_name in model_dict:
+        return model_dict[model_name]
+    else:
+        print(f"Model {model_name} not found in model_dict")
+        raise NotImplementedError
+
+
+
+
+
+================================================================================
+FILE: Kronos-master\model\kronos.py
+SIZE: 30133
+SHA256: 0A5F90282E2039C2DE0771473419715C845DEF154896DBD0F5747837E6241032
+================================================================================
+import numpy as np
+import pandas as pd
+import torch
+from huggingface_hub import PyTorchModelHubMixin
+import sys
+
+from tqdm import trange
+
+sys.path.append("../")
+from model.module import *
+
+
+class KronosTokenizer(nn.Module, PyTorchModelHubMixin):
+    """
+    KronosTokenizer module for tokenizing input data using a hybrid quantization approach.
+
+    This tokenizer utilizes a combination of encoder and decoder Transformer blocks
+    along with the Binary Spherical Quantization (BSQuantizer) to compress and decompress input data.
+
+    Args:
+           d_in (int): Input dimension.
+           d_model (int): Model dimension.
+           n_heads (int): Number of attention heads.
+           ff_dim (int): Feed-forward dimension.
+           n_enc_layers (int): Number of encoder layers.
+           n_dec_layers (int): Number of decoder layers.
+           ffn_dropout_p (float): Dropout probability for feed-forward networks.
+           attn_dropout_p (float): Dropout probability for attention mechanisms.
+           resid_dropout_p (float): Dropout probability for residual connections.
+           s1_bits (int): Number of bits for the pre token in BSQuantizer.
+           s2_bits (int): Number of bits for the post token in BSQuantizer.
+           beta (float): Beta parameter for BSQuantizer.
+           gamma0 (float): Gamma0 parameter for BSQuantizer.
+           gamma (float): Gamma parameter for BSQuantizer.
+           zeta (float): Zeta parameter for BSQuantizer.
+           group_size (int): Group size parameter for BSQuantizer.
+
+    """
+
+    def __init__(self, d_in, d_model, n_heads, ff_dim, n_enc_layers, n_dec_layers, ffn_dropout_p, attn_dropout_p, resid_dropout_p, s1_bits, s2_bits, beta, gamma0, gamma, zeta, group_size):
+
+        super().__init__()
+        self.d_in = d_in
+        self.d_model = d_model
+        self.n_heads = n_heads
+        self.ff_dim = ff_dim
+        self.enc_layers = n_enc_layers
+        self.dec_layers = n_dec_layers
+        self.ffn_dropout_p = ffn_dropout_p
+        self.attn_dropout_p = attn_dropout_p
+        self.resid_dropout_p = resid_dropout_p
+
+        self.s1_bits = s1_bits
+        self.s2_bits = s2_bits
+        self.codebook_dim = s1_bits + s2_bits # Total dimension of the codebook after quantization
+        self.embed = nn.Linear(self.d_in, self.d_model)
+        self.head = nn.Linear(self.d_model, self.d_in)
+
+        # Encoder Transformer Blocks
+        self.encoder = nn.ModuleList([
+            TransformerBlock(self.d_model, self.n_heads, self.ff_dim, self.ffn_dropout_p, self.attn_dropout_p, self.resid_dropout_p)
+            for _ in range(self.enc_layers - 1)
+        ])
+        # Decoder Transformer Blocks
+        self.decoder = nn.ModuleList([
+            TransformerBlock(self.d_model, self.n_heads, self.ff_dim, self.ffn_dropout_p, self.attn_dropout_p, self.resid_dropout_p)
+            for _ in range(self.dec_layers - 1)
+        ])
+        self.quant_embed = nn.Linear(in_features=self.d_model, out_features=self.codebook_dim) # Linear layer before quantization
+        self.post_quant_embed_pre = nn.Linear(in_features=self.s1_bits, out_features=self.d_model) # Linear layer after quantization (pre part - s1 bits)
+        self.post_quant_embed = nn.Linear(in_features=self.codebook_dim, out_features=self.d_model) # Linear layer after quantization (full codebook)
+        self.tokenizer = BSQuantizer(self.s1_bits, self.s2_bits, beta, gamma0, gamma, zeta, group_size) # BSQuantizer module
+
+    def forward(self, x):
+        """
+        Forward pass of the KronosTokenizer.
+
+        Args:
+            x (torch.Tensor): Input tensor of shape (batch_size, seq_len, d_in).
+
+        Returns:
+            tuple: A tuple containing:
+                - tuple: (z_pre, z) - Reconstructed outputs from decoder with s1_bits and full codebook respectively,
+                         both of shape (batch_size, seq_len, d_in).
+                - torch.Tensor: bsq_loss - Loss from the BSQuantizer.
+                - torch.Tensor: quantized - Quantized representation from BSQuantizer.
+                - torch.Tensor: z_indices - Indices from the BSQuantizer.
+        """
+        z = self.embed(x)
+
+        for layer in self.encoder:
+            z = layer(z)
+
+        z = self.quant_embed(z) # (B, T, codebook)
+
+        bsq_loss, quantized, z_indices = self.tokenizer(z)
+
+        quantized_pre = quantized[:, :, :self.s1_bits] # Extract the first part of quantized representation (s1_bits)
+        z_pre = self.post_quant_embed_pre(quantized_pre)
+
+        z = self.post_quant_embed(quantized)
+
+        # Decoder layers (for pre part - s1 bits)
+        for layer in self.decoder:
+            z_pre = layer(z_pre)
+        z_pre = self.head(z_pre)
+
+        # Decoder layers (for full codebook)
+        for layer in self.decoder:
+            z = layer(z)
+        z = self.head(z)
+
+        return (z_pre, z), bsq_loss, quantized, z_indices
+
+    def indices_to_bits(self, x, half=False):
+        """
+        Converts indices to bit representations and scales them.
+
+        Args:
+            x (torch.Tensor): Indices tensor.
+            half (bool, optional): Whether to process only half of the codebook dimension. Defaults to False.
+
+        Returns:
+            torch.Tensor: Bit representation tensor.
+        """
+        if half:
+            x1 = x[0] # Assuming x is a tuple of indices if half is True
+            x2 = x[1]
+            mask = 2 ** torch.arange(self.codebook_dim//2, device=x1.device, dtype=torch.long) # Create a mask for bit extraction
+            x1 = (x1.unsqueeze(-1) & mask) != 0 # Extract bits for the first half
+            x2 = (x2.unsqueeze(-1) & mask) != 0 # Extract bits for the second half
+            x = torch.cat([x1, x2], dim=-1) # Concatenate the bit representations
+        else:
+            mask = 2 ** torch.arange(self.codebook_dim, device=x.device, dtype=torch.long) # Create a mask for bit extraction
+            x = (x.unsqueeze(-1) & mask) != 0 # Extract bits
+
+        x = x.float() * 2 - 1 # Convert boolean to bipolar (-1, 1)
+        q_scale = 1. / (self.codebook_dim ** 0.5) # Scaling factor
+        x = x * q_scale
+        return x
+
+    def encode(self, x, half=False):
+        """
+        Encodes the input data into quantized indices.
+
+        Args:
+            x (torch.Tensor): Input tensor of shape (batch_size, seq_len, d_in).
+            half (bool, optional): Whether to use half quantization in BSQuantizer. Defaults to False.
+
+        Returns:
+            torch.Tensor: Quantized indices from BSQuantizer.
+        """
+        z = self.embed(x)
+        for layer in self.encoder:
+            z = layer(z)
+        z = self.quant_embed(z)
+
+        bsq_loss, quantized, z_indices = self.tokenizer(z, half=half, collect_metrics=False)
+        return z_indices
+
+    def decode(self, x, half=False):
+        """
+        Decodes quantized indices back to the input data space.
+
+        Args:
+            x (torch.Tensor): Quantized indices tensor.
+            half (bool, optional): Whether the indices were generated with half quantization. Defaults to False.
+
+        Returns:
+            torch.Tensor: Reconstructed output tensor of shape (batch_size, seq_len, d_in).
+        """
+        quantized = self.indices_to_bits(x, half)
+        z = self.post_quant_embed(quantized)
+        for layer in self.decoder:
+            z = layer(z)
+        z = self.head(z)
+        return z
+
+
+class Kronos(nn.Module, PyTorchModelHubMixin):
+    """
+    Kronos Model.
+
+    Args:
+        s1_bits (int): Number of bits for pre tokens.
+        s2_bits (int): Number of bits for post tokens.
+        n_layers (int): Number of Transformer blocks.
+        d_model (int): Dimension of the model's embeddings and hidden states.
+        n_heads (int): Number of attention heads in the MultiheadAttention layers.
+        ff_dim (int): Dimension of the feedforward network in the Transformer blocks.
+        ffn_dropout_p (float): Dropout probability for the feedforward network.
+        attn_dropout_p (float): Dropout probability for the attention layers.
+        resid_dropout_p (float): Dropout probability for residual connections.
+        token_dropout_p (float): Dropout probability for token embeddings.
+        learn_te (bool): Whether to use learnable temporal embeddings.
+    """
+
+    def __init__(self, s1_bits, s2_bits, n_layers, d_model, n_heads, ff_dim, ffn_dropout_p, attn_dropout_p, resid_dropout_p, token_dropout_p, learn_te):
+        super().__init__()
+        self.s1_bits = s1_bits
+        self.s2_bits = s2_bits
+        self.n_layers = n_layers
+        self.d_model = d_model
+        self.n_heads = n_heads
+        self.learn_te = learn_te
+        self.ff_dim = ff_dim
+        self.ffn_dropout_p = ffn_dropout_p
+        self.attn_dropout_p = attn_dropout_p
+        self.resid_dropout_p = resid_dropout_p
+        self.token_dropout_p = token_dropout_p
+
+        self.s1_vocab_size = 2 ** self.s1_bits
+        self.token_drop = nn.Dropout(self.token_dropout_p)
+        self.embedding = HierarchicalEmbedding(self.s1_bits, self.s2_bits, self.d_model)
+        self.time_emb = TemporalEmbedding(self.d_model, self.learn_te)
+        self.transformer = nn.ModuleList([
+            TransformerBlock(self.d_model, self.n_heads, self.ff_dim, self.ffn_dropout_p, self.attn_dropout_p, self.resid_dropout_p)
+            for _ in range(self.n_layers)
+        ])
+        self.norm = RMSNorm(self.d_model)
+        self.dep_layer = DependencyAwareLayer(self.d_model)
+        self.head = DualHead(self.s1_bits, self.s2_bits, self.d_model)
+        self.apply(self._init_weights)
+
+    def _init_weights(self, module):
+
+        if isinstance(module, nn.Linear):
+            nn.init.xavier_normal_(module.weight)
+            if module.bias is not None:
+                nn.init.zeros_(module.bias)
+        elif isinstance(module, nn.Embedding):
+            nn.init.normal_(module.weight, mean=0, std=self.embedding.d_model ** -0.5)
+        elif isinstance(module, nn.LayerNorm):
+            nn.init.ones_(module.weight)
+            nn.init.zeros_(module.bias)
+        elif isinstance(module, RMSNorm):
+            nn.init.ones_(module.weight)
+
+    def forward(self, s1_ids, s2_ids, stamp=None, padding_mask=None, use_teacher_forcing=False, s1_targets=None):
+        """
+        Args:
+            s1_ids (torch.Tensor): Input tensor of s1 token IDs. Shape: [batch_size, seq_len]
+            s2_ids (torch.Tensor): Input tensor of s2 token IDs. Shape: [batch_size, seq_len]
+            stamp (torch.Tensor, optional): Temporal stamp tensor. Shape: [batch_size, seq_len]. Defaults to None.
+            padding_mask (torch.Tensor, optional): Mask for padding tokens. Shape: [batch_size, seq_len]. Defaults to None.
+            use_teacher_forcing (bool, optional): Whether to use teacher forcing for s1 decoding. Defaults to False.
+            s1_targets (torch.Tensor, optional): Target s1 token IDs for teacher forcing. Shape: [batch_size, seq_len]. Defaults to None.
+
+        Returns:
+            Tuple[torch.Tensor, torch.Tensor]:
+                - s1 logits: Logits for s1 token predictions. Shape: [batch_size, seq_len, s1_vocab_size]
+                - s2_logits: Logits for s2 token predictions, conditioned on s1. Shape: [batch_size, seq_len, s2_vocab_size]
+        """
+        x = self.embedding([s1_ids, s2_ids])
+        if stamp is not None:
+            time_embedding = self.time_emb(stamp)
+            x = x + time_embedding
+        x = self.token_drop(x)
+
+        for layer in self.transformer:
+            x = layer(x, key_padding_mask=padding_mask)
+
+        x = self.norm(x)
+
+        s1_logits = self.head(x)
+
+        if use_teacher_forcing:
+            sibling_embed = self.embedding.emb_s1(s1_targets)
+        else:
+            s1_probs = F.softmax(s1_logits.detach(), dim=-1)
+            sample_s1_ids = torch.multinomial(s1_probs.view(-1, self.s1_vocab_size), 1).view(s1_ids.shape)
+            sibling_embed = self.embedding.emb_s1(sample_s1_ids)
+
+        x2 = self.dep_layer(x, sibling_embed, key_padding_mask=padding_mask) # Dependency Aware Layer: Condition on s1 embeddings
+        s2_logits = self.head.cond_forward(x2)
+        return s1_logits, s2_logits
+
+    def decode_s1(self, s1_ids, s2_ids, stamp=None, padding_mask=None):
+        """
+        Decodes only the s1 tokens.
+
+        This method performs a forward pass to predict only s1 tokens. It returns the s1 logits
+        and the context representation from the Transformer, which can be used for subsequent s2 decoding.
+
+        Args:
+            s1_ids (torch.Tensor): Input tensor of s1 token IDs. Shape: [batch_size, seq_len]
+            s2_ids (torch.Tensor): Input tensor of s2 token IDs. Shape: [batch_size, seq_len]
+            stamp (torch.Tensor, optional): Temporal stamp tensor. Shape: [batch_size, seq_len]. Defaults to None.
+            padding_mask (torch.Tensor, optional): Mask for padding tokens. Shape: [batch_size, seq_len]. Defaults to None.
+
+        Returns:
+            Tuple[torch.Tensor, torch.Tensor]:
+                - s1 logits: Logits for s1 token predictions. Shape: [batch_size, seq_len, s1_vocab_size]
+                - context: Context representation from the Transformer. Shape: [batch_size, seq_len, d_model]
+        """
+        x = self.embedding([s1_ids, s2_ids])
+        if stamp is not None:
+            time_embedding = self.time_emb(stamp)
+            x = x + time_embedding
+        x = self.token_drop(x)
+
+        for layer in self.transformer:
+            x = layer(x, key_padding_mask=padding_mask)
+
+        x = self.norm(x)
+
+        s1_logits = self.head(x)
+        return s1_logits, x
+
+    def decode_s2(self, context, s1_ids, padding_mask=None):
+        """
+        Decodes the s2 tokens, conditioned on the context and s1 tokens.
+
+        This method decodes s2 tokens based on a pre-computed context representation (typically from `decode_s1`)
+        and the s1 token IDs. It uses the dependency-aware layer and the conditional s2 head to predict s2 tokens.
+
+        Args:
+            context (torch.Tensor): Context representation from the transformer (output of decode_s1).
+                                     Shape: [batch_size, seq_len, d_model]
+            s1_ids (torch.Tensor): Input tensor of s1 token IDs. Shape: [batch_size, seq_len]
+            padding_mask (torch.Tensor, optional): Mask for padding tokens. Shape: [batch_size, seq_len]. Defaults to None.
+
+        Returns:
+            torch.Tensor: s2 logits. Shape: [batch_size, seq_len, s2_vocab_size]
+        """
+        sibling_embed = self.embedding.emb_s1(s1_ids)
+        x2 = self.dep_layer(context, sibling_embed, key_padding_mask=padding_mask)
+        return self.head.cond_forward(x2)
+
+
+def top_k_top_p_filtering(
+        logits,
+        top_k: int = 0,
+        top_p: float = 1.0,
+        filter_value: float = -float("Inf"),
+        min_tokens_to_keep: int = 1,
+):
+    """Filter a distribution of logits using top-k and/or nucleus (top-p) filtering
+    Args:
+        logits: logits distribution shape (batch size, vocabulary size)
+        if top_k > 0: keep only top k tokens with highest probability (top-k filtering).
+        if top_p < 1.0: keep the top tokens with cumulative probability >= top_p (nucleus filtering).
+            Nucleus filtering is described in Holtzman et al. (http://arxiv.org/abs/1904.09751)
+        Make sure we keep at least min_tokens_to_keep per batch example in the output
+    From: https://gist.github.com/thomwolf/1a5a29f6962089e871b94cbd09daf317
+    """
+    if top_k > 0:
+        top_k = min(max(top_k, min_tokens_to_keep), logits.size(-1))  # Safety check
+        # Remove all tokens with a probability less than the last token of the top-k
+        indices_to_remove = logits < torch.topk(logits, top_k)[0][..., -1, None]
+        logits[indices_to_remove] = filter_value
+        return logits
+
+    if top_p < 1.0:
+        sorted_logits, sorted_indices = torch.sort(logits, descending=True)
+        cumulative_probs = torch.cumsum(F.softmax(sorted_logits, dim=-1), dim=-1)
+
+        # Remove tokens with cumulative probability above the threshold (token with 0 are kept)
+        sorted_indices_to_remove = cumulative_probs > top_p
+        if min_tokens_to_keep > 1:
+            # Keep at least min_tokens_to_keep (set to min_tokens_to_keep-1 because we add the first one below)
+            sorted_indices_to_remove[..., :min_tokens_to_keep] = 0
+        # Shift the indices to the right to keep also the first token above the threshold
+        sorted_indices_to_remove[..., 1:] = sorted_indices_to_remove[..., :-1].clone()
+        sorted_indices_to_remove[..., 0] = 0
+
+        # scatter sorted tensors to original indexing
+        indices_to_remove = sorted_indices_to_remove.scatter(1, sorted_indices, sorted_indices_to_remove)
+        logits[indices_to_remove] = filter_value
+        return logits
+
+
+def sample_from_logits(logits, temperature=1.0, top_k=None, top_p=None, sample_logits=True):
+    logits = logits / temperature
+    if top_k is not None or top_p is not None:
+        if top_k > 0 or top_p < 1.0:
+            logits = top_k_top_p_filtering(logits, top_k=top_k, top_p=top_p)
+
+    probs = F.softmax(logits, dim=-1)
+
+    if not sample_logits:
+        _, x = torch.topk(probs, k=1, dim=-1)
+    else:
+        x = torch.multinomial(probs, num_samples=1)
+
+    return x
+
+
+def auto_regressive_inference(tokenizer, model, x, x_stamp, y_stamp, max_context, pred_len, clip=5, T=1.0, top_k=0, top_p=0.99, sample_count=5, verbose=False):
+    with torch.no_grad():
+        x = torch.clip(x, -clip, clip)
+
+        device = x.device
+        x = x.unsqueeze(1).repeat(1, sample_count, 1, 1).reshape(-1, x.size(1), x.size(2)).to(device)
+        x_stamp = x_stamp.unsqueeze(1).repeat(1, sample_count, 1, 1).reshape(-1, x_stamp.size(1), x_stamp.size(2)).to(device)
+        y_stamp = y_stamp.unsqueeze(1).repeat(1, sample_count, 1, 1).reshape(-1, y_stamp.size(1), y_stamp.size(2)).to(device)
+
+        x_token = tokenizer.encode(x, half=True)
+        
+        initial_seq_len = x.size(1)
+        batch_size = x_token[0].size(0)
+        total_seq_len = initial_seq_len + pred_len
+        full_stamp = torch.cat([x_stamp, y_stamp], dim=1)
+
+        generated_pre = x_token[0].new_empty(batch_size, pred_len)
+        generated_post = x_token[1].new_empty(batch_size, pred_len)
+
+        pre_buffer = x_token[0].new_zeros(batch_size, max_context)
+        post_buffer = x_token[1].new_zeros(batch_size, max_context)
+        buffer_len = min(initial_seq_len, max_context)
+        if buffer_len > 0:
+            start_idx = max(0, initial_seq_len - max_context)
+            pre_buffer[:, :buffer_len] = x_token[0][:, start_idx:start_idx + buffer_len]
+            post_buffer[:, :buffer_len] = x_token[1][:, start_idx:start_idx + buffer_len]
+
+        if verbose:
+            ran = trange
+        else:
+            ran = range
+        for i in ran(pred_len):
+            current_seq_len = initial_seq_len + i
+            window_len = min(current_seq_len, max_context)
+
+            if current_seq_len <= max_context:
+                input_tokens = [
+                    pre_buffer[:, :window_len],
+                    post_buffer[:, :window_len]
+                ]
+            else:
+                input_tokens = [pre_buffer, post_buffer]
+
+            context_end = current_seq_len
+            context_start = max(0, context_end - max_context)
+            current_stamp = full_stamp[:, context_start:context_end, :].contiguous()
+
+            s1_logits, context = model.decode_s1(input_tokens[0], input_tokens[1], current_stamp)
+            s1_logits = s1_logits[:, -1, :]
+            sample_pre = sample_from_logits(s1_logits, temperature=T, top_k=top_k, top_p=top_p, sample_logits=True)
+
+            s2_logits = model.decode_s2(context, sample_pre)
+            s2_logits = s2_logits[:, -1, :]
+            sample_post = sample_from_logits(s2_logits, temperature=T, top_k=top_k, top_p=top_p, sample_logits=True)
+
+            generated_pre[:, i] = sample_pre.squeeze(-1)
+            generated_post[:, i] = sample_post.squeeze(-1)
+
+            if current_seq_len < max_context:
+                pre_buffer[:, current_seq_len] = sample_pre.squeeze(-1)
+                post_buffer[:, current_seq_len] = sample_post.squeeze(-1)
+            else:
+                pre_buffer.copy_(torch.roll(pre_buffer, shifts=-1, dims=1))
+                post_buffer.copy_(torch.roll(post_buffer, shifts=-1, dims=1))
+                pre_buffer[:, -1] = sample_pre.squeeze(-1)
+                post_buffer[:, -1] = sample_post.squeeze(-1)
+
+        full_pre = torch.cat([x_token[0], generated_pre], dim=1)
+        full_post = torch.cat([x_token[1], generated_post], dim=1)
+
+        context_start = max(0, total_seq_len - max_context)
+        input_tokens = [
+            full_pre[:, context_start:total_seq_len].contiguous(),
+            full_post[:, context_start:total_seq_len].contiguous()
+        ]
+        z = tokenizer.decode(input_tokens, half=True)
+        z = z.reshape(-1, sample_count, z.size(1), z.size(2))
+        preds = z.cpu().numpy()
+        preds = np.mean(preds, axis=1)
+
+        return preds
+
+
+def calc_time_stamps(x_timestamp):
+    time_df = pd.DataFrame()
+    time_df['minute'] = x_timestamp.dt.minute
+    time_df['hour'] = x_timestamp.dt.hour
+    time_df['weekday'] = x_timestamp.dt.weekday
+    time_df['day'] = x_timestamp.dt.day
+    time_df['month'] = x_timestamp.dt.month
+    return time_df
+
+
+class KronosPredictor:
+
+    def __init__(self, model, tokenizer, device=None, max_context=512, clip=5):
+        self.tokenizer = tokenizer
+        self.model = model
+        self.max_context = max_context
+        self.clip = clip
+        self.price_cols = ['open', 'high', 'low', 'close']
+        self.vol_col = 'volume'
+        self.amt_vol = 'amount'
+        self.time_cols = ['minute', 'hour', 'weekday', 'day', 'month']
+        
+        # Auto-detect device if not specified
+        if device is None:
+            if torch.cuda.is_available():
+                device = "cuda:0"
+            elif hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
+                device = "mps"
+            else:
+                device = "cpu"
+        
+        self.device = device
+
+        self.tokenizer = self.tokenizer.to(self.device)
+        self.model = self.model.to(self.device)
+
+    def generate(self, x, x_stamp, y_stamp, pred_len, T, top_k, top_p, sample_count, verbose):
+
+        x_tensor = torch.from_numpy(np.array(x).astype(np.float32)).to(self.device)
+        x_stamp_tensor = torch.from_numpy(np.array(x_stamp).astype(np.float32)).to(self.device)
+        y_stamp_tensor = torch.from_numpy(np.array(y_stamp).astype(np.float32)).to(self.device)
+
+        preds = auto_regressive_inference(self.tokenizer, self.model, x_tensor, x_stamp_tensor, y_stamp_tensor, self.max_context, pred_len,
+                                          self.clip, T, top_k, top_p, sample_count, verbose)
+        preds = preds[:, -pred_len:, :]
+        return preds
+
+    def predict(self, df, x_timestamp, y_timestamp, pred_len, T=1.0, top_k=0, top_p=0.9, sample_count=1, verbose=True):
+
+        if not isinstance(df, pd.DataFrame):
+            raise ValueError("Input must be a pandas DataFrame.")
+
+        if not all(col in df.columns for col in self.price_cols):
+            raise ValueError(f"Price columns {self.price_cols} not found in DataFrame.")
+
+        df = df.copy()
+        if self.vol_col not in df.columns:
+            df[self.vol_col] = 0.0  # Fill missing volume with zeros
+            df[self.amt_vol] = 0.0  # Fill missing amount with zeros
+        if self.amt_vol not in df.columns and self.vol_col in df.columns:
+            df[self.amt_vol] = df[self.vol_col] * df[self.price_cols].mean(axis=1)
+
+        if df[self.price_cols + [self.vol_col, self.amt_vol]].isnull().values.any():
+            raise ValueError("Input DataFrame contains NaN values in price or volume columns.")
+
+        x_time_df = calc_time_stamps(x_timestamp)
+        y_time_df = calc_time_stamps(y_timestamp)
+
+        x = df[self.price_cols + [self.vol_col, self.amt_vol]].values.astype(np.float32)
+        x_stamp = x_time_df.values.astype(np.float32)
+        y_stamp = y_time_df.values.astype(np.float32)
+
+        x_mean, x_std = np.mean(x, axis=0), np.std(x, axis=0)
+
+        x = (x - x_mean) / (x_std + 1e-5)
+        x = np.clip(x, -self.clip, self.clip)
+
+        x = x[np.newaxis, :]
+        x_stamp = x_stamp[np.newaxis, :]
+        y_stamp = y_stamp[np.newaxis, :]
+
+        preds = self.generate(x, x_stamp, y_stamp, pred_len, T, top_k, top_p, sample_count, verbose)
+
+        preds = preds.squeeze(0)
+        preds = preds * (x_std + 1e-5) + x_mean
+
+        pred_df = pd.DataFrame(preds, columns=self.price_cols + [self.vol_col, self.amt_vol], index=y_timestamp)
+        return pred_df
+
+
+    def predict_batch(self, df_list, x_timestamp_list, y_timestamp_list, pred_len, T=1.0, top_k=0, top_p=0.9, sample_count=1, verbose=True):
+        """
+        Perform parallel (batch) prediction on multiple time series. All series must have the same historical length and prediction length (pred_len).
+
+        Args:
+            df_list (List[pd.DataFrame]): List of input DataFrames, each containing price columns and optional volume/amount columns.
+            x_timestamp_list (List[pd.DatetimeIndex or Series]): List of timestamps corresponding to historical data, length should match the number of rows in each DataFrame.
+            y_timestamp_list (List[pd.DatetimeIndex or Series]): List of future prediction timestamps, length should equal pred_len.
+            pred_len (int): Number of prediction steps.
+            T (float): Sampling temperature.
+            top_k (int): Top-k filtering threshold.
+            top_p (float): Top-p (nucleus sampling) threshold.
+            sample_count (int): Number of parallel samples per series, automatically averaged internally.
+            verbose (bool): Whether to display autoregressive progress.
+
+        Returns:
+            List[pd.DataFrame]: List of prediction results in the same order as input, each DataFrame contains
+                                `open, high, low, close, volume, amount` columns, indexed by corresponding `y_timestamp`.
+        """
+        # Basic validation
+        if not isinstance(df_list, (list, tuple)) or not isinstance(x_timestamp_list, (list, tuple)) or not isinstance(y_timestamp_list, (list, tuple)):
+            raise ValueError("df_list, x_timestamp_list, y_timestamp_list must be list or tuple types.")
+        if not (len(df_list) == len(x_timestamp_list) == len(y_timestamp_list)):
+            raise ValueError("df_list, x_timestamp_list, y_timestamp_list must have consistent lengths.")
+
+        num_series = len(df_list)
+
+        x_list = []
+        x_stamp_list = []
+        y_stamp_list = []
+        means = []
+        stds = []
+        seq_lens = []
+        y_lens = []
+
+        for i in range(num_series):
+            df = df_list[i]
+            if not isinstance(df, pd.DataFrame):
+                raise ValueError(f"Input at index {i} is not a pandas DataFrame.")
+            if not all(col in df.columns for col in self.price_cols):
+                raise ValueError(f"DataFrame at index {i} is missing price columns {self.price_cols}.")
+
+            df = df.copy()
+            if self.vol_col not in df.columns:
+                df[self.vol_col] = 0.0
+                df[self.amt_vol] = 0.0
+            if self.amt_vol not in df.columns and self.vol_col in df.columns:
+                df[self.amt_vol] = df[self.vol_col] * df[self.price_cols].mean(axis=1)
+
+            if df[self.price_cols + [self.vol_col, self.amt_vol]].isnull().values.any():
+                raise ValueError(f"DataFrame at index {i} contains NaN values in price or volume columns.")
+
+            x_timestamp = x_timestamp_list[i]
+            y_timestamp = y_timestamp_list[i]
+
+            x_time_df = calc_time_stamps(x_timestamp)
+            y_time_df = calc_time_stamps(y_timestamp)
+
+            x = df[self.price_cols + [self.vol_col, self.amt_vol]].values.astype(np.float32)
+            x_stamp = x_time_df.values.astype(np.float32)
+            y_stamp = y_time_df.values.astype(np.float32)
+
+            if x.shape[0] != x_stamp.shape[0]:
+                raise ValueError(f"Inconsistent lengths at index {i}: x has {x.shape[0]} vs x_stamp has {x_stamp.shape[0]}.")
+            if y_stamp.shape[0] != pred_len:
+                raise ValueError(f"y_timestamp length at index {i} should equal pred_len={pred_len}, got {y_stamp.shape[0]}.")
+
+            x_mean, x_std = np.mean(x, axis=0), np.std(x, axis=0)
+            x_norm = (x - x_mean) / (x_std + 1e-5)
+            x_norm = np.clip(x_norm, -self.clip, self.clip)
+
+            x_list.append(x_norm)
+            x_stamp_list.append(x_stamp)
+            y_stamp_list.append(y_stamp)
+            means.append(x_mean)
+            stds.append(x_std)
+
+            seq_lens.append(x_norm.shape[0])
+            y_lens.append(y_stamp.shape[0])
+
+        # Require all series to have consistent historical and prediction lengths for batch processing
+        if len(set(seq_lens)) != 1:
+            raise ValueError(f"Parallel prediction requires all series to have consistent historical lengths, got: {seq_lens}")
+        if len(set(y_lens)) != 1:
+            raise ValueError(f"Parallel prediction requires all series to have consistent prediction lengths, got: {y_lens}")
+
+        x_batch = np.stack(x_list, axis=0).astype(np.float32)           # (B, seq_len, feat)
+        x_stamp_batch = np.stack(x_stamp_list, axis=0).astype(np.float32) # (B, seq_len, time_feat)
+        y_stamp_batch = np.stack(y_stamp_list, axis=0).astype(np.float32) # (B, pred_len, time_feat)
+
+        preds = self.generate(x_batch, x_stamp_batch, y_stamp_batch, pred_len, T, top_k, top_p, sample_count, verbose)
+        # preds: (B, pred_len, feat)
+
+        pred_dfs = []
+        for i in range(num_series):
+            preds_i = preds[i] * (stds[i] + 1e-5) + means[i]
+            pred_df = pd.DataFrame(preds_i, columns=self.price_cols + [self.vol_col, self.amt_vol], index=y_timestamp_list[i])
+            pred_dfs.append(pred_df)
+
+        return pred_dfs
+
+
+
+
+================================================================================
+FILE: Kronos-master\model\module.py
+SIZE: 23426
+SHA256: A07EDBADC0E96804C8158C021BBC6063BB7CC43B34D7FC470D5C8FF2005A409F
+================================================================================
+import math
+
+from einops import rearrange, reduce
+import torch
+import torch.nn as nn
+from torch.autograd import Function
+import torch.nn.functional as F
+
+
+class DifferentiableEntropyFunction(Function):
+    @staticmethod
+    def forward(ctx, zq, basis, K, eps):
+        zb = (zq + 1) / 2
+        zi = ((zb * basis).sum(-1)).to(torch.int64)
+        cnt = torch.scatter_reduce(torch.zeros(2 ** K, device=zq.device, dtype=zq.dtype),
+                                   0,
+                                   zi.flatten(),
+                                   torch.ones_like(zi.flatten()).to(zq.dtype),
+                                   'sum')
+        prob = (cnt + eps) / (cnt + eps).sum()
+        H = -(prob * torch.log(prob)).sum()
+        ctx.save_for_backward(zq, zi, prob)
+        ctx.K = K
+        return H
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        zq, zi, prob = ctx.saved_tensors
+        grad_array = -grad_output * (torch.log(prob) + 1) / zi.numel() / ctx.K
+        reord_grad = grad_array[zi.flatten()].reshape(zi.shape)
+        grad_input = reord_grad.unsqueeze(-1) * zq
+        return grad_input, None, None, None, None
+
+
+def codebook_entropy(zq, basis, K, eps=1e-4):
+    return DifferentiableEntropyFunction.apply(zq, basis, K, eps)
+
+
+class BinarySphericalQuantizer(nn.Module):
+    def __init__(self, embed_dim, beta, gamma0, gamma, zeta,
+                 input_format='bchw',
+                 soft_entropy=True, group_size=9,
+                 persample_entropy_compute='analytical',
+                 cb_entropy_compute='group',
+                 l2_norm=True,
+                 inv_temperature=1):
+        """
+        Paper link: https://arxiv.org/pdf/2406.07548.pdf
+        Here we use the official implementation of the BinarySphericalQuantizer.
+        """
+        super().__init__()
+        self.embed_dim = embed_dim
+        self.beta = beta  # loss weight for commit loss
+        self.gamma0 = gamma0  # loss weight for entropy penalty
+        self.gamma = gamma  # loss weight for entropy penalty
+        self.zeta = zeta  # loss weight for entire entropy penalty
+        self.input_format = input_format
+        assert self.embed_dim % group_size == 0, "embed_dim must be divisible by group_size"
+        self.num_groups = self.embed_dim // group_size
+        self.group_size = group_size
+        assert persample_entropy_compute in ['group', 'analytical'], "persample_entropy_compute must be either 'group' or 'analytical'"
+        assert cb_entropy_compute in ['group', 'nce'], "cb_entropy_compute must be either 'group' or 'nce'"
+        self.persample_entropy_compute = persample_entropy_compute
+        self.cb_entropy_compute = cb_entropy_compute
+        self.l2_norm = l2_norm
+        self.inv_temperature = inv_temperature
+
+        self.register_buffer('basis', 2 ** torch.arange(embed_dim - 1, -1, -1))
+        self.register_buffer('group_basis', 2 ** torch.arange(group_size - 1, -1, -1))
+
+        self.num_dimensions = 2 ** embed_dim
+        self.bits_per_index = embed_dim
+
+        # we only need to keep the codebook portion up to the group size
+        # because we approximate the H loss with this subcode
+        group_codes = torch.arange(2 ** self.group_size)
+        group_codebook = self.indexes_to_codes(group_codes).float()[:, -group_size:]
+        self.register_buffer('group_codebook', group_codebook, persistent=False)
+
+        self.soft_entropy = soft_entropy  # soft_entropy: Sec 3.2 of https://arxiv.org/pdf/1911.05894.pdf
+
+    def quantize(self, z):
+        assert z.shape[-1] == self.embed_dim, f"Expected {self.embed_dim} dimensions, got {z.shape[-1]}"
+
+        zhat = torch.where(z > 0,
+                           torch.tensor(1, dtype=z.dtype, device=z.device),
+                           torch.tensor(-1, dtype=z.dtype, device=z.device))
+        return z + (zhat - z).detach()
+
+    def forward(self, z, collect_metrics=True):
+        # if self.input_format == 'bchw':
+        #     z = rearrange(z, 'b c h w -> b h w c')
+        zq = self.quantize(z)
+
+        q_scale = 1. / (self.embed_dim ** 0.5) if self.l2_norm else 1.
+
+        zq = zq * q_scale
+
+        if not collect_metrics:
+            return zq, zq.new_zeros(()), {}
+
+        indices = self.codes_to_indexes(zq.detach())
+        group_indices = self.codes_to_group_indexes(zq.detach())
+        if not self.training:
+            used_codes = torch.unique(indices, return_counts=False)
+        else:
+            used_codes = None
+
+        if self.soft_entropy:
+            persample_entropy, cb_entropy, avg_prob = self.soft_entropy_loss(z)
+            entropy_penalty = self.gamma0 * persample_entropy - self.gamma * cb_entropy
+        else:
+            zb_by_sample = ((zq + 1) / 2).reshape(z.shape[0], -1, z.shape[-1]).to(torch.float32)
+            persample_entropy = self.get_hard_per_sample_entropy(zb_by_sample)
+            cb_entropy = codebook_entropy(zq, self.basis, self.embed_dim)
+            entropy_penalty = self.gamma0 * persample_entropy - self.gamma * cb_entropy
+
+        # commit loss
+        commit_loss = self.beta * torch.mean(((zq.detach() - z) ** 2).sum(dim=-1))
+
+        # if self.input_format == 'bchw':
+        #     zq = rearrange(zq, 'b h w c -> b c h w')
+
+        return (
+            zq,
+            commit_loss + self.zeta * entropy_penalty / self.inv_temperature,
+            {"H": cb_entropy, "used_codes": used_codes, "indices": indices, "group_indices": group_indices,
+             "avg_prob": avg_prob}
+        )
+
+    def soft_entropy_loss(self, z):
+        # if we divide the code in subgroups of size group_size, the codebook will be of size 2 ** group_size
+        # the sub-code is the last group_size bits of the full code
+        group_code_book = self.group_codebook / (self.embed_dim ** 0.5 if self.l2_norm else 1)
+        divided_z = rearrange(z, '... (g c) -> ... g c', c=self.group_size)
+
+        # we calculate the distance between the divided_z and the codebook for each subgroup
+        distance = - 2 * torch.einsum('... g c, d c ->... g d', divided_z, group_code_book)
+        prob = (-distance * self.inv_temperature).softmax(dim=-1)
+        if self.persample_entropy_compute == 'analytical':
+            if self.l2_norm:
+                p = torch.sigmoid(-4 * z / (self.embed_dim ** 0.5) * self.inv_temperature)
+            else:
+                p = torch.sigmoid(-4 * z * self.inv_temperature)
+            prob = torch.stack([p, 1 - p], dim=-1)
+            per_sample_entropy = self.get_entropy(prob, dim=-1, normalize=False).sum(dim=-1).mean()
+        else:
+            per_sample_entropy = self.get_entropy(prob, dim=-1, normalize=False).sum(dim=-1).mean()
+
+        # macro average of the probability of each subgroup
+        avg_prob = reduce(prob, '... g d ->g d', 'mean')
+        codebook_entropy = self.get_entropy(avg_prob, dim=-1, normalize=False)
+
+        # the approximation of the entropy is the sum of the entropy of each subgroup
+        return per_sample_entropy, codebook_entropy.sum(), avg_prob
+
+    def get_hard_per_sample_entropy(self, zb_by_sample):
+        probs_per_dim = zb_by_sample.sum(1) / zb_by_sample.shape[1]
+        persample_entropy = - probs_per_dim * torch.log(probs_per_dim + 1e-8) - (1 - probs_per_dim) * torch.log(1 - probs_per_dim + 1e-8)
+        persample_entropy = persample_entropy.sum(-1)
+        return persample_entropy.mean()
+
+    def codes_to_indexes(self, zhat):
+        """Converts a `code` to an index in the codebook.
+        Args:
+            zhat: A tensor of shape (B, ..., C) containing the codes. must be in {-1, 1}
+        """
+        assert zhat.shape[-1] == self.embed_dim, f"Expected {self.embed_dim} dimensions, got {zhat.shape[-1]}"
+        return ((zhat + 1) / 2 * self.basis).sum(axis=-1).to(torch.int64)
+
+    def codes_to_group_indexes(self, zhat):
+        """Converts a `code` to a list of indexes (in groups) in the codebook.
+        Args:
+            zhat: A tensor of shape (B, ..., C) containing the codes. must be in {-1, 1}
+        """
+        zhat_in_group = rearrange(zhat, 'b ... (g c) -> b ... g c', c=self.group_size)
+        return ((zhat_in_group + 1) / 2 * self.group_basis).sum(axis=-1).to(torch.int64)
+
+    def indexes_to_codes(self, indices):
+        """Inverse of `indexes_to_codes`."""
+        indices = indices.unsqueeze(-1)
+        codes_non_centered = torch.remainder(
+            torch.floor_divide(indices, self.basis), 2
+        )
+        return codes_non_centered * 2 - 1
+
+    def group_indexes_to_codes(self, group_indices):
+        """Inverse of `group_indexes_to_codes`."""
+        group_indices = group_indices.unsqueeze(-1)
+        codes_non_centered = torch.remainder(
+            torch.floor_divide(group_indices, self.group_basis), 2
+        )
+        codes_non_centered = rearrange(codes_non_centered, 'b ... g c -> b ... (g c)')
+        return codes_non_centered * 2 - 1
+
+    def get_entropy(self, count, dim=-1, eps=1e-4, normalize=True):
+        if normalize:
+            probs = (count + eps) / (count + eps).sum(dim=dim, keepdim=True)
+        else:
+            probs = count
+        H = -(probs * torch.log(probs + 1e-8)).sum(dim=dim)
+        return H
+
+    def get_group_codebook_entry(self, group_indices):
+        z_q = self.group_indexes_to_codes(group_indices)
+        q_scale = 1. / (self.embed_dim ** 0.5) if self.l2_norm else 1.
+        z_q = z_q * q_scale
+        if self.input_format == 'bchw':
+            h, w = int(z_q.shape[1] ** 0.5)
+            assert h * w == z_q.shape[1], 'Invalid sequence length'
+            z_q = rearrange(z_q, 'b (h w) c -> b c h w', h=h)
+        return z_q
+
+    def get_codebook_entry(self, indices):
+        z_q = self.indexes_to_codes(indices)
+        q_scale = 1. / (self.embed_dim ** 0.5) if self.l2_norm else 1.
+        z_q = z_q * q_scale
+        if self.input_format == 'bchw':
+            h, w = int(z_q.shape[1] ** 0.5)
+            assert h * w == z_q.shape[1], 'Invalid sequence length'
+            z_q = rearrange(z_q, 'b (h w) c -> b c h w', h=h)
+        return z_q
+
+
+class BSQuantizer(nn.Module):
+
+    def __init__(self, s1_bits, s2_bits, beta, gamma0, gamma, zeta, group_size):
+        super().__init__()
+        self.codebook_dim = s1_bits + s2_bits
+        self.s1_bits = s1_bits
+        self.s2_bits = s2_bits
+        self.bsq = BinarySphericalQuantizer(self.codebook_dim, beta, gamma0, gamma, zeta, group_size=group_size)
+
+    def bits_to_indices(self, bits):
+        bits = (bits >= 0).to(torch.long)
+        indices = 2 ** torch.arange(
+            0,
+            bits.shape[-1],
+            1,
+            dtype=torch.long,
+            device=bits.device,
+        )
+        return (bits * indices).sum(-1)
+
+    def forward(self, z, half=False, collect_metrics=True):
+        z = F.normalize(z, dim=-1)
+        quantized, bsq_loss, metrics = self.bsq(z, collect_metrics=collect_metrics)
+        if half:
+            q_pre = quantized[:, :, :self.s1_bits]
+            q_post = quantized[:, :, self.s1_bits:]
+            z_indices = [self.bits_to_indices(q_pre), self.bits_to_indices(q_post)]
+        else:
+            z_indices = self.bits_to_indices(quantized)
+        return bsq_loss, quantized, z_indices
+
+
+class RMSNorm(torch.nn.Module):
+    def __init__(self, dim: int, eps: float = 1e-5):
+        super().__init__()
+        self.eps = eps
+        self.weight = nn.Parameter(torch.ones(dim))
+
+    def _norm(self, x):
+        return x * torch.rsqrt(torch.mean(x * x, dim=-1, keepdim=True) + self.eps)
+
+    def forward(self, x):
+        output = self._norm(x.float()).type_as(x)
+        return output * self.weight
+
+
+class FeedForward(nn.Module):
+    def __init__(self, d_model, ff_dim, ffn_dropout_p=0.0):
+        super().__init__()
+
+        self.w1 = nn.Linear(d_model, ff_dim, bias=False)
+        self.w3 = nn.Linear(d_model, ff_dim, bias=False)
+        self.w2 = nn.Linear(ff_dim, d_model, bias=False)
+        self.ffn_dropout = nn.Dropout(ffn_dropout_p)
+
+    def forward(self, x):
+        return self.ffn_dropout(self.w2(F.silu(self.w1(x)) * self.w3(x)))
+
+
+class RotaryPositionalEmbedding(nn.Module):
+    def __init__(self, dim):
+        super().__init__()
+        inv_freq = 1.0 / (10000 ** (torch.arange(0, dim, 2).float() / dim))
+        self.register_buffer("inv_freq", inv_freq)
+        self.seq_len_cached = None
+        self.cos_cached = None
+        self.sin_cached = None
+
+    def _update_cos_sin_cache(self, x, seq_len):
+        if seq_len != self.seq_len_cached:
+            self.seq_len_cached = seq_len
+            t = torch.arange(seq_len, device=x.device).type_as(self.inv_freq)
+            freqs = torch.einsum('i,j->ij', t, self.inv_freq)
+            emb = torch.cat((freqs, freqs), dim=-1).to(x.device)
+            self.cos_cached = emb.cos()[None, None, :, :]
+            self.sin_cached = emb.sin()[None, None, :, :]
+        return self.cos_cached, self.sin_cached
+
+    def forward(self, q, k):
+        cos, sin = self._update_cos_sin_cache(q, q.shape[-2])
+        return (
+            (q * cos) + (self._rotate_half(q) * sin),
+            (k * cos) + (self._rotate_half(k) * sin),
+        )
+
+    def _rotate_half(self, x):
+        x1, x2 = x.chunk(2, dim=-1)
+        return torch.cat((-x2, x1), dim=-1)
+
+
+class MultiHeadAttentionWithRoPE(nn.Module):
+    def __init__(self, d_model, n_heads, attn_dropout_p=0.0, resid_dropout_p=0.0):
+        super().__init__()
+        self.d_model = d_model
+        self.n_heads = n_heads
+        self.head_dim = d_model // n_heads
+
+        self.q_proj = nn.Linear(d_model, d_model)
+        self.k_proj = nn.Linear(d_model, d_model)
+        self.v_proj = nn.Linear(d_model, d_model)
+        self.out_proj = nn.Linear(d_model, d_model)
+        self.rotary = RotaryPositionalEmbedding(self.head_dim)
+        self.attn_dropout_p = attn_dropout_p
+        self.resid_dropout = nn.Dropout(resid_dropout_p)
+
+    def forward(self, x, key_padding_mask=None):
+        batch_size, seq_len, _ = x.shape
+
+        q = self.q_proj(x).view(batch_size, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
+        k = self.k_proj(x).view(batch_size, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
+        v = self.v_proj(x).view(batch_size, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
+
+        q, k = self.rotary(q, k)
+
+        if key_padding_mask is not None:
+            attn_mask = key_padding_mask.unsqueeze(1).unsqueeze(2)  # [batch, 1, 1, seq_len]
+            attn_mask = attn_mask.expand(-1, self.n_heads, seq_len, -1)  # [batch, n_heads, q_len, k_len]
+        else:
+            attn_mask = None
+
+        attn_output = F.scaled_dot_product_attention(
+            q, k, v,
+            attn_mask=attn_mask,
+            dropout_p=self.attn_dropout_p if self.training else 0.0,
+            is_causal=True
+        )
+
+        attn_output = attn_output.transpose(1, 2).contiguous().view(batch_size, seq_len, self.d_model)
+        return self.resid_dropout(self.out_proj(attn_output))
+
+
+class MultiHeadCrossAttentionWithRoPE(nn.Module):
+    def __init__(self, d_model, n_heads, attn_dropout_p=0.0, resid_dropout=0.0):
+        super().__init__()
+        self.d_model = d_model
+        self.n_heads = n_heads
+        self.head_dim = d_model // n_heads
+
+        self.q_proj = nn.Linear(d_model, d_model)
+        self.k_proj = nn.Linear(d_model, d_model)
+        self.v_proj = nn.Linear(d_model, d_model)
+        self.out_proj = nn.Linear(d_model, d_model)
+        self.rotary = RotaryPositionalEmbedding(self.head_dim)
+        self.attn_dropout_p = attn_dropout_p
+        self.resid_dropout = nn.Dropout(resid_dropout)
+
+    def forward(self, query, key, value, key_padding_mask=None):
+        batch_size, q_len, _ = query.shape
+        _, seq_len, _ = key.shape
+
+        q = self.q_proj(query).view(batch_size, q_len, self.n_heads, self.head_dim).transpose(1, 2)
+        k = self.k_proj(key).view(batch_size, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
+        v = self.v_proj(value).view(batch_size, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
+
+        q, k = self.rotary(q, k)
+
+        if key_padding_mask is not None:
+            attn_mask = key_padding_mask.unsqueeze(1).unsqueeze(2)
+            attn_mask = attn_mask.expand(-1, self.n_heads, q_len, -1)
+        else:
+            attn_mask = None
+
+        is_causal_flag = self.training
+
+        attn_output = F.scaled_dot_product_attention(
+            q, k, v,
+            attn_mask=attn_mask,
+            dropout_p=self.attn_dropout_p if self.training else 0.0,
+            is_causal=is_causal_flag
+        )
+
+        attn_output = attn_output.transpose(1, 2).contiguous().view(batch_size, q_len, self.d_model)
+        return self.resid_dropout(self.out_proj(attn_output))
+
+
+class HierarchicalEmbedding(nn.Module):
+    def __init__(self, s1_bits, s2_bits, d_model=256):
+        super().__init__()
+        self.s1_bits = s1_bits
+        self.s2_bits = s2_bits
+
+        vocab_s1 = 2 ** s1_bits
+        vocab_s2 = 2 ** s2_bits
+
+        self.emb_s1 = nn.Embedding(vocab_s1, d_model)
+        self.emb_s2 = nn.Embedding(vocab_s2, d_model)
+        self.d_model = d_model
+        self.fusion_proj = nn.Linear(d_model * 2, d_model)
+
+        nn.init.normal_(self.emb_s1.weight, mean=0, std=d_model ** -0.5)
+        nn.init.normal_(self.emb_s2.weight, mean=0, std=d_model ** -0.5)
+
+    def split_token(self, token_ids: torch.Tensor, s2_bits: int):
+        """Inputs:
+            token_ids (torch.Tensor): Composite token IDs of shape [batch_size, seq_len] or [N], each in range [0, 2^(s1_bits + s2_bits) - 1].
+            s2_bits (int): Number of low bits used for the fine token (s2).
+        """
+        assert isinstance(s2_bits, int) and s2_bits > 0, "s2_bits must be a positive integer"
+
+        t = token_ids.long()
+        mask = (1 << s2_bits) - 1
+        s2_ids = t & mask           # extract low bits
+        s1_ids = t >> s2_bits       # extract high bits
+        return s1_ids, s2_ids
+
+    def forward(self, token_ids):
+        """Inputs:
+        token_ids:
+            - tuple or list: (s1_ids, s2_ids), each of shape [batch_size, seq_len], or
+            - torch.Tensor: composite token IDs of shape [batch_size, seq_len], which will be split into (s1_ids, s2_ids) internally.
+        Output: [batch_size, seq_len, d_model]
+        """
+        if isinstance(token_ids, tuple) or isinstance(token_ids, list):
+            s1_ids, s2_ids = token_ids
+        else:
+            s1_ids, s2_ids = self.split_token(token_ids, self.s2_bits)
+        s1_emb = self.emb_s1(s1_ids) * math.sqrt(self.d_model)
+        s2_emb = self.emb_s2(s2_ids) * math.sqrt(self.d_model)
+        return self.fusion_proj(torch.cat([s1_emb, s2_emb], dim=-1))
+
+
+class DependencyAwareLayer(nn.Module):
+    def __init__(self, d_model, n_heads=4, attn_dropout_p=0.0, resid_dropout=0.0):
+        super().__init__()
+        self.cross_attn = MultiHeadCrossAttentionWithRoPE(d_model, n_heads, attn_dropout_p, resid_dropout)
+        self.norm = RMSNorm(d_model)
+
+    def forward(self, hidden_states, sibling_embed, key_padding_mask=None):
+        """hidden_states: [batch, seq_len, d_model]
+        sibling_embed: Embedding from another subtoken
+        """
+        attn_out = self.cross_attn(
+            query=sibling_embed,
+            key=hidden_states,
+            value=hidden_states,
+            key_padding_mask=key_padding_mask
+        )
+        return self.norm(hidden_states + attn_out)
+
+
+class TransformerBlock(nn.Module):
+    def __init__(self, d_model, n_heads, ff_dim=1024, ffn_dropout_p=0.0, attn_dropout_p=0.0, resid_dropout_p=0.0):
+        super().__init__()
+        self.norm1 = RMSNorm(d_model)
+        self.self_attn = MultiHeadAttentionWithRoPE(d_model, n_heads, attn_dropout_p, resid_dropout_p)
+        self.norm2 = RMSNorm(d_model)
+        self.ffn = FeedForward(d_model, ff_dim, ffn_dropout_p)
+
+    def forward(self, x, key_padding_mask=None):
+        residual = x
+        x = self.norm1(x)
+        attn_out = self.self_attn(x, key_padding_mask=key_padding_mask)
+        x = residual + attn_out
+
+        residual = x
+        x = self.norm2(x)
+        ffn_out = self.ffn(x)
+        x = residual + ffn_out
+        return x
+
+
+class DualHead(nn.Module):
+    def __init__(self, s1_bits, s2_bits, d_model):
+        super().__init__()
+        self.vocab_s1 = 2 ** s1_bits
+        self.vocab_s2 = 2 ** s2_bits
+        self.proj_s1 = nn.Linear(d_model, self.vocab_s1)
+        self.proj_s2 = nn.Linear(d_model, self.vocab_s2)
+
+    def compute_loss(self, s1_logits, s2_logits, s1_targets, s2_targets, padding_mask=None):
+        if padding_mask is not None:
+            valid_mask = (padding_mask == 0)
+            s1_logits = s1_logits[valid_mask]
+            s2_logits = s2_logits[valid_mask]
+            s1_targets = s1_targets[valid_mask]
+            s2_targets = s2_targets[valid_mask]
+            ce_s1 = F.cross_entropy(s1_logits, s1_targets)
+            ce_s2 = F.cross_entropy(s2_logits, s2_targets)
+        else:
+            ce_s1 = F.cross_entropy(s1_logits.reshape(-1, self.vocab_s1), s1_targets.reshape(-1))
+            ce_s2 = F.cross_entropy(s2_logits.reshape(-1, self.vocab_s2), s2_targets.reshape(-1))
+        ce_loss = (ce_s1 + ce_s2) / 2
+        return ce_loss, ce_s1, ce_s2
+
+    def forward(self, x):
+        return self.proj_s1(x)
+
+    def cond_forward(self, x2):
+        return self.proj_s2(x2)
+
+
+class FixedEmbedding(nn.Module):
+    def __init__(self, c_in, d_model):
+        super(FixedEmbedding, self).__init__()
+
+        w = torch.zeros(c_in, d_model).float()
+        w.require_grad = False
+
+        position = torch.arange(0, c_in).float().unsqueeze(1)
+        div_term = (torch.arange(0, d_model, 2).float() * -(math.log(10000.0) / d_model)).exp()
+
+        w[:, 0::2] = torch.sin(position * div_term)
+        w[:, 1::2] = torch.cos(position * div_term)
+
+        self.emb = nn.Embedding(c_in, d_model)
+        self.emb.weight = nn.Parameter(w, requires_grad=False)
+
+    def forward(self, x):
+        return self.emb(x).detach()
+
+
+class TemporalEmbedding(nn.Module):
+    def __init__(self, d_model, learn_pe):
+        super(TemporalEmbedding, self).__init__()
+
+        minute_size = 60
+        hour_size = 24
+        weekday_size = 7
+        day_size = 32
+        month_size = 13
+
+        Embed = FixedEmbedding if not learn_pe else nn.Embedding
+        self.minute_embed = Embed(minute_size, d_model)
+        self.hour_embed = Embed(hour_size, d_model)
+        self.weekday_embed = Embed(weekday_size, d_model)
+        self.day_embed = Embed(day_size, d_model)
+        self.month_embed = Embed(month_size, d_model)
+
+    def forward(self, x):
+        x = x.long()
+
+        minute_x = self.minute_embed(x[:, :, 0])
+        hour_x = self.hour_embed(x[:, :, 1])
+        weekday_x = self.weekday_embed(x[:, :, 2])
+        day_x = self.day_embed(x[:, :, 3])
+        month_x = self.month_embed(x[:, :, 4])
+
+        return hour_x + weekday_x + day_x + month_x + minute_x
+
+
+
+
+
+
+
+
+
+
+
+================================================================================
+FILE: Kronos-master\tests\data\generate_regression_output.py
+SIZE: 2814
+SHA256: 66E29271B0AB2D5A5EE2464598B3D44E60A0A97F71F2887951B1FE59288BB826
+================================================================================
+import random
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import torch
+
+from model import Kronos, KronosPredictor, KronosTokenizer
+
+
+TEST_DATA_ROOT = Path(__file__).parent
+INPUT_DATA_PATH = TEST_DATA_ROOT / "regression_input.csv"
+OUTPUT_DATA_DIR = TEST_DATA_ROOT
+MAX_CTX_LEN = 512
+TEST_CTX_LEN = [512, 256]
+PRED_LEN = 8
+FEATURE_NAMES = ["open", "high", "low", "close", "volume", "amount"]
+
+MODEL_REVISION = "901c26c1332695a2a8f243eb2f37243a37bea320"
+TOKENIZER_REVISION = "0e0117387f39004a9016484a186a908917e22426"
+SEED = 123
+
+DEVICE = "cpu"
+
+
+def set_seed(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.backends.cudnn.is_available():
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+
+
+def generate_output(ctx_len: int) -> None:
+    if ctx_len > MAX_CTX_LEN:
+        raise ValueError(
+            f"Context length for output generation ({ctx_len}) "
+            f"cannot exceed maximum context length ({MAX_CTX_LEN})."
+        )
+
+    context_df = df.iloc[:ctx_len].copy()
+    future_timestamps = df["timestamps"].iloc[
+        ctx_len : ctx_len + PRED_LEN
+    ].reset_index(drop=True)
+
+    tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base", revision=TOKENIZER_REVISION)
+    model = Kronos.from_pretrained("NeoQuasar/Kronos-small", revision=MODEL_REVISION)
+    tokenizer.eval()
+    model.eval()
+
+    predictor = KronosPredictor(
+        model, tokenizer, device=DEVICE, max_context=MAX_CTX_LEN
+    )
+
+    with torch.no_grad():
+        pred_df = predictor.predict(
+            df=context_df[FEATURE_NAMES].reset_index(drop=True),
+            x_timestamp=context_df["timestamps"].reset_index(drop=True),
+            y_timestamp=future_timestamps,
+            pred_len=PRED_LEN,
+            T=1.0,
+            top_k=1,
+            top_p=1.0,
+            verbose=False,
+            sample_count=1,
+        )
+
+    if pred_df.shape != (PRED_LEN, len(FEATURE_NAMES)):
+        raise ValueError(f"Unexpected prediction shape: {pred_df.shape}")
+
+    output_df = pred_df.reset_index(drop=True)
+    output_df["timestamps"] = future_timestamps
+    output_df = output_df[["timestamps"] + FEATURE_NAMES]
+    output_df.to_csv(OUTPUT_DATA_DIR / f"regression_output_{ctx_len}.csv", index=False)
+    print(f"Saved {ctx_len} fixture to {OUTPUT_DATA_DIR / f'regression_output_{ctx_len}.csv'}")
+
+
+if __name__ == "__main__":
+    set_seed(SEED)
+
+
+    df = pd.read_csv(INPUT_DATA_PATH, parse_dates=["timestamps"])
+    if df.shape[0] < MAX_CTX_LEN + PRED_LEN:
+        raise ValueError(
+            f"Input data must have at least {MAX_CTX_LEN + PRED_LEN} rows, "
+            f"found {df.shape[0]} instead."
+        )
+
+    for ctx_len in TEST_CTX_LEN:
+        generate_output(ctx_len)
+
+
+
+================================================================================
+FILE: Kronos-master\tests\test_kronos_regression.py
+SIZE: 5326
+SHA256: 527E74D137C40E2567477754CDA43C649552287BF11AB27A1E31FF0E3706A0C4
+================================================================================
+import random
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+import torch
+from tqdm import tqdm
+
+from model import Kronos, KronosPredictor, KronosTokenizer
+
+TEST_DATA_ROOT = Path(__file__).parent / "data"
+INPUT_DATA_PATH = TEST_DATA_ROOT / "regression_input.csv"
+
+# Regression test configuration
+OUTPUT_DATA_DIR = TEST_DATA_ROOT
+TEST_CTX_LEN = [512, 256]
+PRED_LEN = 8
+REL_TOLERANCE = 1e-5
+FEATURE_NAMES = ["open", "high", "low", "close", "volume", "amount"]
+
+# MSE regression test configuration
+MSE_SAMPLE_SIZE = 4
+MSE_CTX_LEN = [512, 256]
+MSE_EXPECTED = [0.008979, 0.003741]
+MSE_PRED_LEN = 30
+MSE_TOLERANCE = 0.000001
+MSE_FEATURE_NAMES = ["open", "high", "low", "close"]
+
+MODEL_REVISION = "901c26c1332695a2a8f243eb2f37243a37bea320"
+TOKENIZER_REVISION = "0e0117387f39004a9016484a186a908917e22426"
+MAX_CTX_LEN = 512
+SEED = 123
+DEVICE = "cpu"
+
+def set_seed(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.backends.cudnn.is_available():
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+
+
+@pytest.mark.parametrize("context_len", TEST_CTX_LEN)
+def test_kronos_predictor_regression(context_len):
+    set_seed(SEED)
+
+    expected_output_path = OUTPUT_DATA_DIR / f"regression_output_{context_len}.csv"
+    df = pd.read_csv(INPUT_DATA_PATH, parse_dates=["timestamps"])
+    expected_df = pd.read_csv(expected_output_path, parse_dates=["timestamps"])
+
+    if df.shape[0] < context_len + len(expected_df):
+        raise ValueError("Example data does not contain enough rows for the regression test.")
+
+    context_df = df.iloc[:context_len].copy()
+    context_features = context_df[FEATURE_NAMES].reset_index(drop=True)
+    x_timestamp = context_df["timestamps"].reset_index(drop=True)
+    future_timestamp = df["timestamps"].iloc[context_len:context_len + len(expected_df)].reset_index(drop=True)
+    expected = expected_df[FEATURE_NAMES].values.astype(np.float32)
+
+    tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base", revision=TOKENIZER_REVISION)
+    model = Kronos.from_pretrained("NeoQuasar/Kronos-small", revision=MODEL_REVISION)
+    tokenizer.eval()
+    model.eval()
+
+    predictor = KronosPredictor(model, tokenizer, device=DEVICE, max_context=MAX_CTX_LEN)
+
+    with torch.no_grad():
+        pred_df = predictor.predict(
+            df=context_features,
+            x_timestamp=x_timestamp,
+            y_timestamp=future_timestamp,
+            pred_len=expected.shape[0],
+            T=1.0,
+            top_k=1,
+            top_p=1.0,
+            verbose=False,
+            sample_count=1,
+        )
+
+    obtained = pred_df[FEATURE_NAMES].to_numpy(dtype=np.float32)
+
+    abs_diff = np.abs(obtained - expected)
+    rel_diff = abs_diff / (np.abs(expected) + 1e-9)
+    print(f"Abs diff: {np.max(abs_diff)}, Rel diff: {np.max(rel_diff)}")
+
+    np.testing.assert_allclose(obtained, expected, rtol=REL_TOLERANCE)
+
+@pytest.mark.parametrize("context_len, expected_mse", zip(MSE_CTX_LEN, MSE_EXPECTED))
+def test_kronos_predictor_mse(context_len, expected_mse):
+    set_seed(SEED)
+
+    df = pd.read_csv(INPUT_DATA_PATH, parse_dates=["timestamps"])
+    if df.shape[0] <= context_len + MSE_PRED_LEN:
+        raise ValueError("Example data does not contain enough rows for the random sample regression test.")
+
+    tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base", revision=TOKENIZER_REVISION)
+    model = Kronos.from_pretrained("NeoQuasar/Kronos-small", revision=MODEL_REVISION)
+    tokenizer.eval()
+    model.eval()
+
+    predictor = KronosPredictor(model, tokenizer, device=DEVICE, max_context=MAX_CTX_LEN)
+
+    valid_region = df.iloc[context_len : df.shape[0] - MSE_PRED_LEN]
+    if valid_region.shape[0] < MSE_SAMPLE_SIZE:
+        raise ValueError("Not enough data points to draw the requested random samples.")
+
+    sampled_rows = valid_region.sample(n=MSE_SAMPLE_SIZE, random_state=SEED).sort_index()
+
+    mse_values = []
+    sample_indices = sampled_rows.index.to_list()
+    with torch.no_grad():
+        for row_idx in tqdm(sample_indices):
+            context_slice = df.iloc[row_idx - context_len : row_idx].copy()
+            future_slice = df.iloc[row_idx : row_idx + MSE_PRED_LEN].copy()
+
+            pred_df = predictor.predict(
+                df=context_slice[FEATURE_NAMES].reset_index(drop=True),
+                x_timestamp=context_slice["timestamps"].reset_index(drop=True),
+                y_timestamp=future_slice["timestamps"].reset_index(drop=True),
+                pred_len=MSE_PRED_LEN,
+                T=1.0,
+                top_k=1,
+                top_p=1.0,
+                verbose=False,
+                sample_count=1,
+            )
+
+            obtained = pred_df[MSE_FEATURE_NAMES].to_numpy(dtype=np.float32)
+            expected = future_slice[MSE_FEATURE_NAMES].to_numpy(dtype=np.float32)
+            mse_values.append(float(np.mean((obtained - expected) ** 2)))
+
+    assert len(mse_values) == MSE_SAMPLE_SIZE, f"Expected {MSE_SAMPLE_SIZE} MSE values, got {len(mse_values)}."
+
+    mse = np.mean(mse_values).item()
+    mse_diff = mse - expected_mse
+    print(f"Average MSE: {mse} (Diff vs expected: {mse_diff:+})")
+
+    assert abs(mse_diff) <= MSE_TOLERANCE, f"MSE {mse} differs from expected {expected_mse}"
+
+
+
+================================================================================
+FILE: Kronos-master\webui\app.py
+SIZE: 30464
+SHA256: 7C2EF7FD28097674805A39DCFDF5918E4030B1F1E9CDDA905ED4B7D2D63672F8
+================================================================================
+import os
+import pandas as pd
+import numpy as np
+import json
+import plotly.graph_objects as go
+import plotly.utils
+from flask import Flask, render_template, request, jsonify
+from flask_cors import CORS
+import sys
+import warnings
+import datetime
+warnings.filterwarnings('ignore')
+
+# Add project root directory to path
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+try:
+    from model import Kronos, KronosTokenizer, KronosPredictor
+    MODEL_AVAILABLE = True
+except ImportError:
+    MODEL_AVAILABLE = False
+    print("Warning: Kronos model cannot be imported, will use simulated data for demonstration")
+
+app = Flask(__name__)
+CORS(app)
+
+# Global variables to store models
+tokenizer = None
+model = None
+predictor = None
+
+# Available model configurations
+AVAILABLE_MODELS = {
+    'kronos-mini': {
+        'name': 'Kronos-mini',
+        'model_id': 'NeoQuasar/Kronos-mini',
+        'tokenizer_id': 'NeoQuasar/Kronos-Tokenizer-2k',
+        'context_length': 2048,
+        'params': '4.1M',
+        'description': 'Lightweight model, suitable for fast prediction'
+    },
+    'kronos-small': {
+        'name': 'Kronos-small',
+        'model_id': 'NeoQuasar/Kronos-small',
+        'tokenizer_id': 'NeoQuasar/Kronos-Tokenizer-base',
+        'context_length': 512,
+        'params': '24.7M',
+        'description': 'Small model, balanced performance and speed'
+    },
+    'kronos-base': {
+        'name': 'Kronos-base',
+        'model_id': 'NeoQuasar/Kronos-base',
+        'tokenizer_id': 'NeoQuasar/Kronos-Tokenizer-base',
+        'context_length': 512,
+        'params': '102.3M',
+        'description': 'Base model, provides better prediction quality'
+    }
+}
+
+def load_data_files():
+    """Scan data directory and return available data files"""
+    data_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'data')
+    data_files = []
+    
+    if os.path.exists(data_dir):
+        for file in os.listdir(data_dir):
+            if file.endswith(('.csv', '.feather')):
+                file_path = os.path.join(data_dir, file)
+                file_size = os.path.getsize(file_path)
+                data_files.append({
+                    'name': file,
+                    'path': file_path,
+                    'size': f"{file_size / 1024:.1f} KB" if file_size < 1024*1024 else f"{file_size / (1024*1024):.1f} MB"
+                })
+    
+    return data_files
+
+def load_data_file(file_path):
+    """Load data file"""
+    try:
+        if file_path.endswith('.csv'):
+            df = pd.read_csv(file_path)
+        elif file_path.endswith('.feather'):
+            df = pd.read_feather(file_path)
+        else:
+            return None, "Unsupported file format"
+        
+        # Check required columns
+        required_cols = ['open', 'high', 'low', 'close']
+        if not all(col in df.columns for col in required_cols):
+            return None, f"Missing required columns: {required_cols}"
+        
+        # Process timestamp column
+        if 'timestamps' in df.columns:
+            df['timestamps'] = pd.to_datetime(df['timestamps'])
+        elif 'timestamp' in df.columns:
+            df['timestamps'] = pd.to_datetime(df['timestamp'])
+        elif 'date' in df.columns:
+            # If column name is 'date', rename it to 'timestamps'
+            df['timestamps'] = pd.to_datetime(df['date'])
+        else:
+            # If no timestamp column exists, create one
+            df['timestamps'] = pd.date_range(start='2024-01-01', periods=len(df), freq='1H')
+        
+        # Ensure numeric columns are numeric type
+        for col in ['open', 'high', 'low', 'close']:
+            df[col] = pd.to_numeric(df[col], errors='coerce')
+        
+        # Process volume column (optional)
+        if 'volume' in df.columns:
+            df['volume'] = pd.to_numeric(df['volume'], errors='coerce')
+        
+        # Process amount column (optional, but not used for prediction)
+        if 'amount' in df.columns:
+            df['amount'] = pd.to_numeric(df['amount'], errors='coerce')
+        
+        # Remove rows containing NaN values
+        df = df.dropna()
+        
+        return df, None
+        
+    except Exception as e:
+        return None, f"Failed to load file: {str(e)}"
+
+def save_prediction_results(file_path, prediction_type, prediction_results, actual_data, input_data, prediction_params):
+    """Save prediction results to file"""
+    try:
+        # Create prediction results directory
+        results_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'prediction_results')
+        os.makedirs(results_dir, exist_ok=True)
+        
+        # Generate filename
+        timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+        filename = f'prediction_{timestamp}.json'
+        filepath = os.path.join(results_dir, filename)
+        
+        # Prepare data for saving
+        save_data = {
+            'timestamp': datetime.datetime.now().isoformat(),
+            'file_path': file_path,
+            'prediction_type': prediction_type,
+            'prediction_params': prediction_params,
+            'input_data_summary': {
+                'rows': len(input_data),
+                'columns': list(input_data.columns),
+                'price_range': {
+                    'open': {'min': float(input_data['open'].min()), 'max': float(input_data['open'].max())},
+                    'high': {'min': float(input_data['high'].min()), 'max': float(input_data['high'].max())},
+                    'low': {'min': float(input_data['low'].min()), 'max': float(input_data['low'].max())},
+                    'close': {'min': float(input_data['close'].min()), 'max': float(input_data['close'].max())}
+                },
+                'last_values': {
+                    'open': float(input_data['open'].iloc[-1]),
+                    'high': float(input_data['high'].iloc[-1]),
+                    'low': float(input_data['low'].iloc[-1]),
+                    'close': float(input_data['close'].iloc[-1])
+                }
+            },
+            'prediction_results': prediction_results,
+            'actual_data': actual_data,
+            'analysis': {}
+        }
+        
+        # If actual data exists, perform comparison analysis
+        if actual_data and len(actual_data) > 0:
+            # Calculate continuity analysis
+            if len(prediction_results) > 0 and len(actual_data) > 0:
+                last_pred = prediction_results[0]  # First prediction point
+            first_actual = actual_data[0]      # First actual point
+                
+            save_data['analysis']['continuity'] = {
+                    'last_prediction': {
+                        'open': last_pred['open'],
+                        'high': last_pred['high'],
+                        'low': last_pred['low'],
+                        'close': last_pred['close']
+                    },
+                    'first_actual': {
+                        'open': first_actual['open'],
+                        'high': first_actual['high'],
+                        'low': first_actual['low'],
+                        'close': first_actual['close']
+                    },
+                    'gaps': {
+                        'open_gap': abs(last_pred['open'] - first_actual['open']),
+                        'high_gap': abs(last_pred['high'] - first_actual['high']),
+                        'low_gap': abs(last_pred['low'] - first_actual['low']),
+                        'close_gap': abs(last_pred['close'] - first_actual['close'])
+                    },
+                    'gap_percentages': {
+                        'open_gap_pct': (abs(last_pred['open'] - first_actual['open']) / first_actual['open']) * 100,
+                        'high_gap_pct': (abs(last_pred['high'] - first_actual['high']) / first_actual['high']) * 100,
+                        'low_gap_pct': (abs(last_pred['low'] - first_actual['low']) / first_actual['low']) * 100,
+                        'close_gap_pct': (abs(last_pred['close'] - first_actual['close']) / first_actual['close']) * 100
+                    }
+                }
+        
+        # Save to file
+        with open(filepath, 'w', encoding='utf-8') as f:
+            json.dump(save_data, f, indent=2, ensure_ascii=False)
+        
+        print(f"Prediction results saved to: {filepath}")
+        return filepath
+        
+    except Exception as e:
+        print(f"Failed to save prediction results: {e}")
+        return None
+
+def create_prediction_chart(df, pred_df, lookback, pred_len, actual_df=None, historical_start_idx=0):
+    """Create prediction chart"""
+    # Use specified historical data start position, not always from the beginning of df
+    if historical_start_idx + lookback + pred_len <= len(df):
+        # Display lookback historical points + pred_len prediction points starting from specified position
+        historical_df = df.iloc[historical_start_idx:historical_start_idx+lookback]
+        prediction_range = range(historical_start_idx+lookback, historical_start_idx+lookback+pred_len)
+    else:
+        # If data is insufficient, adjust to maximum available range
+        available_lookback = min(lookback, len(df) - historical_start_idx)
+        available_pred_len = min(pred_len, max(0, len(df) - historical_start_idx - available_lookback))
+        historical_df = df.iloc[historical_start_idx:historical_start_idx+available_lookback]
+        prediction_range = range(historical_start_idx+available_lookback, historical_start_idx+available_lookback+available_pred_len)
+    
+    # Create chart
+    fig = go.Figure()
+    
+    # Add historical data (candlestick chart)
+    fig.add_trace(go.Candlestick(
+        x=historical_df['timestamps'] if 'timestamps' in historical_df.columns else historical_df.index,
+        open=historical_df['open'],
+        high=historical_df['high'],
+        low=historical_df['low'],
+        close=historical_df['close'],
+        name='Historical Data (400 data points)',
+        increasing_line_color='#26A69A',
+        decreasing_line_color='#EF5350'
+    ))
+    
+    # Add prediction data (candlestick chart)
+    if pred_df is not None and len(pred_df) > 0:
+        # Calculate prediction data timestamps - ensure continuity with historical data
+        if 'timestamps' in df.columns and len(historical_df) > 0:
+            # Start from the last timestamp of historical data, create prediction timestamps with the same time interval
+            last_timestamp = historical_df['timestamps'].iloc[-1]
+            time_diff = df['timestamps'].iloc[1] - df['timestamps'].iloc[0] if len(df) > 1 else pd.Timedelta(hours=1)
+            
+            pred_timestamps = pd.date_range(
+                start=last_timestamp + time_diff,
+                periods=len(pred_df),
+                freq=time_diff
+            )
+        else:
+            # If no timestamps, use index
+            pred_timestamps = range(len(historical_df), len(historical_df) + len(pred_df))
+        
+        fig.add_trace(go.Candlestick(
+            x=pred_timestamps,
+            open=pred_df['open'],
+            high=pred_df['high'],
+            low=pred_df['low'],
+            close=pred_df['close'],
+            name='Prediction Data (120 data points)',
+            increasing_line_color='#66BB6A',
+            decreasing_line_color='#FF7043'
+        ))
+    
+    # Add actual data for comparison (if exists)
+    if actual_df is not None and len(actual_df) > 0:
+        # Actual data should be in the same time period as prediction data
+        if 'timestamps' in df.columns:
+            # Actual data should use the same timestamps as prediction data to ensure time alignment
+            if 'pred_timestamps' in locals():
+                actual_timestamps = pred_timestamps
+            else:
+                # If no prediction timestamps, calculate from the last timestamp of historical data
+                if len(historical_df) > 0:
+                    last_timestamp = historical_df['timestamps'].iloc[-1]
+                    time_diff = df['timestamps'].iloc[1] - df['timestamps'].iloc[0] if len(df) > 1 else pd.Timedelta(hours=1)
+                    actual_timestamps = pd.date_range(
+                        start=last_timestamp + time_diff,
+                        periods=len(actual_df),
+                        freq=time_diff
+                    )
+                else:
+                    actual_timestamps = range(len(historical_df), len(historical_df) + len(actual_df))
+        else:
+            actual_timestamps = range(len(historical_df), len(historical_df) + len(actual_df))
+        
+        fig.add_trace(go.Candlestick(
+            x=actual_timestamps,
+            open=actual_df['open'],
+            high=actual_df['high'],
+            low=actual_df['low'],
+            close=actual_df['close'],
+            name='Actual Data (120 data points)',
+            increasing_line_color='#FF9800',
+            decreasing_line_color='#F44336'
+        ))
+    
+    # Update layout
+    fig.update_layout(
+        title='Kronos Financial Prediction Results - 400 Historical Points + 120 Prediction Points vs 120 Actual Points',
+        xaxis_title='Time',
+        yaxis_title='Price',
+        template='plotly_white',
+        height=600,
+        showlegend=True
+    )
+    
+    # Ensure x-axis time continuity
+    if 'timestamps' in historical_df.columns:
+        # Get all timestamps and sort them
+        all_timestamps = []
+        if len(historical_df) > 0:
+            all_timestamps.extend(historical_df['timestamps'])
+        if 'pred_timestamps' in locals():
+            all_timestamps.extend(pred_timestamps)
+        if 'actual_timestamps' in locals():
+            all_timestamps.extend(actual_timestamps)
+        
+        if all_timestamps:
+            all_timestamps = sorted(all_timestamps)
+            fig.update_xaxes(
+                range=[all_timestamps[0], all_timestamps[-1]],
+                rangeslider_visible=False,
+                type='date'
+            )
+    
+    return json.dumps(fig, cls=plotly.utils.PlotlyJSONEncoder)
+
+@app.route('/')
+def index():
+    """Home page"""
+    return render_template('index.html')
+
+@app.route('/api/data-files')
+def get_data_files():
+    """Get available data file list"""
+    data_files = load_data_files()
+    return jsonify(data_files)
+
+@app.route('/api/load-data', methods=['POST'])
+def load_data():
+    """Load data file"""
+    try:
+        data = request.get_json()
+        file_path = data.get('file_path')
+        
+        if not file_path:
+            return jsonify({'error': 'File path cannot be empty'}), 400
+        
+        df, error = load_data_file(file_path)
+        if error:
+            return jsonify({'error': error}), 400
+        
+        # Detect data time frequency
+        def detect_timeframe(df):
+            if len(df) < 2:
+                return "Unknown"
+            
+            time_diffs = []
+            for i in range(1, min(10, len(df))):  # Check first 10 time differences
+                diff = df['timestamps'].iloc[i] - df['timestamps'].iloc[i-1]
+                time_diffs.append(diff)
+            
+            if not time_diffs:
+                return "Unknown"
+            
+            # Calculate average time difference
+            avg_diff = sum(time_diffs, pd.Timedelta(0)) / len(time_diffs)
+            
+            # Convert to readable format
+            if avg_diff < pd.Timedelta(minutes=1):
+                return f"{avg_diff.total_seconds():.0f} seconds"
+            elif avg_diff < pd.Timedelta(hours=1):
+                return f"{avg_diff.total_seconds() / 60:.0f} minutes"
+            elif avg_diff < pd.Timedelta(days=1):
+                return f"{avg_diff.total_seconds() / 3600:.0f} hours"
+            else:
+                return f"{avg_diff.days} days"
+        
+        # Return data information
+        data_info = {
+            'rows': len(df),
+            'columns': list(df.columns),
+            'start_date': df['timestamps'].min().isoformat() if 'timestamps' in df.columns else 'N/A',
+            'end_date': df['timestamps'].max().isoformat() if 'timestamps' in df.columns else 'N/A',
+            'price_range': {
+                'min': float(df[['open', 'high', 'low', 'close']].min().min()),
+                'max': float(df[['open', 'high', 'low', 'close']].max().max())
+            },
+            'prediction_columns': ['open', 'high', 'low', 'close'] + (['volume'] if 'volume' in df.columns else []),
+            'timeframe': detect_timeframe(df)
+        }
+        
+        return jsonify({
+            'success': True,
+            'data_info': data_info,
+            'message': f'Successfully loaded data, total {len(df)} rows'
+        })
+        
+    except Exception as e:
+        return jsonify({'error': f'Failed to load data: {str(e)}'}), 500
+
+@app.route('/api/predict', methods=['POST'])
+def predict():
+    """Perform prediction"""
+    try:
+        data = request.get_json()
+        file_path = data.get('file_path')
+        lookback = int(data.get('lookback', 400))
+        pred_len = int(data.get('pred_len', 120))
+        
+        # Get prediction quality parameters
+        temperature = float(data.get('temperature', 1.0))
+        top_p = float(data.get('top_p', 0.9))
+        sample_count = int(data.get('sample_count', 1))
+        
+        if not file_path:
+            return jsonify({'error': 'File path cannot be empty'}), 400
+        
+        # Load data
+        df, error = load_data_file(file_path)
+        if error:
+            return jsonify({'error': error}), 400
+        
+        if len(df) < lookback:
+            return jsonify({'error': f'Insufficient data length, need at least {lookback} rows'}), 400
+        
+        # Perform prediction
+        if MODEL_AVAILABLE and predictor is not None:
+            try:
+                # Use real Kronos model
+                # Only use necessary columns: OHLCV, excluding amount
+                required_cols = ['open', 'high', 'low', 'close']
+                if 'volume' in df.columns:
+                    required_cols.append('volume')
+                
+                # Process time period selection
+                start_date = data.get('start_date')
+                
+                if start_date:
+                    # Custom time period - fix logic: use data within selected window
+                    start_dt = pd.to_datetime(start_date)
+                    
+                    # Find data after start time
+                    mask = df['timestamps'] >= start_dt
+                    time_range_df = df[mask]
+                    
+                    # Ensure sufficient data: lookback + pred_len
+                    if len(time_range_df) < lookback + pred_len:
+                        return jsonify({'error': f'Insufficient data from start time {start_dt.strftime("%Y-%m-%d %H:%M")}, need at least {lookback + pred_len} data points, currently only {len(time_range_df)} available'}), 400
+                    
+                    # Use first lookback data points within selected window for prediction
+                    x_df = time_range_df.iloc[:lookback][required_cols]
+                    x_timestamp = time_range_df.iloc[:lookback]['timestamps']
+                    
+                    # Use last pred_len data points within selected window as actual values
+                    y_timestamp = time_range_df.iloc[lookback:lookback+pred_len]['timestamps']
+                    
+                    # Calculate actual time period length
+                    start_timestamp = time_range_df['timestamps'].iloc[0]
+                    end_timestamp = time_range_df['timestamps'].iloc[lookback+pred_len-1]
+                    time_span = end_timestamp - start_timestamp
+                    
+                    prediction_type = f"Kronos model prediction (within selected window: first {lookback} data points for prediction, last {pred_len} data points for comparison, time span: {time_span})"
+                else:
+                    # Use latest data
+                    x_df = df.iloc[:lookback][required_cols]
+                    x_timestamp = df.iloc[:lookback]['timestamps']
+                    y_timestamp = df.iloc[lookback:lookback+pred_len]['timestamps']
+                    prediction_type = "Kronos model prediction (latest data)"
+                
+                # Ensure timestamps are Series format, not DatetimeIndex, to avoid .dt attribute error in Kronos model
+                if isinstance(x_timestamp, pd.DatetimeIndex):
+                    x_timestamp = pd.Series(x_timestamp, name='timestamps')
+                if isinstance(y_timestamp, pd.DatetimeIndex):
+                    y_timestamp = pd.Series(y_timestamp, name='timestamps')
+                
+                pred_df = predictor.predict(
+                    df=x_df,
+                    x_timestamp=x_timestamp,
+                    y_timestamp=y_timestamp,
+                    pred_len=pred_len,
+                    T=temperature,
+                    top_p=top_p,
+                    sample_count=sample_count
+                )
+                
+            except Exception as e:
+                return jsonify({'error': f'Kronos model prediction failed: {str(e)}'}), 500
+        else:
+            return jsonify({'error': 'Kronos model not loaded, please load model first'}), 400
+        
+        # Prepare actual data for comparison (if exists)
+        actual_data = []
+        actual_df = None
+        
+        if start_date:  # Custom time period
+            # Fix logic: use data within selected window
+            # Prediction uses first 400 data points within selected window
+            # Actual data should be last 120 data points within selected window
+            start_dt = pd.to_datetime(start_date)
+            
+            # Find data starting from start_date
+            mask = df['timestamps'] >= start_dt
+            time_range_df = df[mask]
+            
+            if len(time_range_df) >= lookback + pred_len:
+                # Get last 120 data points within selected window as actual values
+                actual_df = time_range_df.iloc[lookback:lookback+pred_len]
+                
+                for i, (_, row) in enumerate(actual_df.iterrows()):
+                    actual_data.append({
+                        'timestamp': row['timestamps'].isoformat(),
+                        'open': float(row['open']),
+                        'high': float(row['high']),
+                        'low': float(row['low']),
+                        'close': float(row['close']),
+                        'volume': float(row['volume']) if 'volume' in row else 0,
+                        'amount': float(row['amount']) if 'amount' in row else 0
+                    })
+        else:  # Latest data
+            # Prediction uses first 400 data points
+            # Actual data should be 120 data points after first 400 data points
+            if len(df) >= lookback + pred_len:
+                actual_df = df.iloc[lookback:lookback+pred_len]
+                for i, (_, row) in enumerate(actual_df.iterrows()):
+                    actual_data.append({
+                        'timestamp': row['timestamps'].isoformat(),
+                        'open': float(row['open']),
+                        'high': float(row['high']),
+                        'low': float(row['low']),
+                        'close': float(row['close']),
+                        'volume': float(row['volume']) if 'volume' in row else 0,
+                        'amount': float(row['amount']) if 'amount' in row else 0
+                    })
+        
+        # Create chart - pass historical data start position
+        if start_date:
+            # Custom time period: find starting position of historical data in original df
+            start_dt = pd.to_datetime(start_date)
+            mask = df['timestamps'] >= start_dt
+            historical_start_idx = df[mask].index[0] if len(df[mask]) > 0 else 0
+        else:
+            # Latest data: start from beginning
+            historical_start_idx = 0
+        
+        chart_json = create_prediction_chart(df, pred_df, lookback, pred_len, actual_df, historical_start_idx)
+        
+        # Prepare prediction result data - fix timestamp calculation logic
+        if 'timestamps' in df.columns:
+            if start_date:
+                # Custom time period: use selected window data to calculate timestamps
+                start_dt = pd.to_datetime(start_date)
+                mask = df['timestamps'] >= start_dt
+                time_range_df = df[mask]
+                
+                if len(time_range_df) >= lookback:
+                    # Calculate prediction timestamps starting from last time point of selected window
+                    last_timestamp = time_range_df['timestamps'].iloc[lookback-1]
+                    time_diff = df['timestamps'].iloc[1] - df['timestamps'].iloc[0]
+                    future_timestamps = pd.date_range(
+                        start=last_timestamp + time_diff,
+                        periods=pred_len,
+                        freq=time_diff
+                    )
+                else:
+                    future_timestamps = []
+            else:
+                # Latest data: calculate from last time point of entire data file
+                last_timestamp = df['timestamps'].iloc[-1]
+                time_diff = df['timestamps'].iloc[1] - df['timestamps'].iloc[0]
+                future_timestamps = pd.date_range(
+                    start=last_timestamp + time_diff,
+                    periods=pred_len,
+                    freq=time_diff
+                )
+        else:
+            future_timestamps = range(len(df), len(df) + pred_len)
+        
+        prediction_results = []
+        for i, (_, row) in enumerate(pred_df.iterrows()):
+            prediction_results.append({
+                'timestamp': future_timestamps[i].isoformat() if i < len(future_timestamps) else f"T{i}",
+                'open': float(row['open']),
+                'high': float(row['high']),
+                'low': float(row['low']),
+                'close': float(row['close']),
+                'volume': float(row['volume']) if 'volume' in row else 0,
+                'amount': float(row['amount']) if 'amount' in row else 0
+            })
+        
+        # Save prediction results to file
+        try:
+            save_prediction_results(
+                file_path=file_path,
+                prediction_type=prediction_type,
+                prediction_results=prediction_results,
+                actual_data=actual_data,
+                input_data=x_df,
+                prediction_params={
+                    'lookback': lookback,
+                    'pred_len': pred_len,
+                    'temperature': temperature,
+                    'top_p': top_p,
+                    'sample_count': sample_count,
+                    'start_date': start_date if start_date else 'latest'
+                }
+            )
+        except Exception as e:
+            print(f"Failed to save prediction results: {e}")
+        
+        return jsonify({
+            'success': True,
+            'prediction_type': prediction_type,
+            'chart': chart_json,
+            'prediction_results': prediction_results,
+            'actual_data': actual_data,
+            'has_comparison': len(actual_data) > 0,
+            'message': f'Prediction completed, generated {pred_len} prediction points' + (f', including {len(actual_data)} actual data points for comparison' if len(actual_data) > 0 else '')
+        })
+        
+    except Exception as e:
+        return jsonify({'error': f'Prediction failed: {str(e)}'}), 500
+
+@app.route('/api/load-model', methods=['POST'])
+def load_model():
+    """Load Kronos model"""
+    global tokenizer, model, predictor
+    
+    try:
+        if not MODEL_AVAILABLE:
+            return jsonify({'error': 'Kronos model library not available'}), 400
+        
+        data = request.get_json()
+        model_key = data.get('model_key', 'kronos-small')
+        device = data.get('device', 'cpu')
+        
+        if model_key not in AVAILABLE_MODELS:
+            return jsonify({'error': f'Unsupported model: {model_key}'}), 400
+        
+        model_config = AVAILABLE_MODELS[model_key]
+        
+        # Load tokenizer and model
+        tokenizer = KronosTokenizer.from_pretrained(model_config['tokenizer_id'])
+        model = Kronos.from_pretrained(model_config['model_id'])
+        
+        # Create predictor
+        predictor = KronosPredictor(model, tokenizer, device=device, max_context=model_config['context_length'])
+        
+        return jsonify({
+            'success': True,
+            'message': f'Model loaded successfully: {model_config["name"]} ({model_config["params"]}) on {device}',
+            'model_info': {
+                'name': model_config['name'],
+                'params': model_config['params'],
+                'context_length': model_config['context_length'],
+                'description': model_config['description']
+            }
+        })
+        
+    except Exception as e:
+        return jsonify({'error': f'Model loading failed: {str(e)}'}), 500
+
+@app.route('/api/available-models')
+def get_available_models():
+    """Get available model list"""
+    return jsonify({
+        'models': AVAILABLE_MODELS,
+        'model_available': MODEL_AVAILABLE
+    })
+
+@app.route('/api/model-status')
+def get_model_status():
+    """Get model status"""
+    if MODEL_AVAILABLE:
+        if predictor is not None:
+            return jsonify({
+                'available': True,
+                'loaded': True,
+                'message': 'Kronos model loaded and available',
+                'current_model': {
+                    'name': predictor.model.__class__.__name__,
+                    'device': str(next(predictor.model.parameters()).device)
+                }
+            })
+        else:
+            return jsonify({
+                'available': True,
+                'loaded': False,
+                'message': 'Kronos model available but not loaded'
+            })
+    else:
+        return jsonify({
+            'available': False,
+            'loaded': False,
+            'message': 'Kronos model library not available, please install related dependencies'
+        })
+
+if __name__ == '__main__':
+    print("Starting Kronos Web UI...")
+    print(f"Model availability: {MODEL_AVAILABLE}")
+    if MODEL_AVAILABLE:
+        print("Tip: You can load Kronos model through /api/load-model endpoint")
+    else:
+        print("Tip: Will use simulated data for demonstration")
+    
+    app.run(debug=True, host='0.0.0.0', port=7070)
+
+
+
+================================================================================
+FILE: Kronos-master\webui\prediction_results\prediction_20250826_163800.json
+SIZE: 53680
+SHA256: BB9A1478AC36303264550920C7A75B42C92DC08784F0A114F8FFB44E4F913E57
+================================================================================
+{
+  "timestamp": "2025-08-26T16:38:00.302387",
+  "file_path": "/Users/charles/Kronos/data/BTC_USDT_USDT-5m-futures.feather",
+  "prediction_type": "Kronos模型预测 (选择的窗口内：前400个数据点预测，后120个数据点对比，时间跨度: 1 days 19:15:00)",
+  "prediction_params": {
+    "lookback": 400,
+    "pred_len": 120,
+    "temperature": 1.0,
+    "top_p": 0.9,
+    "sample_count": 1,
+    "start_date": "2025-08-02T13:24"
+  },
+  "input_data_summary": {
+    "rows": 400,
+    "columns": [
+      "open",
+      "high",
+      "low",
+      "close",
+      "volume"
+    ],
+    "price_range": {
+      "open": {
+        "min": 112046.9,
+        "max": 114231.95
+      },
+      "high": {
+        "min": 112200.0,
+        "max": 114260.31
+      },
+      "low": {
+        "min": 111920.0,
+        "max": 114085.61
+      },
+      "close": {
+        "min": 112046.9,
+        "max": 114231.95
+      }
+    },
+    "last_values": {
+      "open": 113769.56,
+      "high": 113852.6,
+      "low": 113731.29,
+      "close": 113818.87
+    }
+  },
+  "prediction_results": [
+    {
+      "timestamp": "2025-08-03T22:45:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-03T22:50:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-03T22:55:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-03T23:00:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-03T23:05:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231887817383,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-03T23:10:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-03T23:15:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-03T23:20:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-03T23:25:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-03T23:30:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-03T23:35:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-03T23:40:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-03T23:45:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-03T23:50:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-03T23:55:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T00:00:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T00:05:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231887817383,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T00:10:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T00:15:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T00:20:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T00:25:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T00:30:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T00:35:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T00:40:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T00:45:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T00:50:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T00:55:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T01:00:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T01:05:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T01:10:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T01:15:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T01:20:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T01:25:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T01:30:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T01:35:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T01:40:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T01:45:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T01:50:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T01:55:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T02:00:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T02:05:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.7323112487793,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T02:10:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T02:15:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T02:20:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T02:25:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T02:30:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T02:35:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T02:40:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T02:45:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.7323112487793,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T02:50:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T02:55:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T03:00:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T03:05:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T03:10:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T03:15:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T03:20:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T03:25:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T03:30:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T03:35:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T03:40:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231887817383,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T03:45:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T03:50:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T03:55:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T04:00:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T04:05:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T04:10:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T04:15:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T04:20:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T04:25:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T04:30:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T04:35:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T04:40:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T04:45:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T04:50:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T04:55:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T05:00:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T05:05:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T05:10:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T05:15:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T05:20:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T05:25:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T05:30:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T05:35:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T05:40:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T05:45:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T05:50:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T05:55:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109971.75
+    },
+    {
+      "timestamp": "2025-08-04T06:00:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T06:05:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231887817383,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T06:10:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T06:15:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231887817383,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T06:20:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T06:25:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T06:30:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T06:35:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T06:40:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T06:45:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231887817383,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T06:50:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T06:55:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.7323112487793,
+      "amount": 4109971.75
+    },
+    {
+      "timestamp": "2025-08-04T07:00:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T07:05:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T07:10:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T07:15:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T07:20:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T07:25:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.7323112487793,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T07:30:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T07:35:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T07:40:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T07:45:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.5
+    },
+    {
+      "timestamp": "2025-08-04T07:50:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.25
+    },
+    {
+      "timestamp": "2025-08-04T07:55:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.7323112487793,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T08:00:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109971.75
+    },
+    {
+      "timestamp": "2025-08-04T08:05:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T08:10:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T08:15:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T08:20:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T08:25:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    },
+    {
+      "timestamp": "2025-08-04T08:30:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.7323112487793,
+      "amount": 4109971.75
+    },
+    {
+      "timestamp": "2025-08-04T08:35:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109971.75
+    },
+    {
+      "timestamp": "2025-08-04T08:40:00",
+      "open": 113381.140625,
+      "high": 113437.6171875,
+      "low": 113326.859375,
+      "close": 113379.7890625,
+      "volume": 36.73231506347656,
+      "amount": 4109972.0
+    }
+  ],
+  "actual_data": [
+    {
+      "timestamp": "2025-08-03T22:45:00",
+      "open": 113818.86,
+      "high": 113818.87,
+      "low": 113720.0,
+      "close": 113778.65,
+      "volume": 14.54254,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T22:50:00",
+      "open": 113778.65,
+      "high": 113830.45,
+      "low": 113746.49,
+      "close": 113794.0,
+      "volume": 10.12156,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T22:55:00",
+      "open": 113794.0,
+      "high": 113814.29,
+      "low": 113780.0,
+      "close": 113792.28,
+      "volume": 9.65969,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:00:00",
+      "open": 113792.29,
+      "high": 113792.29,
+      "low": 113680.0,
+      "close": 113760.0,
+      "volume": 13.58601,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:05:00",
+      "open": 113760.0,
+      "high": 113760.0,
+      "low": 113695.89,
+      "close": 113721.74,
+      "volume": 16.83734,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:10:00",
+      "open": 113721.74,
+      "high": 113767.96,
+      "low": 113704.05,
+      "close": 113767.96,
+      "volume": 14.03855,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:15:00",
+      "open": 113767.95,
+      "high": 113873.72,
+      "low": 113767.95,
+      "close": 113820.02,
+      "volume": 15.00857,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:20:00",
+      "open": 113820.02,
+      "high": 113848.21,
+      "low": 113759.12,
+      "close": 113759.13,
+      "volume": 13.7604,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:25:00",
+      "open": 113759.12,
+      "high": 113851.91,
+      "low": 113759.12,
+      "close": 113844.7,
+      "volume": 6.74711,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:30:00",
+      "open": 113844.7,
+      "high": 113867.23,
+      "low": 113674.05,
+      "close": 113704.06,
+      "volume": 29.17784,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:35:00",
+      "open": 113704.05,
+      "high": 113868.0,
+      "low": 113704.05,
+      "close": 113868.0,
+      "volume": 53.0785,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:40:00",
+      "open": 113868.0,
+      "high": 113958.76,
+      "low": 113846.0,
+      "close": 113934.03,
+      "volume": 20.4192,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:45:00",
+      "open": 113934.03,
+      "high": 113966.0,
+      "low": 113891.02,
+      "close": 113935.59,
+      "volume": 17.1532,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:50:00",
+      "open": 113935.59,
+      "high": 113935.59,
+      "low": 113891.02,
+      "close": 113920.86,
+      "volume": 7.42782,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:55:00",
+      "open": 113920.86,
+      "high": 113964.35,
+      "low": 113920.85,
+      "close": 113959.06,
+      "volume": 9.28142,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:00:00",
+      "open": 113959.06,
+      "high": 113959.06,
+      "low": 113905.5,
+      "close": 113905.51,
+      "volume": 35.04635,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:05:00",
+      "open": 113905.5,
+      "high": 113905.51,
+      "low": 113837.54,
+      "close": 113837.54,
+      "volume": 9.44145,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:10:00",
+      "open": 113837.55,
+      "high": 113876.25,
+      "low": 113775.55,
+      "close": 113783.17,
+      "volume": 41.09326,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:15:00",
+      "open": 113783.16,
+      "high": 113834.97,
+      "low": 113775.61,
+      "close": 113834.97,
+      "volume": 40.77413,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:20:00",
+      "open": 113834.96,
+      "high": 113845.0,
+      "low": 113810.03,
+      "close": 113845.0,
+      "volume": 14.31007,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:25:00",
+      "open": 113844.99,
+      "high": 113880.71,
+      "low": 113844.99,
+      "close": 113877.4,
+      "volume": 14.59128,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:30:00",
+      "open": 113877.4,
+      "high": 113945.83,
+      "low": 113877.39,
+      "close": 113926.0,
+      "volume": 9.72979,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:35:00",
+      "open": 113926.0,
+      "high": 113978.44,
+      "low": 113925.99,
+      "close": 113978.44,
+      "volume": 19.72191,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:40:00",
+      "open": 113978.43,
+      "high": 113978.44,
+      "low": 113946.6,
+      "close": 113964.36,
+      "volume": 11.21113,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:45:00",
+      "open": 113964.36,
+      "high": 113989.85,
+      "low": 113964.36,
+      "close": 113989.84,
+      "volume": 10.03616,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:50:00",
+      "open": 113989.85,
+      "high": 114026.82,
+      "low": 113912.0,
+      "close": 113919.19,
+      "volume": 31.76459,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:55:00",
+      "open": 113919.19,
+      "high": 113995.16,
+      "low": 113919.19,
+      "close": 113995.16,
+      "volume": 8.94067,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:00:00",
+      "open": 113995.15,
+      "high": 114026.12,
+      "low": 113990.0,
+      "close": 114023.79,
+      "volume": 16.75389,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:05:00",
+      "open": 114023.78,
+      "high": 114083.23,
+      "low": 114023.78,
+      "close": 114083.23,
+      "volume": 13.01267,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:10:00",
+      "open": 114083.23,
+      "high": 114165.09,
+      "low": 114083.22,
+      "close": 114128.27,
+      "volume": 55.82393,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:15:00",
+      "open": 114128.27,
+      "high": 114154.0,
+      "low": 114029.74,
+      "close": 114048.0,
+      "volume": 17.89744,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:20:00",
+      "open": 114047.99,
+      "high": 114060.0,
+      "low": 114007.62,
+      "close": 114023.31,
+      "volume": 11.70459,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:25:00",
+      "open": 114023.32,
+      "high": 114065.0,
+      "low": 114020.09,
+      "close": 114020.09,
+      "volume": 8.46842,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:30:00",
+      "open": 114020.1,
+      "high": 114106.7,
+      "low": 114020.09,
+      "close": 114077.01,
+      "volume": 7.85848,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:35:00",
+      "open": 114077.01,
+      "high": 114104.93,
+      "low": 114043.13,
+      "close": 114080.01,
+      "volume": 10.12075,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:40:00",
+      "open": 114080.0,
+      "high": 114080.01,
+      "low": 113953.97,
+      "close": 113955.69,
+      "volume": 19.28733,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:45:00",
+      "open": 113955.7,
+      "high": 114030.03,
+      "low": 113955.69,
+      "close": 114006.0,
+      "volume": 20.34982,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:50:00",
+      "open": 114005.99,
+      "high": 114080.0,
+      "low": 114005.99,
+      "close": 114060.01,
+      "volume": 10.21555,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:55:00",
+      "open": 114060.01,
+      "high": 114117.42,
+      "low": 114060.0,
+      "close": 114117.42,
+      "volume": 7.46354,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:00:00",
+      "open": 114117.42,
+      "high": 114117.42,
+      "low": 114100.0,
+      "close": 114106.0,
+      "volume": 6.1071,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:05:00",
+      "open": 114106.0,
+      "high": 114118.74,
+      "low": 114060.36,
+      "close": 114114.29,
+      "volume": 22.4216,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:10:00",
+      "open": 114114.3,
+      "high": 114119.99,
+      "low": 114107.34,
+      "close": 114119.99,
+      "volume": 4.34802,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:15:00",
+      "open": 114119.98,
+      "high": 114124.35,
+      "low": 114077.0,
+      "close": 114113.01,
+      "volume": 13.87815,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:20:00",
+      "open": 114113.02,
+      "high": 114150.0,
+      "low": 114113.01,
+      "close": 114150.0,
+      "volume": 12.15861,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:25:00",
+      "open": 114150.0,
+      "high": 114460.15,
+      "low": 114149.99,
+      "close": 114302.3,
+      "volume": 169.23554,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:30:00",
+      "open": 114302.3,
+      "high": 114358.14,
+      "low": 114180.91,
+      "close": 114180.91,
+      "volume": 23.19143,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:35:00",
+      "open": 114180.92,
+      "high": 114198.72,
+      "low": 114127.23,
+      "close": 114198.72,
+      "volume": 12.00735,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:40:00",
+      "open": 114198.71,
+      "high": 114371.02,
+      "low": 114198.71,
+      "close": 114339.43,
+      "volume": 16.59558,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:45:00",
+      "open": 114339.44,
+      "high": 114429.3,
+      "low": 114339.43,
+      "close": 114384.61,
+      "volume": 49.04333,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:50:00",
+      "open": 114384.6,
+      "high": 114409.31,
+      "low": 114331.26,
+      "close": 114354.57,
+      "volume": 19.45813,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:55:00",
+      "open": 114354.57,
+      "high": 114380.41,
+      "low": 114316.3,
+      "close": 114380.4,
+      "volume": 13.20374,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:00:00",
+      "open": 114380.41,
+      "high": 114485.17,
+      "low": 114340.0,
+      "close": 114359.99,
+      "volume": 30.96198,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:05:00",
+      "open": 114360.0,
+      "high": 114371.55,
+      "low": 114294.34,
+      "close": 114350.0,
+      "volume": 16.87914,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:10:00",
+      "open": 114349.99,
+      "high": 114396.74,
+      "low": 114349.99,
+      "close": 114392.01,
+      "volume": 11.86589,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:15:00",
+      "open": 114392.02,
+      "high": 114424.21,
+      "low": 114392.01,
+      "close": 114422.97,
+      "volume": 12.78059,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:20:00",
+      "open": 114422.97,
+      "high": 114635.0,
+      "low": 114422.96,
+      "close": 114593.0,
+      "volume": 70.03601,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:25:00",
+      "open": 114593.0,
+      "high": 114593.0,
+      "low": 114506.15,
+      "close": 114522.0,
+      "volume": 27.71148,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:30:00",
+      "open": 114522.01,
+      "high": 114626.61,
+      "low": 114522.0,
+      "close": 114622.91,
+      "volume": 45.2752,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:35:00",
+      "open": 114622.91,
+      "high": 114799.97,
+      "low": 114622.91,
+      "close": 114664.52,
+      "volume": 98.8005,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:40:00",
+      "open": 114664.53,
+      "high": 114664.53,
+      "low": 114412.66,
+      "close": 114412.66,
+      "volume": 65.30105,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:45:00",
+      "open": 114412.67,
+      "high": 114480.0,
+      "low": 114384.48,
+      "close": 114410.67,
+      "volume": 22.98096,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:50:00",
+      "open": 114410.68,
+      "high": 114410.68,
+      "low": 114286.29,
+      "close": 114316.91,
+      "volume": 27.2507,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:55:00",
+      "open": 114316.91,
+      "high": 114334.77,
+      "low": 114259.95,
+      "close": 114313.19,
+      "volume": 17.85581,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:00:00",
+      "open": 114313.19,
+      "high": 114313.19,
+      "low": 114206.87,
+      "close": 114207.21,
+      "volume": 22.04442,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:05:00",
+      "open": 114207.21,
+      "high": 114260.0,
+      "low": 114182.5,
+      "close": 114239.16,
+      "volume": 27.39766,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:10:00",
+      "open": 114239.16,
+      "high": 114242.81,
+      "low": 114190.0,
+      "close": 114242.81,
+      "volume": 30.72225,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:15:00",
+      "open": 114242.81,
+      "high": 114246.3,
+      "low": 114163.49,
+      "close": 114180.01,
+      "volume": 13.52939,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:20:00",
+      "open": 114180.01,
+      "high": 114208.3,
+      "low": 114180.0,
+      "close": 114208.29,
+      "volume": 10.35018,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:25:00",
+      "open": 114208.3,
+      "high": 114226.05,
+      "low": 114202.45,
+      "close": 114202.46,
+      "volume": 14.62979,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:30:00",
+      "open": 114202.45,
+      "high": 114260.24,
+      "low": 114172.8,
+      "close": 114260.24,
+      "volume": 7.79683,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:35:00",
+      "open": 114260.24,
+      "high": 114288.25,
+      "low": 114235.27,
+      "close": 114288.25,
+      "volume": 4.61217,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:40:00",
+      "open": 114288.24,
+      "high": 114410.69,
+      "low": 114288.24,
+      "close": 114403.74,
+      "volume": 40.54159,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:45:00",
+      "open": 114403.73,
+      "high": 114442.11,
+      "low": 114403.73,
+      "close": 114442.11,
+      "volume": 10.63003,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:50:00",
+      "open": 114442.11,
+      "high": 114442.11,
+      "low": 114375.36,
+      "close": 114375.36,
+      "volume": 10.22888,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:55:00",
+      "open": 114375.37,
+      "high": 114467.0,
+      "low": 114375.36,
+      "close": 114423.77,
+      "volume": 8.3364,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:00:00",
+      "open": 114423.77,
+      "high": 114423.77,
+      "low": 114407.34,
+      "close": 114407.34,
+      "volume": 11.48587,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:05:00",
+      "open": 114407.35,
+      "high": 114436.52,
+      "low": 114383.67,
+      "close": 114436.51,
+      "volume": 14.46805,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:10:00",
+      "open": 114436.51,
+      "high": 114519.48,
+      "low": 114436.51,
+      "close": 114519.47,
+      "volume": 18.32643,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:15:00",
+      "open": 114519.48,
+      "high": 114521.68,
+      "low": 114442.52,
+      "close": 114455.99,
+      "volume": 21.24864,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:20:00",
+      "open": 114456.0,
+      "high": 114520.2,
+      "low": 114456.0,
+      "close": 114520.19,
+      "volume": 10.03355,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:25:00",
+      "open": 114520.19,
+      "high": 114520.2,
+      "low": 114467.9,
+      "close": 114482.45,
+      "volume": 32.52701,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:30:00",
+      "open": 114482.45,
+      "high": 114506.5,
+      "low": 114425.36,
+      "close": 114459.99,
+      "volume": 34.85391,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:35:00",
+      "open": 114459.99,
+      "high": 114460.0,
+      "low": 114387.42,
+      "close": 114419.52,
+      "volume": 22.28425,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:40:00",
+      "open": 114419.51,
+      "high": 114448.33,
+      "low": 114363.46,
+      "close": 114363.47,
+      "volume": 23.48871,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:45:00",
+      "open": 114363.46,
+      "high": 114396.04,
+      "low": 114363.46,
+      "close": 114370.65,
+      "volume": 9.87248,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:50:00",
+      "open": 114370.66,
+      "high": 114462.5,
+      "low": 114370.18,
+      "close": 114462.49,
+      "volume": 10.33327,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:55:00",
+      "open": 114462.5,
+      "high": 114485.54,
+      "low": 114435.46,
+      "close": 114435.47,
+      "volume": 14.52641,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:00:00",
+      "open": 114435.46,
+      "high": 114612.24,
+      "low": 114312.5,
+      "close": 114364.95,
+      "volume": 50.52707,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:05:00",
+      "open": 114364.95,
+      "high": 114364.95,
+      "low": 114212.53,
+      "close": 114226.19,
+      "volume": 38.66139,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:10:00",
+      "open": 114226.19,
+      "high": 114300.0,
+      "low": 114226.19,
+      "close": 114228.23,
+      "volume": 14.23298,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:15:00",
+      "open": 114228.23,
+      "high": 114245.69,
+      "low": 114114.29,
+      "close": 114184.0,
+      "volume": 31.90813,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:20:00",
+      "open": 114184.01,
+      "high": 114191.99,
+      "low": 114086.14,
+      "close": 114095.93,
+      "volume": 18.56614,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:25:00",
+      "open": 114095.92,
+      "high": 114120.11,
+      "low": 114066.56,
+      "close": 114113.99,
+      "volume": 11.64822,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:30:00",
+      "open": 114113.99,
+      "high": 114239.56,
+      "low": 114113.99,
+      "close": 114239.56,
+      "volume": 15.50322,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:35:00",
+      "open": 114239.56,
+      "high": 114263.19,
+      "low": 114201.17,
+      "close": 114217.45,
+      "volume": 7.00873,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:40:00",
+      "open": 114217.44,
+      "high": 114263.48,
+      "low": 114193.04,
+      "close": 114263.47,
+      "volume": 11.15356,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:45:00",
+      "open": 114263.48,
+      "high": 114337.01,
+      "low": 114245.65,
+      "close": 114337.01,
+      "volume": 10.33899,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:50:00",
+      "open": 114337.0,
+      "high": 114369.55,
+      "low": 114300.77,
+      "close": 114369.55,
+      "volume": 11.06049,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:55:00",
+      "open": 114369.54,
+      "high": 114369.54,
+      "low": 114300.83,
+      "close": 114324.83,
+      "volume": 17.20435,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:00:00",
+      "open": 114324.84,
+      "high": 114380.0,
+      "low": 114268.38,
+      "close": 114376.64,
+      "volume": 33.85083,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:05:00",
+      "open": 114376.65,
+      "high": 114390.97,
+      "low": 114306.52,
+      "close": 114389.99,
+      "volume": 21.15709,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:10:00",
+      "open": 114389.99,
+      "high": 114400.0,
+      "low": 114359.25,
+      "close": 114393.46,
+      "volume": 17.35674,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:15:00",
+      "open": 114393.47,
+      "high": 114500.0,
+      "low": 114375.36,
+      "close": 114497.36,
+      "volume": 26.08279,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:20:00",
+      "open": 114497.36,
+      "high": 114497.37,
+      "low": 114360.0,
+      "close": 114387.84,
+      "volume": 19.90634,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:25:00",
+      "open": 114387.84,
+      "high": 114387.84,
+      "low": 114270.71,
+      "close": 114270.72,
+      "volume": 19.03655,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:30:00",
+      "open": 114270.72,
+      "high": 114298.6,
+      "low": 114229.15,
+      "close": 114244.0,
+      "volume": 17.99023,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:35:00",
+      "open": 114244.93,
+      "high": 114251.43,
+      "low": 114222.0,
+      "close": 114225.02,
+      "volume": 7.78682,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:40:00",
+      "open": 114225.01,
+      "high": 114240.99,
+      "low": 114213.91,
+      "close": 114238.0,
+      "volume": 11.39665,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:45:00",
+      "open": 114238.0,
+      "high": 114238.0,
+      "low": 114176.25,
+      "close": 114180.31,
+      "volume": 20.17824,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:50:00",
+      "open": 114180.31,
+      "high": 114191.87,
+      "low": 114176.0,
+      "close": 114176.0,
+      "volume": 10.04168,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:55:00",
+      "open": 114176.0,
+      "high": 114218.71,
+      "low": 114176.0,
+      "close": 114208.8,
+      "volume": 13.33327,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T08:00:00",
+      "open": 114208.81,
+      "high": 114331.7,
+      "low": 114208.8,
+      "close": 114228.15,
+      "volume": 55.79622,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T08:05:00",
+      "open": 114228.15,
+      "high": 114228.15,
+      "low": 114122.64,
+      "close": 114136.0,
+      "volume": 76.21831,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T08:10:00",
+      "open": 114135.99,
+      "high": 114183.93,
+      "low": 114107.6,
+      "close": 114158.99,
+      "volume": 26.91726,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T08:15:00",
+      "open": 114159.0,
+      "high": 114160.0,
+      "low": 114112.09,
+      "close": 114160.0,
+      "volume": 37.65251,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T08:20:00",
+      "open": 114159.99,
+      "high": 114342.63,
+      "low": 114131.95,
+      "close": 114302.81,
+      "volume": 36.96573,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T08:25:00",
+      "open": 114302.8,
+      "high": 114400.0,
+      "low": 114250.25,
+      "close": 114350.47,
+      "volume": 46.18823,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T08:30:00",
+      "open": 114350.47,
+      "high": 114404.23,
+      "low": 114292.52,
+      "close": 114329.57,
+      "volume": 27.5398,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T08:35:00",
+      "open": 114329.58,
+      "high": 114440.0,
+      "low": 114329.58,
+      "close": 114430.11,
+      "volume": 18.80649,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T08:40:00",
+      "open": 114430.11,
+      "high": 114590.91,
+      "low": 114430.11,
+      "close": 114590.91,
+      "volume": 24.74966,
+      "amount": 0
+    }
+  ],
+  "analysis": {
+    "continuity": {
+      "last_prediction": {
+        "open": 113381.140625,
+        "high": 113437.6171875,
+        "low": 113326.859375,
+        "close": 113379.7890625
+      },
+      "first_actual": {
+        "open": 113818.86,
+        "high": 113818.87,
+        "low": 113720.0,
+        "close": 113778.65
+      },
+      "gaps": {
+        "open_gap": 437.7193750000006,
+        "high_gap": 381.25281249999534,
+        "low_gap": 393.140625,
+        "close_gap": 398.8609374999942
+      },
+      "gap_percentages": {
+        "open_gap_pct": 0.3845754341591548,
+        "high_gap_pct": 0.3349645032497646,
+        "low_gap_pct": 0.34570930794934923,
+        "close_gap_pct": 0.35055868346125935
+      }
+    }
+  }
+}
+
+
+================================================================================
+FILE: Kronos-master\webui\prediction_results\prediction_20250826_164030.json
+SIZE: 53423
+SHA256: 59C8501626E9EFE8A3F74F8B9C59F06611B461C039E565868D44989D6D2F9035
+================================================================================
+{
+  "timestamp": "2025-08-26T16:40:30.376779",
+  "file_path": "/Users/charles/Kronos/data/BTC_USDT_USDT-5m-futures.feather",
+  "prediction_type": "Kronos模型预测 (选择的窗口内：前400个数据点预测，后120个数据点对比，时间跨度: 1 days 19:15:00)",
+  "prediction_params": {
+    "lookback": 400,
+    "pred_len": 120,
+    "temperature": 0.5,
+    "top_p": 0.9,
+    "sample_count": 2,
+    "start_date": "2025-08-02T13:24"
+  },
+  "input_data_summary": {
+    "rows": 400,
+    "columns": [
+      "open",
+      "high",
+      "low",
+      "close",
+      "volume"
+    ],
+    "price_range": {
+      "open": {
+        "min": 112046.9,
+        "max": 114231.95
+      },
+      "high": {
+        "min": 112200.0,
+        "max": 114260.31
+      },
+      "low": {
+        "min": 111920.0,
+        "max": 114085.61
+      },
+      "close": {
+        "min": 112046.9,
+        "max": 114231.95
+      }
+    },
+    "last_values": {
+      "open": 113769.56,
+      "high": 113852.6,
+      "low": 113731.29,
+      "close": 113818.87
+    }
+  },
+  "prediction_results": [
+    {
+      "timestamp": "2025-08-03T22:45:00",
+      "open": 115455.015625,
+      "high": 115571.484375,
+      "low": 115575.203125,
+      "close": 115632.1328125,
+      "volume": 129.63934326171875,
+      "amount": 10159292.0
+    },
+    {
+      "timestamp": "2025-08-03T22:50:00",
+      "open": 115436.078125,
+      "high": 115442.3359375,
+      "low": 115549.5,
+      "close": 115522.7421875,
+      "volume": 81.58992004394531,
+      "amount": 7537994.5
+    },
+    {
+      "timestamp": "2025-08-03T22:55:00",
+      "open": 115401.7265625,
+      "high": 115467.5390625,
+      "low": 115562.6796875,
+      "close": 115595.859375,
+      "volume": 70.7117919921875,
+      "amount": 7003661.0
+    },
+    {
+      "timestamp": "2025-08-03T23:00:00",
+      "open": 115321.984375,
+      "high": 115397.4140625,
+      "low": 115441.3828125,
+      "close": 115466.328125,
+      "volume": 104.09275817871094,
+      "amount": 9397030.0
+    },
+    {
+      "timestamp": "2025-08-03T23:05:00",
+      "open": 115406.6953125,
+      "high": 115398.4296875,
+      "low": 115518.6796875,
+      "close": 115481.6640625,
+      "volume": 76.43174743652344,
+      "amount": 7945189.0
+    },
+    {
+      "timestamp": "2025-08-03T23:10:00",
+      "open": 115332.546875,
+      "high": 115327.4921875,
+      "low": 115474.265625,
+      "close": 115450.6171875,
+      "volume": 70.987548828125,
+      "amount": 7257327.0
+    },
+    {
+      "timestamp": "2025-08-03T23:15:00",
+      "open": 115366.5234375,
+      "high": 115257.703125,
+      "low": 115367.5703125,
+      "close": 115269.59375,
+      "volume": 74.90011596679688,
+      "amount": 7746324.0
+    },
+    {
+      "timestamp": "2025-08-03T23:20:00",
+      "open": 115292.7734375,
+      "high": 115185.4453125,
+      "low": 115280.1171875,
+      "close": 115178.015625,
+      "volume": 63.781890869140625,
+      "amount": 6376956.0
+    },
+    {
+      "timestamp": "2025-08-03T23:25:00",
+      "open": 115252.2890625,
+      "high": 115150.5859375,
+      "low": 115130.421875,
+      "close": 115026.59375,
+      "volume": 77.04185485839844,
+      "amount": 6413622.0
+    },
+    {
+      "timestamp": "2025-08-03T23:30:00",
+      "open": 115152.3828125,
+      "high": 115032.9296875,
+      "low": 115205.875,
+      "close": 115119.4296875,
+      "volume": 59.65519332885742,
+      "amount": 6371597.5
+    },
+    {
+      "timestamp": "2025-08-03T23:35:00",
+      "open": 115228.234375,
+      "high": 115163.1640625,
+      "low": 115209.3515625,
+      "close": 115112.234375,
+      "volume": 67.44253540039062,
+      "amount": 7185112.0
+    },
+    {
+      "timestamp": "2025-08-03T23:40:00",
+      "open": 115239.3515625,
+      "high": 115191.03125,
+      "low": 115251.1640625,
+      "close": 115176.578125,
+      "volume": 61.71026611328125,
+      "amount": 6203269.5
+    },
+    {
+      "timestamp": "2025-08-03T23:45:00",
+      "open": 115139.859375,
+      "high": 115153.703125,
+      "low": 115279.4921875,
+      "close": 115277.203125,
+      "volume": 58.20198059082031,
+      "amount": 6317138.0
+    },
+    {
+      "timestamp": "2025-08-03T23:50:00",
+      "open": 115220.25,
+      "high": 115138.4453125,
+      "low": 115203.515625,
+      "close": 115115.46875,
+      "volume": 62.63746643066406,
+      "amount": 6791257.0
+    },
+    {
+      "timestamp": "2025-08-03T23:55:00",
+      "open": 115023.9609375,
+      "high": 114954.9765625,
+      "low": 115108.5,
+      "close": 115044.453125,
+      "volume": 51.43902587890625,
+      "amount": 5702650.5
+    },
+    {
+      "timestamp": "2025-08-04T00:00:00",
+      "open": 115037.3828125,
+      "high": 114908.296875,
+      "low": 114975.046875,
+      "close": 114888.4765625,
+      "volume": 58.63633728027344,
+      "amount": 6069637.5
+    },
+    {
+      "timestamp": "2025-08-04T00:05:00",
+      "open": 114997.125,
+      "high": 114862.3046875,
+      "low": 114930.4765625,
+      "close": 114811.03125,
+      "volume": 56.432838439941406,
+      "amount": 6108039.0
+    },
+    {
+      "timestamp": "2025-08-04T00:10:00",
+      "open": 114911.3828125,
+      "high": 114777.3671875,
+      "low": 114912.0390625,
+      "close": 114804.0703125,
+      "volume": 47.34467315673828,
+      "amount": 5211691.5
+    },
+    {
+      "timestamp": "2025-08-04T00:15:00",
+      "open": 114935.9921875,
+      "high": 114746.28125,
+      "low": 114800.1484375,
+      "close": 114668.2265625,
+      "volume": 45.670166015625,
+      "amount": 5104524.5
+    },
+    {
+      "timestamp": "2025-08-04T00:20:00",
+      "open": 114821.25,
+      "high": 114656.921875,
+      "low": 114567.546875,
+      "close": 114448.7578125,
+      "volume": 52.655662536621094,
+      "amount": 5720540.0
+    },
+    {
+      "timestamp": "2025-08-04T00:25:00",
+      "open": 114577.0390625,
+      "high": 114575.609375,
+      "low": 114638.421875,
+      "close": 114611.0859375,
+      "volume": 44.83567810058594,
+      "amount": 4933846.0
+    },
+    {
+      "timestamp": "2025-08-04T00:30:00",
+      "open": 114754.8828125,
+      "high": 114596.671875,
+      "low": 114696.1328125,
+      "close": 114574.6796875,
+      "volume": 44.28451156616211,
+      "amount": 4908147.5
+    },
+    {
+      "timestamp": "2025-08-04T00:35:00",
+      "open": 114662.6875,
+      "high": 114541.8125,
+      "low": 114634.2578125,
+      "close": 114537.03125,
+      "volume": 45.450439453125,
+      "amount": 4953531.0
+    },
+    {
+      "timestamp": "2025-08-04T00:40:00",
+      "open": 114626.96875,
+      "high": 114500.6484375,
+      "low": 114542.4375,
+      "close": 114445.6171875,
+      "volume": 53.83380889892578,
+      "amount": 5832328.5
+    },
+    {
+      "timestamp": "2025-08-04T00:45:00",
+      "open": 114509.2578125,
+      "high": 114467.578125,
+      "low": 114494.515625,
+      "close": 114409.8046875,
+      "volume": 57.09456253051758,
+      "amount": 6184631.0
+    },
+    {
+      "timestamp": "2025-08-04T00:50:00",
+      "open": 114650.4140625,
+      "high": 114530.359375,
+      "low": 114569.421875,
+      "close": 114476.015625,
+      "volume": 53.96592712402344,
+      "amount": 5701854.0
+    },
+    {
+      "timestamp": "2025-08-04T00:55:00",
+      "open": 114588.984375,
+      "high": 114475.9921875,
+      "low": 114458.8125,
+      "close": 114334.59375,
+      "volume": 44.77265548706055,
+      "amount": 4864808.0
+    },
+    {
+      "timestamp": "2025-08-04T01:00:00",
+      "open": 114555.5078125,
+      "high": 114469.3515625,
+      "low": 114520.9140625,
+      "close": 114439.7734375,
+      "volume": 52.58253479003906,
+      "amount": 5537041.5
+    },
+    {
+      "timestamp": "2025-08-04T01:05:00",
+      "open": 114583.9921875,
+      "high": 114509.8359375,
+      "low": 114630.1640625,
+      "close": 114541.75,
+      "volume": 44.1363525390625,
+      "amount": 4819767.0
+    },
+    {
+      "timestamp": "2025-08-04T01:10:00",
+      "open": 114670.75,
+      "high": 114545.65625,
+      "low": 114655.2890625,
+      "close": 114546.484375,
+      "volume": 49.939693450927734,
+      "amount": 5390451.5
+    },
+    {
+      "timestamp": "2025-08-04T01:15:00",
+      "open": 114648.859375,
+      "high": 114544.9453125,
+      "low": 114690.3359375,
+      "close": 114584.09375,
+      "volume": 43.12535858154297,
+      "amount": 4739526.0
+    },
+    {
+      "timestamp": "2025-08-04T01:20:00",
+      "open": 114597.71875,
+      "high": 114459.8671875,
+      "low": 114460.0,
+      "close": 114350.40625,
+      "volume": 56.180572509765625,
+      "amount": 6021029.0
+    },
+    {
+      "timestamp": "2025-08-04T01:25:00",
+      "open": 114504.359375,
+      "high": 114434.09375,
+      "low": 114531.4296875,
+      "close": 114444.0234375,
+      "volume": 48.609458923339844,
+      "amount": 5313200.0
+    },
+    {
+      "timestamp": "2025-08-04T01:30:00",
+      "open": 114530.4375,
+      "high": 114445.7421875,
+      "low": 114540.0703125,
+      "close": 114448.0859375,
+      "volume": 49.6751594543457,
+      "amount": 5381909.0
+    },
+    {
+      "timestamp": "2025-08-04T01:35:00",
+      "open": 114627.203125,
+      "high": 114605.6484375,
+      "low": 114688.140625,
+      "close": 114628.8203125,
+      "volume": 46.03386688232422,
+      "amount": 5051325.0
+    },
+    {
+      "timestamp": "2025-08-04T01:40:00",
+      "open": 114636.546875,
+      "high": 114529.0234375,
+      "low": 114651.84375,
+      "close": 114548.6796875,
+      "volume": 45.36480712890625,
+      "amount": 4971201.0
+    },
+    {
+      "timestamp": "2025-08-04T01:45:00",
+      "open": 114638.0234375,
+      "high": 114537.5625,
+      "low": 114687.328125,
+      "close": 114581.7734375,
+      "volume": 42.009212493896484,
+      "amount": 4625290.5
+    },
+    {
+      "timestamp": "2025-08-04T01:50:00",
+      "open": 114656.765625,
+      "high": 114552.953125,
+      "low": 114702.875,
+      "close": 114610.9453125,
+      "volume": 46.88824462890625,
+      "amount": 5202476.5
+    },
+    {
+      "timestamp": "2025-08-04T01:55:00",
+      "open": 114675.34375,
+      "high": 114617.859375,
+      "low": 114730.25,
+      "close": 114650.5859375,
+      "volume": 44.68227767944336,
+      "amount": 4932471.5
+    },
+    {
+      "timestamp": "2025-08-04T02:00:00",
+      "open": 114634.125,
+      "high": 114566.8046875,
+      "low": 114611.9296875,
+      "close": 114539.515625,
+      "volume": 51.637699127197266,
+      "amount": 5522006.0
+    },
+    {
+      "timestamp": "2025-08-04T02:05:00",
+      "open": 114641.0625,
+      "high": 114514.6015625,
+      "low": 114574.0703125,
+      "close": 114465.2578125,
+      "volume": 52.26225280761719,
+      "amount": 5619689.0
+    },
+    {
+      "timestamp": "2025-08-04T02:10:00",
+      "open": 114647.546875,
+      "high": 114545.0078125,
+      "low": 114469.796875,
+      "close": 114338.0859375,
+      "volume": 45.991455078125,
+      "amount": 5034860.0
+    },
+    {
+      "timestamp": "2025-08-04T02:15:00",
+      "open": 114656.53125,
+      "high": 114504.1875,
+      "low": 114529.7578125,
+      "close": 114422.9765625,
+      "volume": 44.97373580932617,
+      "amount": 4899156.0
+    },
+    {
+      "timestamp": "2025-08-04T02:20:00",
+      "open": 114548.5703125,
+      "high": 114422.9609375,
+      "low": 114532.125,
+      "close": 114434.1875,
+      "volume": 44.235923767089844,
+      "amount": 4920179.0
+    },
+    {
+      "timestamp": "2025-08-04T02:25:00",
+      "open": 114592.8125,
+      "high": 114462.984375,
+      "low": 114519.2109375,
+      "close": 114400.8125,
+      "volume": 50.830650329589844,
+      "amount": 5523088.0
+    },
+    {
+      "timestamp": "2025-08-04T02:30:00",
+      "open": 114536.4375,
+      "high": 114443.8046875,
+      "low": 114538.8671875,
+      "close": 114451.1328125,
+      "volume": 49.23502731323242,
+      "amount": 5376713.5
+    },
+    {
+      "timestamp": "2025-08-04T02:35:00",
+      "open": 114568.6953125,
+      "high": 114445.8359375,
+      "low": 114461.359375,
+      "close": 114370.1875,
+      "volume": 49.81633377075195,
+      "amount": 5353058.5
+    },
+    {
+      "timestamp": "2025-08-04T02:40:00",
+      "open": 114632.25,
+      "high": 114446.0078125,
+      "low": 114492.21875,
+      "close": 114373.4140625,
+      "volume": 43.7186279296875,
+      "amount": 4785727.0
+    },
+    {
+      "timestamp": "2025-08-04T02:45:00",
+      "open": 114430.765625,
+      "high": 114379.3125,
+      "low": 114464.1328125,
+      "close": 114404.203125,
+      "volume": 42.92765808105469,
+      "amount": 4719897.5
+    },
+    {
+      "timestamp": "2025-08-04T02:50:00",
+      "open": 114463.828125,
+      "high": 114389.1875,
+      "low": 114499.1015625,
+      "close": 114432.09375,
+      "volume": 41.29632568359375,
+      "amount": 4577248.0
+    },
+    {
+      "timestamp": "2025-08-04T02:55:00",
+      "open": 114487.1640625,
+      "high": 114399.96875,
+      "low": 114506.5078125,
+      "close": 114423.2890625,
+      "volume": 40.11952590942383,
+      "amount": 4408992.0
+    },
+    {
+      "timestamp": "2025-08-04T03:00:00",
+      "open": 114575.71875,
+      "high": 114457.375,
+      "low": 114529.171875,
+      "close": 114433.890625,
+      "volume": 51.846248626708984,
+      "amount": 5457906.5
+    },
+    {
+      "timestamp": "2025-08-04T03:05:00",
+      "open": 114473.0625,
+      "high": 114387.9375,
+      "low": 114467.3203125,
+      "close": 114379.75,
+      "volume": 46.06415557861328,
+      "amount": 5096906.0
+    },
+    {
+      "timestamp": "2025-08-04T03:10:00",
+      "open": 114479.7109375,
+      "high": 114408.078125,
+      "low": 114511.1796875,
+      "close": 114447.4921875,
+      "volume": 49.344482421875,
+      "amount": 5461043.0
+    },
+    {
+      "timestamp": "2025-08-04T03:15:00",
+      "open": 114487.0,
+      "high": 114515.0234375,
+      "low": 114421.0859375,
+      "close": 114343.0546875,
+      "volume": 45.10841369628906,
+      "amount": 4927545.0
+    },
+    {
+      "timestamp": "2025-08-04T03:20:00",
+      "open": 114458.71875,
+      "high": 114444.5703125,
+      "low": 114494.5390625,
+      "close": 114449.7578125,
+      "volume": 47.62921905517578,
+      "amount": 5202516.0
+    },
+    {
+      "timestamp": "2025-08-04T03:25:00",
+      "open": 114490.484375,
+      "high": 114414.125,
+      "low": 114482.7109375,
+      "close": 114402.328125,
+      "volume": 50.91501235961914,
+      "amount": 5397512.5
+    },
+    {
+      "timestamp": "2025-08-04T03:30:00",
+      "open": 114528.3046875,
+      "high": 114420.25,
+      "low": 114534.0546875,
+      "close": 114429.5390625,
+      "volume": 46.04032897949219,
+      "amount": 5035857.5
+    },
+    {
+      "timestamp": "2025-08-04T03:35:00",
+      "open": 114426.90625,
+      "high": 114323.3203125,
+      "low": 114445.71875,
+      "close": 114352.8671875,
+      "volume": 40.96333312988281,
+      "amount": 4455150.0
+    },
+    {
+      "timestamp": "2025-08-04T03:40:00",
+      "open": 114517.3984375,
+      "high": 114323.5546875,
+      "low": 114383.7109375,
+      "close": 114261.75,
+      "volume": 45.44715118408203,
+      "amount": 4934157.5
+    },
+    {
+      "timestamp": "2025-08-04T03:45:00",
+      "open": 114302.3515625,
+      "high": 114231.4296875,
+      "low": 114289.2578125,
+      "close": 114228.7578125,
+      "volume": 43.93486404418945,
+      "amount": 4766163.5
+    },
+    {
+      "timestamp": "2025-08-04T03:50:00",
+      "open": 114325.3125,
+      "high": 114231.0859375,
+      "low": 114307.03125,
+      "close": 114229.265625,
+      "volume": 48.3401985168457,
+      "amount": 5313459.0
+    },
+    {
+      "timestamp": "2025-08-04T03:55:00",
+      "open": 114317.09375,
+      "high": 114286.2734375,
+      "low": 114311.90625,
+      "close": 114205.96875,
+      "volume": 48.20363998413086,
+      "amount": 5201108.0
+    },
+    {
+      "timestamp": "2025-08-04T04:00:00",
+      "open": 114486.6484375,
+      "high": 114379.171875,
+      "low": 114482.9453125,
+      "close": 114397.328125,
+      "volume": 48.610496520996094,
+      "amount": 5270547.0
+    },
+    {
+      "timestamp": "2025-08-04T04:05:00",
+      "open": 114371.609375,
+      "high": 114278.96875,
+      "low": 114373.578125,
+      "close": 114293.6875,
+      "volume": 43.09859848022461,
+      "amount": 4705478.0
+    },
+    {
+      "timestamp": "2025-08-04T04:10:00",
+      "open": 114435.2890625,
+      "high": 114333.2421875,
+      "low": 114441.015625,
+      "close": 114352.9921875,
+      "volume": 48.47732162475586,
+      "amount": 5337748.5
+    },
+    {
+      "timestamp": "2025-08-04T04:15:00",
+      "open": 114414.609375,
+      "high": 114336.7890625,
+      "low": 114461.09375,
+      "close": 114369.3984375,
+      "volume": 40.00413131713867,
+      "amount": 4422664.5
+    },
+    {
+      "timestamp": "2025-08-04T04:20:00",
+      "open": 114422.125,
+      "high": 114369.0625,
+      "low": 114330.1015625,
+      "close": 114207.734375,
+      "volume": 55.52768325805664,
+      "amount": 5987836.5
+    },
+    {
+      "timestamp": "2025-08-04T04:25:00",
+      "open": 114430.53125,
+      "high": 114312.390625,
+      "low": 114218.390625,
+      "close": 114110.6171875,
+      "volume": 42.835262298583984,
+      "amount": 4609226.0
+    },
+    {
+      "timestamp": "2025-08-04T04:30:00",
+      "open": 114391.609375,
+      "high": 114279.0546875,
+      "low": 114213.671875,
+      "close": 114116.03125,
+      "volume": 45.641937255859375,
+      "amount": 4967376.0
+    },
+    {
+      "timestamp": "2025-08-04T04:35:00",
+      "open": 114181.5859375,
+      "high": 114098.2421875,
+      "low": 114053.921875,
+      "close": 114001.4453125,
+      "volume": 41.108131408691406,
+      "amount": 4446063.0
+    },
+    {
+      "timestamp": "2025-08-04T04:40:00",
+      "open": 114271.71875,
+      "high": 114169.2734375,
+      "low": 114200.0546875,
+      "close": 114109.6953125,
+      "volume": 48.31465148925781,
+      "amount": 5255990.0
+    },
+    {
+      "timestamp": "2025-08-04T04:45:00",
+      "open": 114278.2734375,
+      "high": 114181.40625,
+      "low": 114117.4765625,
+      "close": 114016.3046875,
+      "volume": 48.39365768432617,
+      "amount": 5304154.0
+    },
+    {
+      "timestamp": "2025-08-04T04:50:00",
+      "open": 114134.109375,
+      "high": 114036.875,
+      "low": 113992.125,
+      "close": 113945.6484375,
+      "volume": 51.550209045410156,
+      "amount": 5205732.5
+    },
+    {
+      "timestamp": "2025-08-04T04:55:00",
+      "open": 114005.65625,
+      "high": 113978.609375,
+      "low": 113892.375,
+      "close": 113905.421875,
+      "volume": 50.096675872802734,
+      "amount": 5233212.0
+    },
+    {
+      "timestamp": "2025-08-04T05:00:00",
+      "open": 114124.09375,
+      "high": 114016.890625,
+      "low": 114014.4296875,
+      "close": 113970.84375,
+      "volume": 46.65256118774414,
+      "amount": 4999025.0
+    },
+    {
+      "timestamp": "2025-08-04T05:05:00",
+      "open": 114219.0546875,
+      "high": 114055.8359375,
+      "low": 114061.2578125,
+      "close": 113951.2578125,
+      "volume": 44.452850341796875,
+      "amount": 4800438.0
+    },
+    {
+      "timestamp": "2025-08-04T05:10:00",
+      "open": 114105.34375,
+      "high": 114000.0078125,
+      "low": 114049.21875,
+      "close": 113980.234375,
+      "volume": 47.237831115722656,
+      "amount": 5112302.0
+    },
+    {
+      "timestamp": "2025-08-04T05:15:00",
+      "open": 114085.4140625,
+      "high": 114027.2890625,
+      "low": 114084.5078125,
+      "close": 114025.421875,
+      "volume": 42.26242446899414,
+      "amount": 4621165.0
+    },
+    {
+      "timestamp": "2025-08-04T05:20:00",
+      "open": 114142.3671875,
+      "high": 114098.2265625,
+      "low": 114101.046875,
+      "close": 114083.9609375,
+      "volume": 44.56639862060547,
+      "amount": 4874376.5
+    },
+    {
+      "timestamp": "2025-08-04T05:25:00",
+      "open": 114134.6640625,
+      "high": 114068.671875,
+      "low": 113980.9296875,
+      "close": 113906.1640625,
+      "volume": 53.919227600097656,
+      "amount": 5653179.5
+    },
+    {
+      "timestamp": "2025-08-04T05:30:00",
+      "open": 114111.6328125,
+      "high": 114004.0546875,
+      "low": 113989.390625,
+      "close": 113943.21875,
+      "volume": 43.64080047607422,
+      "amount": 4748617.0
+    },
+    {
+      "timestamp": "2025-08-04T05:35:00",
+      "open": 114051.296875,
+      "high": 113977.609375,
+      "low": 113858.484375,
+      "close": 113839.96875,
+      "volume": 45.261497497558594,
+      "amount": 4823755.5
+    },
+    {
+      "timestamp": "2025-08-04T05:40:00",
+      "open": 113945.484375,
+      "high": 113930.78125,
+      "low": 113902.296875,
+      "close": 113884.7109375,
+      "volume": 47.80230712890625,
+      "amount": 5095228.0
+    },
+    {
+      "timestamp": "2025-08-04T05:45:00",
+      "open": 113999.1171875,
+      "high": 113964.9921875,
+      "low": 113968.8125,
+      "close": 113941.28125,
+      "volume": 41.19496154785156,
+      "amount": 4502209.5
+    },
+    {
+      "timestamp": "2025-08-04T05:50:00",
+      "open": 114075.453125,
+      "high": 113966.09375,
+      "low": 113948.359375,
+      "close": 113884.9375,
+      "volume": 41.609500885009766,
+      "amount": 4496321.0
+    },
+    {
+      "timestamp": "2025-08-04T05:55:00",
+      "open": 113925.09375,
+      "high": 113898.4609375,
+      "low": 113923.328125,
+      "close": 113904.2578125,
+      "volume": 40.20378875732422,
+      "amount": 4321534.0
+    },
+    {
+      "timestamp": "2025-08-04T06:00:00",
+      "open": 114006.578125,
+      "high": 113949.6953125,
+      "low": 113887.953125,
+      "close": 113875.1640625,
+      "volume": 45.09434509277344,
+      "amount": 4867345.5
+    },
+    {
+      "timestamp": "2025-08-04T06:05:00",
+      "open": 114042.46875,
+      "high": 113972.2265625,
+      "low": 113911.875,
+      "close": 113857.171875,
+      "volume": 40.76708984375,
+      "amount": 4392584.5
+    },
+    {
+      "timestamp": "2025-08-04T06:10:00",
+      "open": 113972.65625,
+      "high": 113932.7578125,
+      "low": 113827.3359375,
+      "close": 113775.609375,
+      "volume": 47.66476821899414,
+      "amount": 5144365.0
+    },
+    {
+      "timestamp": "2025-08-04T06:15:00",
+      "open": 113876.2421875,
+      "high": 113833.703125,
+      "low": 113830.9921875,
+      "close": 113817.03125,
+      "volume": 39.47554016113281,
+      "amount": 4257173.5
+    },
+    {
+      "timestamp": "2025-08-04T06:20:00",
+      "open": 114007.6171875,
+      "high": 113918.3203125,
+      "low": 113914.5,
+      "close": 113871.8671875,
+      "volume": 45.153079986572266,
+      "amount": 4899981.0
+    },
+    {
+      "timestamp": "2025-08-04T06:25:00",
+      "open": 113950.0546875,
+      "high": 113930.8125,
+      "low": 113931.0859375,
+      "close": 113917.25,
+      "volume": 42.11788558959961,
+      "amount": 4552095.0
+    },
+    {
+      "timestamp": "2025-08-04T06:30:00",
+      "open": 114048.5234375,
+      "high": 113975.7109375,
+      "low": 113989.1875,
+      "close": 113949.5078125,
+      "volume": 43.60395050048828,
+      "amount": 4750070.5
+    },
+    {
+      "timestamp": "2025-08-04T06:35:00",
+      "open": 114066.0078125,
+      "high": 114006.671875,
+      "low": 114018.0546875,
+      "close": 113969.3046875,
+      "volume": 43.23912048339844,
+      "amount": 4688447.5
+    },
+    {
+      "timestamp": "2025-08-04T06:40:00",
+      "open": 114006.0859375,
+      "high": 113928.9765625,
+      "low": 113949.359375,
+      "close": 113904.3046875,
+      "volume": 38.59415054321289,
+      "amount": 4248942.5
+    },
+    {
+      "timestamp": "2025-08-04T06:45:00",
+      "open": 113971.1484375,
+      "high": 113926.5078125,
+      "low": 113884.125,
+      "close": 113863.21875,
+      "volume": 44.6035041809082,
+      "amount": 4747270.5
+    },
+    {
+      "timestamp": "2025-08-04T06:50:00",
+      "open": 114174.4375,
+      "high": 114026.890625,
+      "low": 114079.4609375,
+      "close": 114005.8515625,
+      "volume": 39.133811950683594,
+      "amount": 4297767.0
+    },
+    {
+      "timestamp": "2025-08-04T06:55:00",
+      "open": 113964.03125,
+      "high": 113891.1875,
+      "low": 113984.03125,
+      "close": 113919.4296875,
+      "volume": 35.98876190185547,
+      "amount": 3838203.75
+    },
+    {
+      "timestamp": "2025-08-04T07:00:00",
+      "open": 113981.7109375,
+      "high": 113854.421875,
+      "low": 113873.9609375,
+      "close": 113805.5078125,
+      "volume": 42.88663864135742,
+      "amount": 4608428.5
+    },
+    {
+      "timestamp": "2025-08-04T07:05:00",
+      "open": 113855.328125,
+      "high": 113791.359375,
+      "low": 113781.0625,
+      "close": 113775.046875,
+      "volume": 42.31264877319336,
+      "amount": 4409249.0
+    },
+    {
+      "timestamp": "2025-08-04T07:10:00",
+      "open": 114016.0,
+      "high": 113883.59375,
+      "low": 113923.015625,
+      "close": 113856.453125,
+      "volume": 38.264442443847656,
+      "amount": 4177523.5
+    },
+    {
+      "timestamp": "2025-08-04T07:15:00",
+      "open": 113830.8671875,
+      "high": 113805.046875,
+      "low": 113807.140625,
+      "close": 113805.4140625,
+      "volume": 39.571720123291016,
+      "amount": 4225126.5
+    },
+    {
+      "timestamp": "2025-08-04T07:20:00",
+      "open": 114004.6640625,
+      "high": 113872.3203125,
+      "low": 113915.15625,
+      "close": 113845.234375,
+      "volume": 38.07830047607422,
+      "amount": 4152206.5
+    },
+    {
+      "timestamp": "2025-08-04T07:25:00",
+      "open": 113867.2109375,
+      "high": 113845.2890625,
+      "low": 113886.71875,
+      "close": 113855.5078125,
+      "volume": 34.99419021606445,
+      "amount": 3753919.75
+    },
+    {
+      "timestamp": "2025-08-04T07:30:00",
+      "open": 113953.0234375,
+      "high": 113878.7578125,
+      "low": 113929.390625,
+      "close": 113880.0078125,
+      "volume": 41.29441833496094,
+      "amount": 4502050.5
+    },
+    {
+      "timestamp": "2025-08-04T07:35:00",
+      "open": 113938.28125,
+      "high": 113867.296875,
+      "low": 113893.5625,
+      "close": 113849.71875,
+      "volume": 42.02617263793945,
+      "amount": 4532322.0
+    },
+    {
+      "timestamp": "2025-08-04T07:40:00",
+      "open": 113981.078125,
+      "high": 113916.1484375,
+      "low": 113958.7265625,
+      "close": 113913.96875,
+      "volume": 39.11062240600586,
+      "amount": 4258040.0
+    },
+    {
+      "timestamp": "2025-08-04T07:45:00",
+      "open": 113892.1796875,
+      "high": 113874.3671875,
+      "low": 113899.9140625,
+      "close": 113879.65625,
+      "volume": 37.458473205566406,
+      "amount": 4035411.75
+    },
+    {
+      "timestamp": "2025-08-04T07:50:00",
+      "open": 114071.1953125,
+      "high": 113929.171875,
+      "low": 113928.9296875,
+      "close": 113845.6796875,
+      "volume": 40.300376892089844,
+      "amount": 4361533.5
+    },
+    {
+      "timestamp": "2025-08-04T07:55:00",
+      "open": 113920.015625,
+      "high": 113840.2421875,
+      "low": 113879.546875,
+      "close": 113829.90625,
+      "volume": 41.73031997680664,
+      "amount": 4465553.5
+    },
+    {
+      "timestamp": "2025-08-04T08:00:00",
+      "open": 113836.0859375,
+      "high": 113834.5703125,
+      "low": 113831.2734375,
+      "close": 113817.78125,
+      "volume": 44.532440185546875,
+      "amount": 4769090.5
+    },
+    {
+      "timestamp": "2025-08-04T08:05:00",
+      "open": 113819.78125,
+      "high": 113780.8515625,
+      "low": 113824.4921875,
+      "close": 113790.5546875,
+      "volume": 38.99913787841797,
+      "amount": 4211254.0
+    },
+    {
+      "timestamp": "2025-08-04T08:10:00",
+      "open": 113903.890625,
+      "high": 113845.234375,
+      "low": 113875.796875,
+      "close": 113843.2734375,
+      "volume": 41.77584457397461,
+      "amount": 4571208.5
+    },
+    {
+      "timestamp": "2025-08-04T08:15:00",
+      "open": 113837.34375,
+      "high": 113827.5,
+      "low": 113824.234375,
+      "close": 113824.0078125,
+      "volume": 37.30759048461914,
+      "amount": 4033785.25
+    },
+    {
+      "timestamp": "2025-08-04T08:20:00",
+      "open": 113846.046875,
+      "high": 113763.609375,
+      "low": 113776.8515625,
+      "close": 113731.1875,
+      "volume": 43.29218673706055,
+      "amount": 4632921.0
+    },
+    {
+      "timestamp": "2025-08-04T08:25:00",
+      "open": 113798.25,
+      "high": 113783.6796875,
+      "low": 113753.0625,
+      "close": 113764.7109375,
+      "volume": 42.041622161865234,
+      "amount": 4499699.5
+    },
+    {
+      "timestamp": "2025-08-04T08:30:00",
+      "open": 113882.421875,
+      "high": 113803.921875,
+      "low": 113857.9375,
+      "close": 113809.234375,
+      "volume": 43.092411041259766,
+      "amount": 4638434.0
+    },
+    {
+      "timestamp": "2025-08-04T08:35:00",
+      "open": 113854.3125,
+      "high": 113780.09375,
+      "low": 113783.1953125,
+      "close": 113743.7265625,
+      "volume": 40.99473190307617,
+      "amount": 4396814.5
+    },
+    {
+      "timestamp": "2025-08-04T08:40:00",
+      "open": 113831.2890625,
+      "high": 113853.140625,
+      "low": 113816.4609375,
+      "close": 113776.7890625,
+      "volume": 43.13540267944336,
+      "amount": 4580502.0
+    }
+  ],
+  "actual_data": [
+    {
+      "timestamp": "2025-08-03T22:45:00",
+      "open": 113818.86,
+      "high": 113818.87,
+      "low": 113720.0,
+      "close": 113778.65,
+      "volume": 14.54254,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T22:50:00",
+      "open": 113778.65,
+      "high": 113830.45,
+      "low": 113746.49,
+      "close": 113794.0,
+      "volume": 10.12156,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T22:55:00",
+      "open": 113794.0,
+      "high": 113814.29,
+      "low": 113780.0,
+      "close": 113792.28,
+      "volume": 9.65969,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:00:00",
+      "open": 113792.29,
+      "high": 113792.29,
+      "low": 113680.0,
+      "close": 113760.0,
+      "volume": 13.58601,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:05:00",
+      "open": 113760.0,
+      "high": 113760.0,
+      "low": 113695.89,
+      "close": 113721.74,
+      "volume": 16.83734,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:10:00",
+      "open": 113721.74,
+      "high": 113767.96,
+      "low": 113704.05,
+      "close": 113767.96,
+      "volume": 14.03855,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:15:00",
+      "open": 113767.95,
+      "high": 113873.72,
+      "low": 113767.95,
+      "close": 113820.02,
+      "volume": 15.00857,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:20:00",
+      "open": 113820.02,
+      "high": 113848.21,
+      "low": 113759.12,
+      "close": 113759.13,
+      "volume": 13.7604,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:25:00",
+      "open": 113759.12,
+      "high": 113851.91,
+      "low": 113759.12,
+      "close": 113844.7,
+      "volume": 6.74711,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:30:00",
+      "open": 113844.7,
+      "high": 113867.23,
+      "low": 113674.05,
+      "close": 113704.06,
+      "volume": 29.17784,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:35:00",
+      "open": 113704.05,
+      "high": 113868.0,
+      "low": 113704.05,
+      "close": 113868.0,
+      "volume": 53.0785,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:40:00",
+      "open": 113868.0,
+      "high": 113958.76,
+      "low": 113846.0,
+      "close": 113934.03,
+      "volume": 20.4192,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:45:00",
+      "open": 113934.03,
+      "high": 113966.0,
+      "low": 113891.02,
+      "close": 113935.59,
+      "volume": 17.1532,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:50:00",
+      "open": 113935.59,
+      "high": 113935.59,
+      "low": 113891.02,
+      "close": 113920.86,
+      "volume": 7.42782,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-03T23:55:00",
+      "open": 113920.86,
+      "high": 113964.35,
+      "low": 113920.85,
+      "close": 113959.06,
+      "volume": 9.28142,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:00:00",
+      "open": 113959.06,
+      "high": 113959.06,
+      "low": 113905.5,
+      "close": 113905.51,
+      "volume": 35.04635,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:05:00",
+      "open": 113905.5,
+      "high": 113905.51,
+      "low": 113837.54,
+      "close": 113837.54,
+      "volume": 9.44145,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:10:00",
+      "open": 113837.55,
+      "high": 113876.25,
+      "low": 113775.55,
+      "close": 113783.17,
+      "volume": 41.09326,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:15:00",
+      "open": 113783.16,
+      "high": 113834.97,
+      "low": 113775.61,
+      "close": 113834.97,
+      "volume": 40.77413,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:20:00",
+      "open": 113834.96,
+      "high": 113845.0,
+      "low": 113810.03,
+      "close": 113845.0,
+      "volume": 14.31007,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:25:00",
+      "open": 113844.99,
+      "high": 113880.71,
+      "low": 113844.99,
+      "close": 113877.4,
+      "volume": 14.59128,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:30:00",
+      "open": 113877.4,
+      "high": 113945.83,
+      "low": 113877.39,
+      "close": 113926.0,
+      "volume": 9.72979,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:35:00",
+      "open": 113926.0,
+      "high": 113978.44,
+      "low": 113925.99,
+      "close": 113978.44,
+      "volume": 19.72191,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:40:00",
+      "open": 113978.43,
+      "high": 113978.44,
+      "low": 113946.6,
+      "close": 113964.36,
+      "volume": 11.21113,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:45:00",
+      "open": 113964.36,
+      "high": 113989.85,
+      "low": 113964.36,
+      "close": 113989.84,
+      "volume": 10.03616,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:50:00",
+      "open": 113989.85,
+      "high": 114026.82,
+      "low": 113912.0,
+      "close": 113919.19,
+      "volume": 31.76459,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T00:55:00",
+      "open": 113919.19,
+      "high": 113995.16,
+      "low": 113919.19,
+      "close": 113995.16,
+      "volume": 8.94067,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:00:00",
+      "open": 113995.15,
+      "high": 114026.12,
+      "low": 113990.0,
+      "close": 114023.79,
+      "volume": 16.75389,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:05:00",
+      "open": 114023.78,
+      "high": 114083.23,
+      "low": 114023.78,
+      "close": 114083.23,
+      "volume": 13.01267,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:10:00",
+      "open": 114083.23,
+      "high": 114165.09,
+      "low": 114083.22,
+      "close": 114128.27,
+      "volume": 55.82393,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:15:00",
+      "open": 114128.27,
+      "high": 114154.0,
+      "low": 114029.74,
+      "close": 114048.0,
+      "volume": 17.89744,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:20:00",
+      "open": 114047.99,
+      "high": 114060.0,
+      "low": 114007.62,
+      "close": 114023.31,
+      "volume": 11.70459,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:25:00",
+      "open": 114023.32,
+      "high": 114065.0,
+      "low": 114020.09,
+      "close": 114020.09,
+      "volume": 8.46842,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:30:00",
+      "open": 114020.1,
+      "high": 114106.7,
+      "low": 114020.09,
+      "close": 114077.01,
+      "volume": 7.85848,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:35:00",
+      "open": 114077.01,
+      "high": 114104.93,
+      "low": 114043.13,
+      "close": 114080.01,
+      "volume": 10.12075,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:40:00",
+      "open": 114080.0,
+      "high": 114080.01,
+      "low": 113953.97,
+      "close": 113955.69,
+      "volume": 19.28733,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:45:00",
+      "open": 113955.7,
+      "high": 114030.03,
+      "low": 113955.69,
+      "close": 114006.0,
+      "volume": 20.34982,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:50:00",
+      "open": 114005.99,
+      "high": 114080.0,
+      "low": 114005.99,
+      "close": 114060.01,
+      "volume": 10.21555,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T01:55:00",
+      "open": 114060.01,
+      "high": 114117.42,
+      "low": 114060.0,
+      "close": 114117.42,
+      "volume": 7.46354,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:00:00",
+      "open": 114117.42,
+      "high": 114117.42,
+      "low": 114100.0,
+      "close": 114106.0,
+      "volume": 6.1071,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:05:00",
+      "open": 114106.0,
+      "high": 114118.74,
+      "low": 114060.36,
+      "close": 114114.29,
+      "volume": 22.4216,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:10:00",
+      "open": 114114.3,
+      "high": 114119.99,
+      "low": 114107.34,
+      "close": 114119.99,
+      "volume": 4.34802,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:15:00",
+      "open": 114119.98,
+      "high": 114124.35,
+      "low": 114077.0,
+      "close": 114113.01,
+      "volume": 13.87815,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:20:00",
+      "open": 114113.02,
+      "high": 114150.0,
+      "low": 114113.01,
+      "close": 114150.0,
+      "volume": 12.15861,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:25:00",
+      "open": 114150.0,
+      "high": 114460.15,
+      "low": 114149.99,
+      "close": 114302.3,
+      "volume": 169.23554,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:30:00",
+      "open": 114302.3,
+      "high": 114358.14,
+      "low": 114180.91,
+      "close": 114180.91,
+      "volume": 23.19143,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:35:00",
+      "open": 114180.92,
+      "high": 114198.72,
+      "low": 114127.23,
+      "close": 114198.72,
+      "volume": 12.00735,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:40:00",
+      "open": 114198.71,
+      "high": 114371.02,
+      "low": 114198.71,
+      "close": 114339.43,
+      "volume": 16.59558,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:45:00",
+      "open": 114339.44,
+      "high": 114429.3,
+      "low": 114339.43,
+      "close": 114384.61,
+      "volume": 49.04333,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:50:00",
+      "open": 114384.6,
+      "high": 114409.31,
+      "low": 114331.26,
+      "close": 114354.57,
+      "volume": 19.45813,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T02:55:00",
+      "open": 114354.57,
+      "high": 114380.41,
+      "low": 114316.3,
+      "close": 114380.4,
+      "volume": 13.20374,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:00:00",
+      "open": 114380.41,
+      "high": 114485.17,
+      "low": 114340.0,
+      "close": 114359.99,
+      "volume": 30.96198,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:05:00",
+      "open": 114360.0,
+      "high": 114371.55,
+      "low": 114294.34,
+      "close": 114350.0,
+      "volume": 16.87914,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:10:00",
+      "open": 114349.99,
+      "high": 114396.74,
+      "low": 114349.99,
+      "close": 114392.01,
+      "volume": 11.86589,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:15:00",
+      "open": 114392.02,
+      "high": 114424.21,
+      "low": 114392.01,
+      "close": 114422.97,
+      "volume": 12.78059,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:20:00",
+      "open": 114422.97,
+      "high": 114635.0,
+      "low": 114422.96,
+      "close": 114593.0,
+      "volume": 70.03601,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:25:00",
+      "open": 114593.0,
+      "high": 114593.0,
+      "low": 114506.15,
+      "close": 114522.0,
+      "volume": 27.71148,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:30:00",
+      "open": 114522.01,
+      "high": 114626.61,
+      "low": 114522.0,
+      "close": 114622.91,
+      "volume": 45.2752,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:35:00",
+      "open": 114622.91,
+      "high": 114799.97,
+      "low": 114622.91,
+      "close": 114664.52,
+      "volume": 98.8005,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:40:00",
+      "open": 114664.53,
+      "high": 114664.53,
+      "low": 114412.66,
+      "close": 114412.66,
+      "volume": 65.30105,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:45:00",
+      "open": 114412.67,
+      "high": 114480.0,
+      "low": 114384.48,
+      "close": 114410.67,
+      "volume": 22.98096,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:50:00",
+      "open": 114410.68,
+      "high": 114410.68,
+      "low": 114286.29,
+      "close": 114316.91,
+      "volume": 27.2507,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T03:55:00",
+      "open": 114316.91,
+      "high": 114334.77,
+      "low": 114259.95,
+      "close": 114313.19,
+      "volume": 17.85581,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:00:00",
+      "open": 114313.19,
+      "high": 114313.19,
+      "low": 114206.87,
+      "close": 114207.21,
+      "volume": 22.04442,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:05:00",
+      "open": 114207.21,
+      "high": 114260.0,
+      "low": 114182.5,
+      "close": 114239.16,
+      "volume": 27.39766,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:10:00",
+      "open": 114239.16,
+      "high": 114242.81,
+      "low": 114190.0,
+      "close": 114242.81,
+      "volume": 30.72225,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:15:00",
+      "open": 114242.81,
+      "high": 114246.3,
+      "low": 114163.49,
+      "close": 114180.01,
+      "volume": 13.52939,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:20:00",
+      "open": 114180.01,
+      "high": 114208.3,
+      "low": 114180.0,
+      "close": 114208.29,
+      "volume": 10.35018,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:25:00",
+      "open": 114208.3,
+      "high": 114226.05,
+      "low": 114202.45,
+      "close": 114202.46,
+      "volume": 14.62979,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:30:00",
+      "open": 114202.45,
+      "high": 114260.24,
+      "low": 114172.8,
+      "close": 114260.24,
+      "volume": 7.79683,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:35:00",
+      "open": 114260.24,
+      "high": 114288.25,
+      "low": 114235.27,
+      "close": 114288.25,
+      "volume": 4.61217,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:40:00",
+      "open": 114288.24,
+      "high": 114410.69,
+      "low": 114288.24,
+      "close": 114403.74,
+      "volume": 40.54159,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:45:00",
+      "open": 114403.73,
+      "high": 114442.11,
+      "low": 114403.73,
+      "close": 114442.11,
+      "volume": 10.63003,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:50:00",
+      "open": 114442.11,
+      "high": 114442.11,
+      "low": 114375.36,
+      "close": 114375.36,
+      "volume": 10.22888,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T04:55:00",
+      "open": 114375.37,
+      "high": 114467.0,
+      "low": 114375.36,
+      "close": 114423.77,
+      "volume": 8.3364,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:00:00",
+      "open": 114423.77,
+      "high": 114423.77,
+      "low": 114407.34,
+      "close": 114407.34,
+      "volume": 11.48587,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:05:00",
+      "open": 114407.35,
+      "high": 114436.52,
+      "low": 114383.67,
+      "close": 114436.51,
+      "volume": 14.46805,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:10:00",
+      "open": 114436.51,
+      "high": 114519.48,
+      "low": 114436.51,
+      "close": 114519.47,
+      "volume": 18.32643,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:15:00",
+      "open": 114519.48,
+      "high": 114521.68,
+      "low": 114442.52,
+      "close": 114455.99,
+      "volume": 21.24864,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:20:00",
+      "open": 114456.0,
+      "high": 114520.2,
+      "low": 114456.0,
+      "close": 114520.19,
+      "volume": 10.03355,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:25:00",
+      "open": 114520.19,
+      "high": 114520.2,
+      "low": 114467.9,
+      "close": 114482.45,
+      "volume": 32.52701,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:30:00",
+      "open": 114482.45,
+      "high": 114506.5,
+      "low": 114425.36,
+      "close": 114459.99,
+      "volume": 34.85391,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:35:00",
+      "open": 114459.99,
+      "high": 114460.0,
+      "low": 114387.42,
+      "close": 114419.52,
+      "volume": 22.28425,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:40:00",
+      "open": 114419.51,
+      "high": 114448.33,
+      "low": 114363.46,
+      "close": 114363.47,
+      "volume": 23.48871,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:45:00",
+      "open": 114363.46,
+      "high": 114396.04,
+      "low": 114363.46,
+      "close": 114370.65,
+      "volume": 9.87248,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:50:00",
+      "open": 114370.66,
+      "high": 114462.5,
+      "low": 114370.18,
+      "close": 114462.49,
+      "volume": 10.33327,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T05:55:00",
+      "open": 114462.5,
+      "high": 114485.54,
+      "low": 114435.46,
+      "close": 114435.47,
+      "volume": 14.52641,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:00:00",
+      "open": 114435.46,
+      "high": 114612.24,
+      "low": 114312.5,
+      "close": 114364.95,
+      "volume": 50.52707,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:05:00",
+      "open": 114364.95,
+      "high": 114364.95,
+      "low": 114212.53,
+      "close": 114226.19,
+      "volume": 38.66139,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:10:00",
+      "open": 114226.19,
+      "high": 114300.0,
+      "low": 114226.19,
+      "close": 114228.23,
+      "volume": 14.23298,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:15:00",
+      "open": 114228.23,
+      "high": 114245.69,
+      "low": 114114.29,
+      "close": 114184.0,
+      "volume": 31.90813,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:20:00",
+      "open": 114184.01,
+      "high": 114191.99,
+      "low": 114086.14,
+      "close": 114095.93,
+      "volume": 18.56614,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:25:00",
+      "open": 114095.92,
+      "high": 114120.11,
+      "low": 114066.56,
+      "close": 114113.99,
+      "volume": 11.64822,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:30:00",
+      "open": 114113.99,
+      "high": 114239.56,
+      "low": 114113.99,
+      "close": 114239.56,
+      "volume": 15.50322,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:35:00",
+      "open": 114239.56,
+      "high": 114263.19,
+      "low": 114201.17,
+      "close": 114217.45,
+      "volume": 7.00873,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:40:00",
+      "open": 114217.44,
+      "high": 114263.48,
+      "low": 114193.04,
+      "close": 114263.47,
+      "volume": 11.15356,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:45:00",
+      "open": 114263.48,
+      "high": 114337.01,
+      "low": 114245.65,
+      "close": 114337.01,
+      "volume": 10.33899,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:50:00",
+      "open": 114337.0,
+      "high": 114369.55,
+      "low": 114300.77,
+      "close": 114369.55,
+      "volume": 11.06049,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T06:55:00",
+      "open": 114369.54,
+      "high": 114369.54,
+      "low": 114300.83,
+      "close": 114324.83,
+      "volume": 17.20435,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:00:00",
+      "open": 114324.84,
+      "high": 114380.0,
+      "low": 114268.38,
+      "close": 114376.64,
+      "volume": 33.85083,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:05:00",
+      "open": 114376.65,
+      "high": 114390.97,
+      "low": 114306.52,
+      "close": 114389.99,
+      "volume": 21.15709,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:10:00",
+      "open": 114389.99,
+      "high": 114400.0,
+      "low": 114359.25,
+      "close": 114393.46,
+      "volume": 17.35674,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:15:00",
+      "open": 114393.47,
+      "high": 114500.0,
+      "low": 114375.36,
+      "close": 114497.36,
+      "volume": 26.08279,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:20:00",
+      "open": 114497.36,
+      "high": 114497.37,
+      "low": 114360.0,
+      "close": 114387.84,
+      "volume": 19.90634,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:25:00",
+      "open": 114387.84,
+      "high": 114387.84,
+      "low": 114270.71,
+      "close": 114270.72,
+      "volume": 19.03655,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:30:00",
+      "open": 114270.72,
+      "high": 114298.6,
+      "low": 114229.15,
+      "close": 114244.0,
+      "volume": 17.99023,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:35:00",
+      "open": 114244.93,
+      "high": 114251.43,
+      "low": 114222.0,
+      "close": 114225.02,
+      "volume": 7.78682,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:40:00",
+      "open": 114225.01,
+      "high": 114240.99,
+      "low": 114213.91,
+      "close": 114238.0,
+      "volume": 11.39665,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:45:00",
+      "open": 114238.0,
+      "high": 114238.0,
+      "low": 114176.25,
+      "close": 114180.31,
+      "volume": 20.17824,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:50:00",
+      "open": 114180.31,
+      "high": 114191.87,
+      "low": 114176.0,
+      "close": 114176.0,
+      "volume": 10.04168,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T07:55:00",
+      "open": 114176.0,
+      "high": 114218.71,
+      "low": 114176.0,
+      "close": 114208.8,
+      "volume": 13.33327,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T08:00:00",
+      "open": 114208.81,
+      "high": 114331.7,
+      "low": 114208.8,
+      "close": 114228.15,
+      "volume": 55.79622,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T08:05:00",
+      "open": 114228.15,
+      "high": 114228.15,
+      "low": 114122.64,
+      "close": 114136.0,
+      "volume": 76.21831,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T08:10:00",
+      "open": 114135.99,
+      "high": 114183.93,
+      "low": 114107.6,
+      "close": 114158.99,
+      "volume": 26.91726,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T08:15:00",
+      "open": 114159.0,
+      "high": 114160.0,
+      "low": 114112.09,
+      "close": 114160.0,
+      "volume": 37.65251,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T08:20:00",
+      "open": 114159.99,
+      "high": 114342.63,
+      "low": 114131.95,
+      "close": 114302.81,
+      "volume": 36.96573,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T08:25:00",
+      "open": 114302.8,
+      "high": 114400.0,
+      "low": 114250.25,
+      "close": 114350.47,
+      "volume": 46.18823,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T08:30:00",
+      "open": 114350.47,
+      "high": 114404.23,
+      "low": 114292.52,
+      "close": 114329.57,
+      "volume": 27.5398,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T08:35:00",
+      "open": 114329.58,
+      "high": 114440.0,
+      "low": 114329.58,
+      "close": 114430.11,
+      "volume": 18.80649,
+      "amount": 0
+    },
+    {
+      "timestamp": "2025-08-04T08:40:00",
+      "open": 114430.11,
+      "high": 114590.91,
+      "low": 114430.11,
+      "close": 114590.91,
+      "volume": 24.74966,
+      "amount": 0
+    }
+  ],
+  "analysis": {
+    "continuity": {
+      "last_prediction": {
+        "open": 115455.015625,
+        "high": 115571.484375,
+        "low": 115575.203125,
+        "close": 115632.1328125
+      },
+      "first_actual": {
+        "open": 113818.86,
+        "high": 113818.87,
+        "low": 113720.0,
+        "close": 113778.65
+      },
+      "gaps": {
+        "open_gap": 1636.1556249999994,
+        "high_gap": 1752.6143750000047,
+        "low_gap": 1855.203125,
+        "close_gap": 1853.4828125000058
+      },
+      "gap_percentages": {
+        "open_gap_pct": 1.4375083575779968,
+        "high_gap_pct": 1.5398276006430258,
+        "low_gap_pct": 1.6313780557509674,
+        "close_gap_pct": 1.6290251400416562
+      }
+    }
+  }
+}
+
+
+================================================================================
+FILE: Kronos-master\webui\prediction_results\prediction_20250826_164422.json
+SIZE: 53885
+SHA256: C9EF045E6AFC79B85D4249FC9D31CD4E5BE4B4FF8B5DA9DAF27AA3E9C03E056C
+================================================================================
+{
+  "timestamp": "2025-08-26T16:44:22.447117",
+  "file_path": "/Users/charles/Kronos/data/BCH_USDT_USDT-5m-futures.feather",
+  "prediction_type": "Kronos模型预测 (选择的窗口内：前400个数据点预测，后120个数据点对比，时间跨度: 1 days 19:15:00)",
+  "prediction_params": {
+    "lookback": 400,
+    "pred_len": 120,
+    "temperature": 0.7,
+    "top_p": 0.9,
+    "sample_count": 1,
+    "start_date": "2024-09-28T20:16"
+  },
+  "input_data_summary": {
+    "rows": 400,
+    "columns": [
+      "open",
+      "high",
+      "low",
+      "close",
+      "volume"
+    ],
+    "price_range": {
+      "open": {
+        "min": 342.2,
+        "max": 357.7
+      },
+      "high": {
+        "min": 343.9,
+        "max": 358.2
+      },
+      "low": {
+        "min": 341.1,
+        "max": 357.3
+      },
+      "close": {
+        "min": 342.2,
+        "max": 357.7
+      }
+    },
+    "last_values": {
+      "open": 347.2,
+      "high": 347.4,
+      "low": 346.9,
+      "close": 347.1
+    }
+  },
+  "prediction_results": [
+    {
+      "timestamp": "2024-09-30T05:40:00",
+      "open": 349.88104248046875,
+      "high": 350.3778076171875,
+      "low": 350.4383850097656,
+      "close": 351.1005859375,
+      "volume": 120.72401428222656,
+      "amount": 42832.15625
+    },
+    {
+      "timestamp": "2024-09-30T05:45:00",
+      "open": 349.0283508300781,
+      "high": 350.1497497558594,
+      "low": 349.5098571777344,
+      "close": 350.8943176269531,
+      "volume": 149.44244384765625,
+      "amount": 50542.7578125
+    },
+    {
+      "timestamp": "2024-09-30T05:50:00",
+      "open": 351.1438293457031,
+      "high": 350.4390869140625,
+      "low": 350.412109375,
+      "close": 349.8726806640625,
+      "volume": 174.37803649902344,
+      "amount": 61612.171875
+    },
+    {
+      "timestamp": "2024-09-30T05:55:00",
+      "open": 348.91375732421875,
+      "high": 350.38916015625,
+      "low": 350.36883544921875,
+      "close": 351.8592529296875,
+      "volume": 126.71339416503906,
+      "amount": 44712.26953125
+    },
+    {
+      "timestamp": "2024-09-30T06:00:00",
+      "open": 347.26153564453125,
+      "high": 348.27325439453125,
+      "low": 348.4448547363281,
+      "close": 349.23516845703125,
+      "volume": 234.9990234375,
+      "amount": 79112.9921875
+    },
+    {
+      "timestamp": "2024-09-30T06:05:00",
+      "open": 352.28387451171875,
+      "high": 351.16552734375,
+      "low": 350.4853515625,
+      "close": 349.8226318359375,
+      "volume": 148.034912109375,
+      "amount": 51631.1328125
+    },
+    {
+      "timestamp": "2024-09-30T06:10:00",
+      "open": 352.1443786621094,
+      "high": 351.1634216308594,
+      "low": 350.2574462890625,
+      "close": 349.66986083984375,
+      "volume": 155.4030303955078,
+      "amount": 53623.1640625
+    },
+    {
+      "timestamp": "2024-09-30T06:15:00",
+      "open": 352.1980895996094,
+      "high": 350.94818115234375,
+      "low": 351.3537292480469,
+      "close": 350.8272399902344,
+      "volume": 91.30323791503906,
+      "amount": 32208.8203125
+    },
+    {
+      "timestamp": "2024-09-30T06:20:00",
+      "open": 350.87933349609375,
+      "high": 350.6799621582031,
+      "low": 350.5690002441406,
+      "close": 351.1093444824219,
+      "volume": 164.15231323242188,
+      "amount": 57945.5234375
+    },
+    {
+      "timestamp": "2024-09-30T06:25:00",
+      "open": 350.1260681152344,
+      "high": 350.7549743652344,
+      "low": 351.07879638671875,
+      "close": 352.326904296875,
+      "volume": 87.06541442871094,
+      "amount": 30940.94140625
+    },
+    {
+      "timestamp": "2024-09-30T06:30:00",
+      "open": 350.0593566894531,
+      "high": 351.39898681640625,
+      "low": 350.52764892578125,
+      "close": 349.6072998046875,
+      "volume": 126.08800506591797,
+      "amount": 44595.83203125
+    },
+    {
+      "timestamp": "2024-09-30T06:35:00",
+      "open": 350.0736083984375,
+      "high": 350.8800354003906,
+      "low": 351.090576171875,
+      "close": 352.4623107910156,
+      "volume": 79.97918701171875,
+      "amount": 28250.552734375
+    },
+    {
+      "timestamp": "2024-09-30T06:40:00",
+      "open": 351.2719421386719,
+      "high": 350.8529357910156,
+      "low": 351.19085693359375,
+      "close": 351.2560729980469,
+      "volume": 82.8580322265625,
+      "amount": 29344.126953125
+    },
+    {
+      "timestamp": "2024-09-30T06:45:00",
+      "open": 350.99237060546875,
+      "high": 350.88232421875,
+      "low": 352.0491027832031,
+      "close": 351.0804748535156,
+      "volume": 14.321823120117188,
+      "amount": 7737.75
+    },
+    {
+      "timestamp": "2024-09-30T06:50:00",
+      "open": 350.3780212402344,
+      "high": 350.5768737792969,
+      "low": 351.3277282714844,
+      "close": 351.77294921875,
+      "volume": 65.224853515625,
+      "amount": 25190.1953125
+    },
+    {
+      "timestamp": "2024-09-30T06:55:00",
+      "open": 351.41754150390625,
+      "high": 349.8300476074219,
+      "low": 351.2454833984375,
+      "close": 350.72186279296875,
+      "volume": 73.63922119140625,
+      "amount": 27748.67578125
+    },
+    {
+      "timestamp": "2024-09-30T07:00:00",
+      "open": 349.8486328125,
+      "high": 349.8327941894531,
+      "low": 351.8124694824219,
+      "close": 351.39013671875,
+      "volume": 23.503501892089844,
+      "amount": 10632.49609375
+    },
+    {
+      "timestamp": "2024-09-30T07:05:00",
+      "open": 352.4984130859375,
+      "high": 351.4498291015625,
+      "low": 350.5066223144531,
+      "close": 350.2591247558594,
+      "volume": 118.2868881225586,
+      "amount": 42732.2734375
+    },
+    {
+      "timestamp": "2024-09-30T07:10:00",
+      "open": 350.7892761230469,
+      "high": 350.6354064941406,
+      "low": 350.140625,
+      "close": 350.96588134765625,
+      "volume": 142.22537231445312,
+      "amount": 49940.171875
+    },
+    {
+      "timestamp": "2024-09-30T07:15:00",
+      "open": 350.5674133300781,
+      "high": 350.1827087402344,
+      "low": 351.22991943359375,
+      "close": 351.40032958984375,
+      "volume": 133.70883178710938,
+      "amount": 46766.28125
+    },
+    {
+      "timestamp": "2024-09-30T07:20:00",
+      "open": 352.06378173828125,
+      "high": 351.7637939453125,
+      "low": 351.1514587402344,
+      "close": 351.3128662109375,
+      "volume": 131.3613739013672,
+      "amount": 46357.6171875
+    },
+    {
+      "timestamp": "2024-09-30T07:25:00",
+      "open": 351.84869384765625,
+      "high": 351.1951599121094,
+      "low": 350.9742736816406,
+      "close": 350.501220703125,
+      "volume": 115.2957534790039,
+      "amount": 42172.3359375
+    },
+    {
+      "timestamp": "2024-09-30T07:30:00",
+      "open": 352.72027587890625,
+      "high": 352.25067138671875,
+      "low": 351.218994140625,
+      "close": 350.3277587890625,
+      "volume": 39.30299377441406,
+      "amount": 14425.94921875
+    },
+    {
+      "timestamp": "2024-09-30T07:35:00",
+      "open": 350.027587890625,
+      "high": 352.049072265625,
+      "low": 351.2931823730469,
+      "close": 351.3650207519531,
+      "volume": 113.99808502197266,
+      "amount": 39889.82421875
+    },
+    {
+      "timestamp": "2024-09-30T07:40:00",
+      "open": 351.3070373535156,
+      "high": 350.99102783203125,
+      "low": 351.692138671875,
+      "close": 351.7043762207031,
+      "volume": 40.5587158203125,
+      "amount": 15237.01171875
+    },
+    {
+      "timestamp": "2024-09-30T07:45:00",
+      "open": 351.435302734375,
+      "high": 351.4424743652344,
+      "low": 351.4224853515625,
+      "close": 351.9193115234375,
+      "volume": 85.4884033203125,
+      "amount": 30394.03125
+    },
+    {
+      "timestamp": "2024-09-30T07:50:00",
+      "open": 351.5832824707031,
+      "high": 351.07269287109375,
+      "low": 351.9242248535156,
+      "close": 351.8478088378906,
+      "volume": 39.15790557861328,
+      "amount": 15504.35546875
+    },
+    {
+      "timestamp": "2024-09-30T07:55:00",
+      "open": 351.7443542480469,
+      "high": 351.20526123046875,
+      "low": 351.6796875,
+      "close": 351.6311950683594,
+      "volume": 73.98442077636719,
+      "amount": 27065.244140625
+    },
+    {
+      "timestamp": "2024-09-30T08:00:00",
+      "open": 351.0729675292969,
+      "high": 351.9164733886719,
+      "low": 350.600830078125,
+      "close": 351.44482421875,
+      "volume": 4.299224853515625,
+      "amount": 4342.90625
+    },
+    {
+      "timestamp": "2024-09-30T08:05:00",
+      "open": 350.51611328125,
+      "high": 350.98431396484375,
+      "low": 351.4903869628906,
+      "close": 352.5477600097656,
+      "volume": 69.08224487304688,
+      "amount": 25054.578125
+    },
+    {
+      "timestamp": "2024-09-30T08:10:00",
+      "open": 349.9834289550781,
+      "high": 349.6620178222656,
+      "low": 351.46173095703125,
+      "close": 351.3096923828125,
+      "volume": 53.160987854003906,
+      "amount": 19915.703125
+    },
+    {
+      "timestamp": "2024-09-30T08:15:00",
+      "open": 349.9952392578125,
+      "high": 349.72845458984375,
+      "low": 351.7281188964844,
+      "close": 351.6046142578125,
+      "volume": 66.50025177001953,
+      "amount": 25040.314453125
+    },
+    {
+      "timestamp": "2024-09-30T08:20:00",
+      "open": 352.1114501953125,
+      "high": 351.9026184082031,
+      "low": 351.3959655761719,
+      "close": 351.5130310058594,
+      "volume": 114.93946838378906,
+      "amount": 40839.0078125
+    },
+    {
+      "timestamp": "2024-09-30T08:25:00",
+      "open": 351.0882263183594,
+      "high": 350.7109680175781,
+      "low": 351.1129455566406,
+      "close": 351.3221130371094,
+      "volume": 96.21161651611328,
+      "amount": 34346.828125
+    },
+    {
+      "timestamp": "2024-09-30T08:30:00",
+      "open": 351.3921203613281,
+      "high": 351.08404541015625,
+      "low": 351.0389709472656,
+      "close": 351.2544860839844,
+      "volume": 58.839752197265625,
+      "amount": 21432.490234375
+    },
+    {
+      "timestamp": "2024-09-30T08:35:00",
+      "open": 351.1520690917969,
+      "high": 350.7889404296875,
+      "low": 351.2200622558594,
+      "close": 351.4886474609375,
+      "volume": 29.732505798339844,
+      "amount": 11754.291015625
+    },
+    {
+      "timestamp": "2024-09-30T08:40:00",
+      "open": 351.23211669921875,
+      "high": 351.2282409667969,
+      "low": 350.8905334472656,
+      "close": 351.8162841796875,
+      "volume": 159.45639038085938,
+      "amount": 56023.796875
+    },
+    {
+      "timestamp": "2024-09-30T08:45:00",
+      "open": 351.63336181640625,
+      "high": 351.0758056640625,
+      "low": 351.5848388671875,
+      "close": 351.5592346191406,
+      "volume": 69.37159729003906,
+      "amount": 25731.779296875
+    },
+    {
+      "timestamp": "2024-09-30T08:50:00",
+      "open": 351.5319519042969,
+      "high": 351.1490478515625,
+      "low": 351.5323181152344,
+      "close": 351.4994201660156,
+      "volume": 74.45753479003906,
+      "amount": 27215.740234375
+    },
+    {
+      "timestamp": "2024-09-30T08:55:00",
+      "open": 350.0575256347656,
+      "high": 350.2710876464844,
+      "low": 351.09869384765625,
+      "close": 351.43634033203125,
+      "volume": 50.82325744628906,
+      "amount": 19312.056640625
+    },
+    {
+      "timestamp": "2024-09-30T09:00:00",
+      "open": 351.34210205078125,
+      "high": 351.1015319824219,
+      "low": 351.0439147949219,
+      "close": 351.2701416015625,
+      "volume": 59.48804473876953,
+      "amount": 21855.330078125
+    },
+    {
+      "timestamp": "2024-09-30T09:05:00",
+      "open": 351.094482421875,
+      "high": 350.6721496582031,
+      "low": 351.5455017089844,
+      "close": 351.65570068359375,
+      "volume": 43.839012145996094,
+      "amount": 16523.048828125
+    },
+    {
+      "timestamp": "2024-09-30T09:10:00",
+      "open": 350.1760559082031,
+      "high": 350.6990966796875,
+      "low": 351.0591125488281,
+      "close": 351.6315002441406,
+      "volume": 47.891517639160156,
+      "amount": 19392.03125
+    },
+    {
+      "timestamp": "2024-09-30T09:15:00",
+      "open": 351.5585632324219,
+      "high": 351.04638671875,
+      "low": 351.5865478515625,
+      "close": 351.57562255859375,
+      "volume": 67.8700942993164,
+      "amount": 24958.322265625
+    },
+    {
+      "timestamp": "2024-09-30T09:20:00",
+      "open": 351.6950988769531,
+      "high": 350.7864074707031,
+      "low": 350.40728759765625,
+      "close": 349.75482177734375,
+      "volume": 69.63029479980469,
+      "amount": 26352.474609375
+    },
+    {
+      "timestamp": "2024-09-30T09:25:00",
+      "open": 351.064453125,
+      "high": 350.8891906738281,
+      "low": 351.55224609375,
+      "close": 351.75665283203125,
+      "volume": 46.50000762939453,
+      "amount": 17659.068359375
+    },
+    {
+      "timestamp": "2024-09-30T09:30:00",
+      "open": 350.7519836425781,
+      "high": 350.7958068847656,
+      "low": 351.1712341308594,
+      "close": 351.44659423828125,
+      "volume": 111.4477310180664,
+      "amount": 39068.5234375
+    },
+    {
+      "timestamp": "2024-09-30T09:35:00",
+      "open": 351.386474609375,
+      "high": 349.9659423828125,
+      "low": 351.32427978515625,
+      "close": 350.9066162109375,
+      "volume": 65.57836151123047,
+      "amount": 26051.1484375
+    },
+    {
+      "timestamp": "2024-09-30T09:40:00",
+      "open": 351.4410705566406,
+      "high": 351.39154052734375,
+      "low": 351.5874328613281,
+      "close": 351.8450012207031,
+      "volume": 74.39366912841797,
+      "amount": 26735.462890625
+    },
+    {
+      "timestamp": "2024-09-30T09:45:00",
+      "open": 351.6757507324219,
+      "high": 351.0689697265625,
+      "low": 351.64044189453125,
+      "close": 351.57525634765625,
+      "volume": 65.91658020019531,
+      "amount": 24548.75390625
+    },
+    {
+      "timestamp": "2024-09-30T09:50:00",
+      "open": 350.8908996582031,
+      "high": 350.47381591796875,
+      "low": 350.8529357910156,
+      "close": 351.12725830078125,
+      "volume": 95.19743347167969,
+      "amount": 34780.15234375
+    },
+    {
+      "timestamp": "2024-09-30T09:55:00",
+      "open": 350.8031921386719,
+      "high": 350.6644592285156,
+      "low": 351.30487060546875,
+      "close": 351.0348205566406,
+      "volume": 111.24480438232422,
+      "amount": 39359.59375
+    },
+    {
+      "timestamp": "2024-09-30T10:00:00",
+      "open": 351.19244384765625,
+      "high": 351.0009765625,
+      "low": 350.9891052246094,
+      "close": 351.19805908203125,
+      "volume": 60.596038818359375,
+      "amount": 22076.873046875
+    },
+    {
+      "timestamp": "2024-09-30T10:05:00",
+      "open": 351.1651611328125,
+      "high": 350.9088439941406,
+      "low": 350.9143981933594,
+      "close": 351.17901611328125,
+      "volume": 66.71295166015625,
+      "amount": 24253.486328125
+    },
+    {
+      "timestamp": "2024-09-30T10:10:00",
+      "open": 351.4062194824219,
+      "high": 351.0070495605469,
+      "low": 351.5175476074219,
+      "close": 351.3874816894531,
+      "volume": 64.72201538085938,
+      "amount": 24089.6875
+    },
+    {
+      "timestamp": "2024-09-30T10:15:00",
+      "open": 351.1305236816406,
+      "high": 350.881103515625,
+      "low": 351.3736877441406,
+      "close": 351.58343505859375,
+      "volume": 107.29609680175781,
+      "amount": 38928.01953125
+    },
+    {
+      "timestamp": "2024-09-30T10:20:00",
+      "open": 351.5537414550781,
+      "high": 351.2342224121094,
+      "low": 351.5245361328125,
+      "close": 349.9744873046875,
+      "volume": 33.62382507324219,
+      "amount": 15494.447265625
+    },
+    {
+      "timestamp": "2024-09-30T10:25:00",
+      "open": 350.3812561035156,
+      "high": 352.11273193359375,
+      "low": 350.8578796386719,
+      "close": 350.5395202636719,
+      "volume": 124.13053131103516,
+      "amount": 43879.99609375
+    },
+    {
+      "timestamp": "2024-09-30T10:30:00",
+      "open": 351.1236267089844,
+      "high": 350.8272399902344,
+      "low": 351.69354248046875,
+      "close": 351.2787170410156,
+      "volume": 39.614723205566406,
+      "amount": 15699.478515625
+    },
+    {
+      "timestamp": "2024-09-30T10:35:00",
+      "open": 350.0166931152344,
+      "high": 350.9806213378906,
+      "low": 351.0086975097656,
+      "close": 352.9821472167969,
+      "volume": 92.89840698242188,
+      "amount": 32451.81640625
+    },
+    {
+      "timestamp": "2024-09-30T10:40:00",
+      "open": 351.43695068359375,
+      "high": 352.3022766113281,
+      "low": 350.6714782714844,
+      "close": 350.1324462890625,
+      "volume": 58.51782989501953,
+      "amount": 22315.05859375
+    },
+    {
+      "timestamp": "2024-09-30T10:45:00",
+      "open": 352.87750244140625,
+      "high": 351.8954162597656,
+      "low": 351.9593200683594,
+      "close": 351.62921142578125,
+      "volume": 72.94619750976562,
+      "amount": 26311.64453125
+    },
+    {
+      "timestamp": "2024-09-30T10:50:00",
+      "open": 350.64495849609375,
+      "high": 350.917236328125,
+      "low": 351.62799072265625,
+      "close": 352.0368347167969,
+      "volume": 60.64860534667969,
+      "amount": 22793.12109375
+    },
+    {
+      "timestamp": "2024-09-30T10:55:00",
+      "open": 350.9412536621094,
+      "high": 351.01605224609375,
+      "low": 351.02593994140625,
+      "close": 351.5843811035156,
+      "volume": 96.61129760742188,
+      "amount": 34819.25390625
+    },
+    {
+      "timestamp": "2024-09-30T11:00:00",
+      "open": 351.41168212890625,
+      "high": 351.1170959472656,
+      "low": 351.4937438964844,
+      "close": 351.0711669921875,
+      "volume": 68.967041015625,
+      "amount": 25513.86328125
+    },
+    {
+      "timestamp": "2024-09-30T11:05:00",
+      "open": 351.1966247558594,
+      "high": 351.0068054199219,
+      "low": 350.55572509765625,
+      "close": 351.28887939453125,
+      "volume": 133.24600219726562,
+      "amount": 47428.17578125
+    },
+    {
+      "timestamp": "2024-09-30T11:10:00",
+      "open": 352.34466552734375,
+      "high": 351.2429504394531,
+      "low": 352.0500793457031,
+      "close": 351.4336853027344,
+      "volume": 38.55224609375,
+      "amount": 15810.955078125
+    },
+    {
+      "timestamp": "2024-09-30T11:15:00",
+      "open": 350.5980224609375,
+      "high": 349.75115966796875,
+      "low": 351.3186950683594,
+      "close": 350.89971923828125,
+      "volume": 117.10125732421875,
+      "amount": 41711.4609375
+    },
+    {
+      "timestamp": "2024-09-30T11:20:00",
+      "open": 351.4021301269531,
+      "high": 351.2501525878906,
+      "low": 351.8296813964844,
+      "close": 352.1452331542969,
+      "volume": 44.14613342285156,
+      "amount": 15515.888671875
+    },
+    {
+      "timestamp": "2024-09-30T11:25:00",
+      "open": 351.31634521484375,
+      "high": 350.8910217285156,
+      "low": 351.70855712890625,
+      "close": 351.7568359375,
+      "volume": 44.80420684814453,
+      "amount": 17420.853515625
+    },
+    {
+      "timestamp": "2024-09-30T11:30:00",
+      "open": 350.59912109375,
+      "high": 350.7760009765625,
+      "low": 351.69683837890625,
+      "close": 351.99078369140625,
+      "volume": 56.416221618652344,
+      "amount": 21462.587890625
+    },
+    {
+      "timestamp": "2024-09-30T11:35:00",
+      "open": 351.6920471191406,
+      "high": 351.1635437011719,
+      "low": 351.68499755859375,
+      "close": 351.6219177246094,
+      "volume": 68.43814086914062,
+      "amount": 25300.974609375
+    },
+    {
+      "timestamp": "2024-09-30T11:40:00",
+      "open": 350.3885803222656,
+      "high": 350.8700866699219,
+      "low": 351.30987548828125,
+      "close": 351.7797546386719,
+      "volume": 46.667808532714844,
+      "amount": 18551.640625
+    },
+    {
+      "timestamp": "2024-09-30T11:45:00",
+      "open": 351.5184020996094,
+      "high": 351.0882873535156,
+      "low": 351.2103576660156,
+      "close": 351.4114074707031,
+      "volume": 58.73841857910156,
+      "amount": 22113.939453125
+    },
+    {
+      "timestamp": "2024-09-30T11:50:00",
+      "open": 349.9241943359375,
+      "high": 351.263916015625,
+      "low": 351.5752868652344,
+      "close": 351.5929870605469,
+      "volume": 17.386146545410156,
+      "amount": 7536.33203125
+    },
+    {
+      "timestamp": "2024-09-30T11:55:00",
+      "open": 350.6040954589844,
+      "high": 350.7165832519531,
+      "low": 351.5656433105469,
+      "close": 351.9580078125,
+      "volume": 60.56389617919922,
+      "amount": 23447.150390625
+    },
+    {
+      "timestamp": "2024-09-30T12:00:00",
+      "open": 350.42950439453125,
+      "high": 350.8681945800781,
+      "low": 351.3282470703125,
+      "close": 351.7633972167969,
+      "volume": 46.88813781738281,
+      "amount": 18977.4609375
+    },
+    {
+      "timestamp": "2024-09-30T12:05:00",
+      "open": 351.7368469238281,
+      "high": 351.1841125488281,
+      "low": 351.7070007324219,
+      "close": 351.6459655761719,
+      "volume": 66.542236328125,
+      "amount": 24360.26953125
+    },
+    {
+      "timestamp": "2024-09-30T12:10:00",
+      "open": 351.7086181640625,
+      "high": 351.2688293457031,
+      "low": 351.7628173828125,
+      "close": 351.615234375,
+      "volume": 64.2525634765625,
+      "amount": 23459.828125
+    },
+    {
+      "timestamp": "2024-09-30T12:15:00",
+      "open": 351.6170959472656,
+      "high": 351.17657470703125,
+      "low": 351.6613464355469,
+      "close": 351.6265563964844,
+      "volume": 67.65657043457031,
+      "amount": 24942.08984375
+    },
+    {
+      "timestamp": "2024-09-30T12:20:00",
+      "open": 350.71038818359375,
+      "high": 350.845947265625,
+      "low": 351.8382873535156,
+      "close": 352.08251953125,
+      "volume": 53.87654113769531,
+      "amount": 20950.873046875
+    },
+    {
+      "timestamp": "2024-09-30T12:25:00",
+      "open": 351.3974304199219,
+      "high": 351.01202392578125,
+      "low": 351.50616455078125,
+      "close": 351.6675109863281,
+      "volume": 32.75536346435547,
+      "amount": 12698.146484375
+    },
+    {
+      "timestamp": "2024-09-30T12:30:00",
+      "open": 351.6634521484375,
+      "high": 351.248779296875,
+      "low": 351.7834167480469,
+      "close": 351.6299743652344,
+      "volume": 61.220855712890625,
+      "amount": 22829.27734375
+    },
+    {
+      "timestamp": "2024-09-30T12:35:00",
+      "open": 351.5965270996094,
+      "high": 351.0548400878906,
+      "low": 351.96856689453125,
+      "close": 351.90838623046875,
+      "volume": 38.702056884765625,
+      "amount": 15215.4609375
+    },
+    {
+      "timestamp": "2024-09-30T12:40:00",
+      "open": 351.34820556640625,
+      "high": 351.1514892578125,
+      "low": 351.6159973144531,
+      "close": 351.7482604980469,
+      "volume": 99.55027770996094,
+      "amount": 36194.453125
+    },
+    {
+      "timestamp": "2024-09-30T12:45:00",
+      "open": 351.2839050292969,
+      "high": 350.986083984375,
+      "low": 351.54638671875,
+      "close": 351.7404479980469,
+      "volume": 103.78610229492188,
+      "amount": 37542.96484375
+    },
+    {
+      "timestamp": "2024-09-30T12:50:00",
+      "open": 350.92510986328125,
+      "high": 350.894287109375,
+      "low": 351.9607238769531,
+      "close": 352.1383056640625,
+      "volume": 57.412384033203125,
+      "amount": 22234.388671875
+    },
+    {
+      "timestamp": "2024-09-30T12:55:00",
+      "open": 351.8943176269531,
+      "high": 351.5577392578125,
+      "low": 351.9157409667969,
+      "close": 352.10479736328125,
+      "volume": 73.45797729492188,
+      "amount": 26838.125
+    },
+    {
+      "timestamp": "2024-09-30T13:00:00",
+      "open": 350.6767578125,
+      "high": 350.93701171875,
+      "low": 351.5765686035156,
+      "close": 351.89312744140625,
+      "volume": 47.25408935546875,
+      "amount": 19124.162109375
+    },
+    {
+      "timestamp": "2024-09-30T13:05:00",
+      "open": 350.9090270996094,
+      "high": 350.9453430175781,
+      "low": 351.85711669921875,
+      "close": 352.1695556640625,
+      "volume": 60.47571563720703,
+      "amount": 23223.994140625
+    },
+    {
+      "timestamp": "2024-09-30T13:10:00",
+      "open": 351.9595031738281,
+      "high": 351.74169921875,
+      "low": 351.9621276855469,
+      "close": 352.127197265625,
+      "volume": 70.00473022460938,
+      "amount": 24995.60546875
+    },
+    {
+      "timestamp": "2024-09-30T13:15:00",
+      "open": 350.7513427734375,
+      "high": 350.8215637207031,
+      "low": 351.7594909667969,
+      "close": 352.1162414550781,
+      "volume": 60.79901123046875,
+      "amount": 22951.099609375
+    },
+    {
+      "timestamp": "2024-09-30T13:20:00",
+      "open": 350.7950744628906,
+      "high": 350.89263916015625,
+      "low": 351.9223937988281,
+      "close": 352.1312561035156,
+      "volume": 58.735618591308594,
+      "amount": 22157.82421875
+    },
+    {
+      "timestamp": "2024-09-30T13:25:00",
+      "open": 350.8824157714844,
+      "high": 350.82696533203125,
+      "low": 351.92425537109375,
+      "close": 352.2076416015625,
+      "volume": 58.333595275878906,
+      "amount": 22193.830078125
+    },
+    {
+      "timestamp": "2024-09-30T13:30:00",
+      "open": 351.3796691894531,
+      "high": 351.08184814453125,
+      "low": 351.7707824707031,
+      "close": 351.89398193359375,
+      "volume": 100.4906234741211,
+      "amount": 36387.9765625
+    },
+    {
+      "timestamp": "2024-09-30T13:35:00",
+      "open": 350.85736083984375,
+      "high": 350.81005859375,
+      "low": 351.88775634765625,
+      "close": 352.15643310546875,
+      "volume": 65.07643127441406,
+      "amount": 24207.234375
+    },
+    {
+      "timestamp": "2024-09-30T13:40:00",
+      "open": 350.8752746582031,
+      "high": 350.93243408203125,
+      "low": 351.9943542480469,
+      "close": 352.17022705078125,
+      "volume": 60.50807189941406,
+      "amount": 22562.587890625
+    },
+    {
+      "timestamp": "2024-09-30T13:45:00",
+      "open": 351.22039794921875,
+      "high": 350.976318359375,
+      "low": 351.61712646484375,
+      "close": 351.8421936035156,
+      "volume": 103.56774139404297,
+      "amount": 37199.8359375
+    },
+    {
+      "timestamp": "2024-09-30T13:50:00",
+      "open": 351.394287109375,
+      "high": 351.43365478515625,
+      "low": 351.80987548828125,
+      "close": 352.27532958984375,
+      "volume": 111.3847885131836,
+      "amount": 39535.578125
+    },
+    {
+      "timestamp": "2024-09-30T13:55:00",
+      "open": 351.6943054199219,
+      "high": 351.560302734375,
+      "low": 351.90667724609375,
+      "close": 352.3683166503906,
+      "volume": 111.13639068603516,
+      "amount": 39643.3984375
+    },
+    {
+      "timestamp": "2024-09-30T14:00:00",
+      "open": 352.00567626953125,
+      "high": 351.5101623535156,
+      "low": 350.9945373535156,
+      "close": 351.64678955078125,
+      "volume": 133.65628051757812,
+      "amount": 47617.890625
+    },
+    {
+      "timestamp": "2024-09-30T14:05:00",
+      "open": 351.30816650390625,
+      "high": 351.4426574707031,
+      "low": 351.62884521484375,
+      "close": 352.23883056640625,
+      "volume": 116.27099609375,
+      "amount": 41004.73046875
+    },
+    {
+      "timestamp": "2024-09-30T14:10:00",
+      "open": 350.7523498535156,
+      "high": 350.4435729980469,
+      "low": 351.7309875488281,
+      "close": 351.2743225097656,
+      "volume": 62.069664001464844,
+      "amount": 21204.576171875
+    },
+    {
+      "timestamp": "2024-09-30T14:15:00",
+      "open": 351.21685791015625,
+      "high": 351.07464599609375,
+      "low": 351.2209777832031,
+      "close": 351.6126708984375,
+      "volume": 96.83070373535156,
+      "amount": 34486.72265625
+    },
+    {
+      "timestamp": "2024-09-30T14:20:00",
+      "open": 351.55706787109375,
+      "high": 351.0526123046875,
+      "low": 352.01300048828125,
+      "close": 351.8994445800781,
+      "volume": 44.03015899658203,
+      "amount": 16745.779296875
+    },
+    {
+      "timestamp": "2024-09-30T14:25:00",
+      "open": 351.8243103027344,
+      "high": 351.13763427734375,
+      "low": 351.79376220703125,
+      "close": 351.28564453125,
+      "volume": 68.61161804199219,
+      "amount": 26061.00390625
+    },
+    {
+      "timestamp": "2024-09-30T14:30:00",
+      "open": 351.7214660644531,
+      "high": 351.2511901855469,
+      "low": 351.32574462890625,
+      "close": 351.423095703125,
+      "volume": 59.14781951904297,
+      "amount": 22064.908203125
+    },
+    {
+      "timestamp": "2024-09-30T14:35:00",
+      "open": 351.0517883300781,
+      "high": 350.9366760253906,
+      "low": 351.0711364746094,
+      "close": 351.40472412109375,
+      "volume": 97.84043884277344,
+      "amount": 35116.46875
+    },
+    {
+      "timestamp": "2024-09-30T14:40:00",
+      "open": 350.81158447265625,
+      "high": 350.427001953125,
+      "low": 350.7970886230469,
+      "close": 351.03582763671875,
+      "volume": 94.71969604492188,
+      "amount": 34455.48046875
+    },
+    {
+      "timestamp": "2024-09-30T14:45:00",
+      "open": 351.50341796875,
+      "high": 351.06982421875,
+      "low": 351.5429382324219,
+      "close": 351.49676513671875,
+      "volume": 74.17505645751953,
+      "amount": 26810.955078125
+    },
+    {
+      "timestamp": "2024-09-30T14:50:00",
+      "open": 351.5199279785156,
+      "high": 350.847900390625,
+      "low": 351.4925537109375,
+      "close": 350.78436279296875,
+      "volume": 62.22728729248047,
+      "amount": 23487.896484375
+    },
+    {
+      "timestamp": "2024-09-30T14:55:00",
+      "open": 351.1538391113281,
+      "high": 350.9319152832031,
+      "low": 351.511962890625,
+      "close": 351.6835021972656,
+      "volume": 104.57814025878906,
+      "amount": 37902.01953125
+    },
+    {
+      "timestamp": "2024-09-30T15:00:00",
+      "open": 351.3454284667969,
+      "high": 350.98504638671875,
+      "low": 351.4728698730469,
+      "close": 351.49798583984375,
+      "volume": 41.2222900390625,
+      "amount": 15861.41796875
+    },
+    {
+      "timestamp": "2024-09-30T15:05:00",
+      "open": 351.11968994140625,
+      "high": 350.9578552246094,
+      "low": 351.1206970214844,
+      "close": 351.4378662109375,
+      "volume": 96.89668273925781,
+      "amount": 35019.265625
+    },
+    {
+      "timestamp": "2024-09-30T15:10:00",
+      "open": 352.01983642578125,
+      "high": 351.53924560546875,
+      "low": 350.82122802734375,
+      "close": 350.7998046875,
+      "volume": 93.25271606445312,
+      "amount": 34193.70703125
+    },
+    {
+      "timestamp": "2024-09-30T15:15:00",
+      "open": 351.4254150390625,
+      "high": 351.1678771972656,
+      "low": 351.1044921875,
+      "close": 351.37744140625,
+      "volume": 63.709163665771484,
+      "amount": 23454.294921875
+    },
+    {
+      "timestamp": "2024-09-30T15:20:00",
+      "open": 350.994384765625,
+      "high": 350.9373779296875,
+      "low": 351.3152770996094,
+      "close": 351.5340270996094,
+      "volume": 105.02102661132812,
+      "amount": 37914.5078125
+    },
+    {
+      "timestamp": "2024-09-30T15:25:00",
+      "open": 351.6354064941406,
+      "high": 351.1443176269531,
+      "low": 351.2447204589844,
+      "close": 351.39404296875,
+      "volume": 61.27623748779297,
+      "amount": 23146.748046875
+    },
+    {
+      "timestamp": "2024-09-30T15:30:00",
+      "open": 350.5065612792969,
+      "high": 350.8359069824219,
+      "low": 351.302978515625,
+      "close": 351.6524658203125,
+      "volume": 52.01031494140625,
+      "amount": 21370.546875
+    },
+    {
+      "timestamp": "2024-09-30T15:35:00",
+      "open": 351.0798034667969,
+      "high": 350.3010559082031,
+      "low": 351.6654357910156,
+      "close": 351.3313293457031,
+      "volume": 104.96308898925781,
+      "amount": 38203.37109375
+    }
+  ],
+  "actual_data": [
+    {
+      "timestamp": "2024-09-30T05:40:00",
+      "open": 347.1,
+      "high": 347.1,
+      "low": 346.5,
+      "close": 346.5,
+      "volume": 24.757,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T05:45:00",
+      "open": 346.5,
+      "high": 346.8,
+      "low": 346.1,
+      "close": 346.8,
+      "volume": 39.231,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T05:50:00",
+      "open": 346.9,
+      "high": 347.1,
+      "low": 346.4,
+      "close": 346.6,
+      "volume": 84.317,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T05:55:00",
+      "open": 346.6,
+      "high": 347.5,
+      "low": 346.6,
+      "close": 347.4,
+      "volume": 40.085,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:00:00",
+      "open": 347.5,
+      "high": 348.1,
+      "low": 347.3,
+      "close": 348.1,
+      "volume": 49.382,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:05:00",
+      "open": 348.1,
+      "high": 348.8,
+      "low": 348.0,
+      "close": 348.4,
+      "volume": 249.554,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:10:00",
+      "open": 348.5,
+      "high": 348.6,
+      "low": 348.1,
+      "close": 348.5,
+      "volume": 100.513,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:15:00",
+      "open": 348.5,
+      "high": 348.5,
+      "low": 347.7,
+      "close": 347.7,
+      "volume": 172.294,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:20:00",
+      "open": 347.7,
+      "high": 347.9,
+      "low": 347.4,
+      "close": 347.7,
+      "volume": 44.573,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:25:00",
+      "open": 347.6,
+      "high": 347.6,
+      "low": 346.5,
+      "close": 346.8,
+      "volume": 94.592,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:30:00",
+      "open": 346.8,
+      "high": 347.3,
+      "low": 346.5,
+      "close": 347.3,
+      "volume": 42.307,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:35:00",
+      "open": 347.2,
+      "high": 347.2,
+      "low": 346.6,
+      "close": 346.6,
+      "volume": 43.364,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:40:00",
+      "open": 346.5,
+      "high": 347.5,
+      "low": 346.3,
+      "close": 347.3,
+      "volume": 283.994,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:45:00",
+      "open": 347.2,
+      "high": 347.7,
+      "low": 346.5,
+      "close": 346.8,
+      "volume": 92.217,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:50:00",
+      "open": 346.7,
+      "high": 346.9,
+      "low": 346.3,
+      "close": 346.3,
+      "volume": 71.946,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:55:00",
+      "open": 346.3,
+      "high": 346.3,
+      "low": 345.3,
+      "close": 345.3,
+      "volume": 70.692,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:00:00",
+      "open": 345.4,
+      "high": 346.5,
+      "low": 345.4,
+      "close": 346.3,
+      "volume": 90.575,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:05:00",
+      "open": 346.3,
+      "high": 346.6,
+      "low": 346.2,
+      "close": 346.5,
+      "volume": 33.808,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:10:00",
+      "open": 346.5,
+      "high": 348.2,
+      "low": 346.5,
+      "close": 347.8,
+      "volume": 312.591,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:15:00",
+      "open": 347.8,
+      "high": 348.5,
+      "low": 347.3,
+      "close": 348.2,
+      "volume": 150.628,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:20:00",
+      "open": 348.2,
+      "high": 348.5,
+      "low": 347.7,
+      "close": 347.9,
+      "volume": 81.056,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:25:00",
+      "open": 347.9,
+      "high": 348.3,
+      "low": 347.7,
+      "close": 348.2,
+      "volume": 51.535,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:30:00",
+      "open": 348.3,
+      "high": 348.5,
+      "low": 347.9,
+      "close": 348.5,
+      "volume": 85.159,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:35:00",
+      "open": 348.5,
+      "high": 348.5,
+      "low": 347.7,
+      "close": 347.7,
+      "volume": 35.732,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:40:00",
+      "open": 347.8,
+      "high": 348.3,
+      "low": 347.6,
+      "close": 347.9,
+      "volume": 160.164,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:45:00",
+      "open": 347.8,
+      "high": 348.1,
+      "low": 347.6,
+      "close": 348.1,
+      "volume": 52.837,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:50:00",
+      "open": 348.1,
+      "high": 348.3,
+      "low": 347.8,
+      "close": 348.3,
+      "volume": 59.071,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:55:00",
+      "open": 348.2,
+      "high": 348.7,
+      "low": 348.1,
+      "close": 348.3,
+      "volume": 44.538,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:00:00",
+      "open": 348.2,
+      "high": 348.6,
+      "low": 347.8,
+      "close": 348.0,
+      "volume": 52.631,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:05:00",
+      "open": 348.0,
+      "high": 348.7,
+      "low": 347.8,
+      "close": 347.8,
+      "volume": 68.688,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:10:00",
+      "open": 347.8,
+      "high": 348.2,
+      "low": 347.4,
+      "close": 348.1,
+      "volume": 171.063,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:15:00",
+      "open": 348.0,
+      "high": 348.2,
+      "low": 347.2,
+      "close": 347.2,
+      "volume": 105.671,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:20:00",
+      "open": 347.3,
+      "high": 347.3,
+      "low": 346.5,
+      "close": 346.7,
+      "volume": 95.508,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:25:00",
+      "open": 346.6,
+      "high": 347.5,
+      "low": 346.6,
+      "close": 347.5,
+      "volume": 111.36,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:30:00",
+      "open": 347.5,
+      "high": 348.4,
+      "low": 347.3,
+      "close": 348.2,
+      "volume": 135.611,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:35:00",
+      "open": 348.2,
+      "high": 348.2,
+      "low": 347.0,
+      "close": 347.5,
+      "volume": 138.266,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:40:00",
+      "open": 347.5,
+      "high": 347.9,
+      "low": 347.2,
+      "close": 347.4,
+      "volume": 161.733,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:45:00",
+      "open": 347.4,
+      "high": 347.8,
+      "low": 346.7,
+      "close": 347.7,
+      "volume": 71.428,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:50:00",
+      "open": 347.8,
+      "high": 348.5,
+      "low": 347.8,
+      "close": 348.1,
+      "volume": 112.982,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:55:00",
+      "open": 348.0,
+      "high": 348.5,
+      "low": 348.0,
+      "close": 348.4,
+      "volume": 67.148,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:00:00",
+      "open": 348.3,
+      "high": 348.4,
+      "low": 347.0,
+      "close": 347.9,
+      "volume": 94.591,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:05:00",
+      "open": 347.8,
+      "high": 348.2,
+      "low": 347.0,
+      "close": 347.2,
+      "volume": 204.715,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:10:00",
+      "open": 347.1,
+      "high": 347.7,
+      "low": 346.3,
+      "close": 346.7,
+      "volume": 75.246,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:15:00",
+      "open": 346.7,
+      "high": 347.4,
+      "low": 345.4,
+      "close": 347.3,
+      "volume": 220.904,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:20:00",
+      "open": 347.4,
+      "high": 347.6,
+      "low": 346.6,
+      "close": 347.4,
+      "volume": 145.324,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:25:00",
+      "open": 347.6,
+      "high": 348.1,
+      "low": 347.6,
+      "close": 347.7,
+      "volume": 266.46,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:30:00",
+      "open": 347.7,
+      "high": 348.2,
+      "low": 346.9,
+      "close": 346.9,
+      "volume": 46.065,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:35:00",
+      "open": 346.8,
+      "high": 347.0,
+      "low": 346.2,
+      "close": 346.4,
+      "volume": 115.77,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:40:00",
+      "open": 346.4,
+      "high": 346.4,
+      "low": 345.2,
+      "close": 345.8,
+      "volume": 216.929,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:45:00",
+      "open": 345.9,
+      "high": 346.1,
+      "low": 343.9,
+      "close": 344.6,
+      "volume": 232.092,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:50:00",
+      "open": 344.5,
+      "high": 344.7,
+      "low": 343.8,
+      "close": 344.1,
+      "volume": 141.371,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:55:00",
+      "open": 344.1,
+      "high": 344.1,
+      "low": 342.2,
+      "close": 342.2,
+      "volume": 373.429,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:00:00",
+      "open": 342.1,
+      "high": 343.3,
+      "low": 341.6,
+      "close": 342.9,
+      "volume": 249.804,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:05:00",
+      "open": 343.0,
+      "high": 343.6,
+      "low": 340.6,
+      "close": 341.1,
+      "volume": 238.464,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:10:00",
+      "open": 340.9,
+      "high": 341.6,
+      "low": 338.6,
+      "close": 339.6,
+      "volume": 989.306,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:15:00",
+      "open": 339.6,
+      "high": 341.8,
+      "low": 339.2,
+      "close": 341.2,
+      "volume": 472.97,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:20:00",
+      "open": 341.1,
+      "high": 341.7,
+      "low": 340.1,
+      "close": 341.6,
+      "volume": 241.204,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:25:00",
+      "open": 341.7,
+      "high": 342.4,
+      "low": 341.4,
+      "close": 341.9,
+      "volume": 108.239,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:30:00",
+      "open": 341.9,
+      "high": 342.0,
+      "low": 341.0,
+      "close": 341.2,
+      "volume": 41.487,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:35:00",
+      "open": 341.2,
+      "high": 341.6,
+      "low": 340.8,
+      "close": 341.1,
+      "volume": 80.8,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:40:00",
+      "open": 341.1,
+      "high": 341.5,
+      "low": 340.9,
+      "close": 341.2,
+      "volume": 23.351,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:45:00",
+      "open": 341.1,
+      "high": 341.8,
+      "low": 340.5,
+      "close": 341.8,
+      "volume": 253.881,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:50:00",
+      "open": 341.6,
+      "high": 342.6,
+      "low": 341.4,
+      "close": 341.6,
+      "volume": 265.534,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:55:00",
+      "open": 341.5,
+      "high": 342.6,
+      "low": 341.5,
+      "close": 342.6,
+      "volume": 260.872,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:00:00",
+      "open": 342.6,
+      "high": 342.8,
+      "low": 341.9,
+      "close": 342.2,
+      "volume": 199.335,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:05:00",
+      "open": 342.1,
+      "high": 342.8,
+      "low": 341.2,
+      "close": 342.7,
+      "volume": 129.256,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:10:00",
+      "open": 342.7,
+      "high": 343.3,
+      "low": 342.2,
+      "close": 343.3,
+      "volume": 90.602,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:15:00",
+      "open": 343.1,
+      "high": 343.5,
+      "low": 342.9,
+      "close": 343.5,
+      "volume": 98.124,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:20:00",
+      "open": 343.5,
+      "high": 343.5,
+      "low": 342.7,
+      "close": 343.2,
+      "volume": 298.909,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:25:00",
+      "open": 343.2,
+      "high": 343.9,
+      "low": 343.1,
+      "close": 343.9,
+      "volume": 345.98,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:30:00",
+      "open": 344.0,
+      "high": 344.3,
+      "low": 343.4,
+      "close": 344.0,
+      "volume": 94.481,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:35:00",
+      "open": 344.0,
+      "high": 344.1,
+      "low": 343.3,
+      "close": 343.7,
+      "volume": 61.813,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:40:00",
+      "open": 343.5,
+      "high": 343.7,
+      "low": 343.2,
+      "close": 343.6,
+      "volume": 55.894,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:45:00",
+      "open": 343.5,
+      "high": 343.8,
+      "low": 342.5,
+      "close": 342.5,
+      "volume": 224.42,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:50:00",
+      "open": 342.7,
+      "high": 343.1,
+      "low": 342.5,
+      "close": 343.1,
+      "volume": 95.252,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:55:00",
+      "open": 343.0,
+      "high": 344.5,
+      "low": 343.0,
+      "close": 343.9,
+      "volume": 601.379,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:00:00",
+      "open": 344.0,
+      "high": 344.4,
+      "low": 343.5,
+      "close": 344.1,
+      "volume": 71.782,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:05:00",
+      "open": 344.1,
+      "high": 344.4,
+      "low": 343.7,
+      "close": 344.4,
+      "volume": 48.444,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:10:00",
+      "open": 344.4,
+      "high": 344.5,
+      "low": 343.7,
+      "close": 344.4,
+      "volume": 70.129,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:15:00",
+      "open": 344.4,
+      "high": 344.5,
+      "low": 343.7,
+      "close": 343.8,
+      "volume": 40.088,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:20:00",
+      "open": 343.8,
+      "high": 344.3,
+      "low": 343.7,
+      "close": 344.0,
+      "volume": 32.27,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:25:00",
+      "open": 344.0,
+      "high": 344.1,
+      "low": 343.6,
+      "close": 343.9,
+      "volume": 74.202,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:30:00",
+      "open": 343.8,
+      "high": 344.4,
+      "low": 343.5,
+      "close": 343.9,
+      "volume": 127.508,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:35:00",
+      "open": 343.8,
+      "high": 344.4,
+      "low": 343.6,
+      "close": 344.1,
+      "volume": 173.166,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:40:00",
+      "open": 344.1,
+      "high": 344.1,
+      "low": 343.3,
+      "close": 343.3,
+      "volume": 74.342,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:45:00",
+      "open": 343.4,
+      "high": 344.4,
+      "low": 343.4,
+      "close": 344.2,
+      "volume": 78.02,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:50:00",
+      "open": 344.5,
+      "high": 345.4,
+      "low": 344.4,
+      "close": 345.2,
+      "volume": 187.004,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:55:00",
+      "open": 345.1,
+      "high": 345.3,
+      "low": 344.8,
+      "close": 345.2,
+      "volume": 142.948,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:00:00",
+      "open": 345.1,
+      "high": 346.0,
+      "low": 344.9,
+      "close": 345.6,
+      "volume": 104.205,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:05:00",
+      "open": 345.6,
+      "high": 345.7,
+      "low": 344.8,
+      "close": 345.4,
+      "volume": 97.587,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:10:00",
+      "open": 345.4,
+      "high": 345.8,
+      "low": 345.2,
+      "close": 345.7,
+      "volume": 74.658,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:15:00",
+      "open": 345.7,
+      "high": 346.0,
+      "low": 345.2,
+      "close": 345.5,
+      "volume": 141.931,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:20:00",
+      "open": 345.7,
+      "high": 345.9,
+      "low": 345.2,
+      "close": 345.5,
+      "volume": 77.217,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:25:00",
+      "open": 345.5,
+      "high": 345.6,
+      "low": 344.6,
+      "close": 344.8,
+      "volume": 65.549,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:30:00",
+      "open": 344.7,
+      "high": 345.6,
+      "low": 344.5,
+      "close": 345.6,
+      "volume": 38.706,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:35:00",
+      "open": 345.6,
+      "high": 346.0,
+      "low": 345.0,
+      "close": 345.0,
+      "volume": 44.248,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:40:00",
+      "open": 345.1,
+      "high": 345.1,
+      "low": 344.2,
+      "close": 345.0,
+      "volume": 228.234,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:45:00",
+      "open": 345.0,
+      "high": 345.5,
+      "low": 344.8,
+      "close": 344.9,
+      "volume": 43.917,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:50:00",
+      "open": 344.9,
+      "high": 345.1,
+      "low": 344.2,
+      "close": 344.3,
+      "volume": 90.842,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:55:00",
+      "open": 344.2,
+      "high": 344.4,
+      "low": 343.6,
+      "close": 343.6,
+      "volume": 35.045,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:00:00",
+      "open": 343.6,
+      "high": 344.3,
+      "low": 342.2,
+      "close": 342.5,
+      "volume": 170.414,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:05:00",
+      "open": 342.4,
+      "high": 342.8,
+      "low": 341.3,
+      "close": 342.2,
+      "volume": 475.667,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:10:00",
+      "open": 342.2,
+      "high": 342.9,
+      "low": 341.8,
+      "close": 342.6,
+      "volume": 49.75,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:15:00",
+      "open": 342.6,
+      "high": 342.8,
+      "low": 341.5,
+      "close": 341.5,
+      "volume": 205.455,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:20:00",
+      "open": 341.6,
+      "high": 342.3,
+      "low": 341.4,
+      "close": 341.6,
+      "volume": 114.635,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:25:00",
+      "open": 341.6,
+      "high": 342.8,
+      "low": 341.5,
+      "close": 342.7,
+      "volume": 233.185,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:30:00",
+      "open": 342.7,
+      "high": 343.0,
+      "low": 342.3,
+      "close": 342.9,
+      "volume": 53.325,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:35:00",
+      "open": 343.0,
+      "high": 343.7,
+      "low": 342.9,
+      "close": 343.6,
+      "volume": 81.241,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:40:00",
+      "open": 343.6,
+      "high": 343.8,
+      "low": 343.0,
+      "close": 343.4,
+      "volume": 56.364,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:45:00",
+      "open": 343.3,
+      "high": 343.7,
+      "low": 342.5,
+      "close": 342.9,
+      "volume": 55.659,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:50:00",
+      "open": 342.8,
+      "high": 343.3,
+      "low": 342.6,
+      "close": 342.7,
+      "volume": 61.589,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:55:00",
+      "open": 342.6,
+      "high": 343.1,
+      "low": 342.4,
+      "close": 342.5,
+      "volume": 104.965,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:00:00",
+      "open": 342.4,
+      "high": 343.4,
+      "low": 342.3,
+      "close": 343.4,
+      "volume": 87.071,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:05:00",
+      "open": 343.3,
+      "high": 343.4,
+      "low": 341.8,
+      "close": 341.9,
+      "volume": 64.655,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:10:00",
+      "open": 341.9,
+      "high": 342.7,
+      "low": 341.5,
+      "close": 342.5,
+      "volume": 113.05,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:15:00",
+      "open": 342.5,
+      "high": 343.5,
+      "low": 342.5,
+      "close": 343.3,
+      "volume": 197.467,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:20:00",
+      "open": 343.4,
+      "high": 344.0,
+      "low": 343.2,
+      "close": 343.6,
+      "volume": 87.985,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:25:00",
+      "open": 343.5,
+      "high": 343.9,
+      "low": 343.3,
+      "close": 343.5,
+      "volume": 38.255,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:30:00",
+      "open": 343.6,
+      "high": 343.9,
+      "low": 343.1,
+      "close": 343.2,
+      "volume": 63.602,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:35:00",
+      "open": 343.2,
+      "high": 343.2,
+      "low": 342.2,
+      "close": 342.4,
+      "volume": 62.896,
+      "amount": 0
+    }
+  ],
+  "analysis": {
+    "continuity": {
+      "last_prediction": {
+        "open": 349.88104248046875,
+        "high": 350.3778076171875,
+        "low": 350.4383850097656,
+        "close": 351.1005859375
+      },
+      "first_actual": {
+        "open": 347.1,
+        "high": 347.1,
+        "low": 346.5,
+        "close": 346.5
+      },
+      "gaps": {
+        "open_gap": 2.7810424804687273,
+        "high_gap": 3.2778076171874773,
+        "low_gap": 3.938385009765625,
+        "close_gap": 4.6005859375
+      },
+      "gap_percentages": {
+        "open_gap_pct": 0.801222264612137,
+        "high_gap_pct": 0.9443410017826208,
+        "low_gap_pct": 1.1366190504374099,
+        "close_gap_pct": 1.3277304292929293
+      }
+    }
+  }
+}
+
+
+================================================================================
+FILE: Kronos-master\webui\prediction_results\prediction_20250826_170831.json
+SIZE: 54467
+SHA256: 9691103CC9A701417D8B07A404F549DDD5FDEA5E6E2F5CD0008902779A4AF21B
+================================================================================
+{
+  "timestamp": "2025-08-26T17:08:31.462977",
+  "file_path": "/Users/charles/Kronos/data/BCH_USDT_USDT-5m-futures.feather",
+  "prediction_type": "Kronos模型预测 (选择的窗口内：前400个数据点预测，后120个数据点对比，时间跨度: 1 days 19:15:00)",
+  "prediction_params": {
+    "lookback": 400,
+    "pred_len": 120,
+    "temperature": 0.7,
+    "top_p": 0.9,
+    "sample_count": 1,
+    "start_date": "2024-09-28T20:16"
+  },
+  "input_data_summary": {
+    "rows": 400,
+    "columns": [
+      "open",
+      "high",
+      "low",
+      "close",
+      "volume"
+    ],
+    "price_range": {
+      "open": {
+        "min": 342.2,
+        "max": 357.7
+      },
+      "high": {
+        "min": 343.9,
+        "max": 358.2
+      },
+      "low": {
+        "min": 341.1,
+        "max": 357.3
+      },
+      "close": {
+        "min": 342.2,
+        "max": 357.7
+      }
+    },
+    "last_values": {
+      "open": 347.2,
+      "high": 347.4,
+      "low": 346.9,
+      "close": 347.1
+    }
+  },
+  "prediction_results": [
+    {
+      "timestamp": "2024-09-30T05:40:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.4941711425781,
+      "volume": 126.87240600585938,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T05:45:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T05:50:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T05:55:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T06:00:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724365234375,
+      "amount": -0.023127049207687378
+    },
+    {
+      "timestamp": "2024-09-30T06:05:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T06:10:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T06:15:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T06:20:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127049207687378
+    },
+    {
+      "timestamp": "2024-09-30T06:25:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T06:30:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.02312707155942917
+    },
+    {
+      "timestamp": "2024-09-30T06:35:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T06:40:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T06:45:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127082735300064
+    },
+    {
+      "timestamp": "2024-09-30T06:50:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T06:55:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127034306526184
+    },
+    {
+      "timestamp": "2024-09-30T07:00:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T07:05:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T07:10:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T07:15:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127058520913124
+    },
+    {
+      "timestamp": "2024-09-30T07:20:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T07:25:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127049207687378
+    },
+    {
+      "timestamp": "2024-09-30T07:30:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312706783413887
+    },
+    {
+      "timestamp": "2024-09-30T07:35:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127082735300064
+    },
+    {
+      "timestamp": "2024-09-30T07:40:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.4941711425781,
+      "volume": 126.8724136352539,
+      "amount": -0.023127034306526184
+    },
+    {
+      "timestamp": "2024-09-30T07:45:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T07:50:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T07:55:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127034306526184
+    },
+    {
+      "timestamp": "2024-09-30T08:00:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.4941711425781,
+      "volume": 126.87242126464844,
+      "amount": -0.023127058520913124
+    },
+    {
+      "timestamp": "2024-09-30T08:05:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T08:10:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.4941711425781,
+      "volume": 126.87242889404297,
+      "amount": -0.023127034306526184
+    },
+    {
+      "timestamp": "2024-09-30T08:15:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T08:20:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127077147364616
+    },
+    {
+      "timestamp": "2024-09-30T08:25:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127082735300064
+    },
+    {
+      "timestamp": "2024-09-30T08:30:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312702313065529
+    },
+    {
+      "timestamp": "2024-09-30T08:35:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T08:40:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T08:45:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.02312707155942917
+    },
+    {
+      "timestamp": "2024-09-30T08:50:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127058520913124
+    },
+    {
+      "timestamp": "2024-09-30T08:55:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127013817429543
+    },
+    {
+      "timestamp": "2024-09-30T09:00:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127082735300064
+    },
+    {
+      "timestamp": "2024-09-30T09:05:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312707155942917
+    },
+    {
+      "timestamp": "2024-09-30T09:10:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127034306526184
+    },
+    {
+      "timestamp": "2024-09-30T09:15:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127049207687378
+    },
+    {
+      "timestamp": "2024-09-30T09:20:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127034306526184
+    },
+    {
+      "timestamp": "2024-09-30T09:25:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T09:30:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T09:35:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127082735300064
+    },
+    {
+      "timestamp": "2024-09-30T09:40:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.02312707155942917
+    },
+    {
+      "timestamp": "2024-09-30T09:45:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T09:50:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T09:55:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T10:00:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127013817429543
+    },
+    {
+      "timestamp": "2024-09-30T10:05:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T10:10:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127038031816483
+    },
+    {
+      "timestamp": "2024-09-30T10:15:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T10:20:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T10:25:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T10:30:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T10:35:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.02312702313065529
+    },
+    {
+      "timestamp": "2024-09-30T10:40:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T10:45:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127028718590736
+    },
+    {
+      "timestamp": "2024-09-30T10:50:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T10:55:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312706783413887
+    },
+    {
+      "timestamp": "2024-09-30T11:00:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127049207687378
+    },
+    {
+      "timestamp": "2024-09-30T11:05:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T11:10:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T11:15:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127034306526184
+    },
+    {
+      "timestamp": "2024-09-30T11:20:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127082735300064
+    },
+    {
+      "timestamp": "2024-09-30T11:25:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T11:30:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T11:35:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T11:40:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.02312707155942917
+    },
+    {
+      "timestamp": "2024-09-30T11:45:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T11:50:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T11:55:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T12:00:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T12:05:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T12:10:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T12:15:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T12:20:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127082735300064
+    },
+    {
+      "timestamp": "2024-09-30T12:25:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T12:30:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127058520913124
+    },
+    {
+      "timestamp": "2024-09-30T12:35:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312707155942917
+    },
+    {
+      "timestamp": "2024-09-30T12:40:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T12:45:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T12:50:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.02312709204852581
+    },
+    {
+      "timestamp": "2024-09-30T12:55:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T13:00:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T13:05:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T13:10:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724365234375,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T13:15:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127077147364616
+    },
+    {
+      "timestamp": "2024-09-30T13:20:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T13:25:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T13:30:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T13:35:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127049207687378
+    },
+    {
+      "timestamp": "2024-09-30T13:40:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T13:45:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127086460590363
+    },
+    {
+      "timestamp": "2024-09-30T13:50:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.02312709204852581
+    },
+    {
+      "timestamp": "2024-09-30T13:55:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127034306526184
+    },
+    {
+      "timestamp": "2024-09-30T14:00:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T14:05:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T14:10:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.02312707155942917
+    },
+    {
+      "timestamp": "2024-09-30T14:15:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T14:20:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87239837646484,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T14:25:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.02312707155942917
+    },
+    {
+      "timestamp": "2024-09-30T14:30:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T14:35:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T14:40:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127000778913498
+    },
+    {
+      "timestamp": "2024-09-30T14:45:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127034306526184
+    },
+    {
+      "timestamp": "2024-09-30T14:50:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T14:55:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127110674977303
+    },
+    {
+      "timestamp": "2024-09-30T15:00:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127058520913124
+    },
+    {
+      "timestamp": "2024-09-30T15:05:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T15:10:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127086460590363
+    },
+    {
+      "timestamp": "2024-09-30T15:15:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127082735300064
+    },
+    {
+      "timestamp": "2024-09-30T15:20:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127082735300064
+    },
+    {
+      "timestamp": "2024-09-30T15:25:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.02312709204852581
+    },
+    {
+      "timestamp": "2024-09-30T15:30:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127105087041855
+    },
+    {
+      "timestamp": "2024-09-30T15:35:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    }
+  ],
+  "actual_data": [
+    {
+      "timestamp": "2024-09-30T05:40:00",
+      "open": 347.1,
+      "high": 347.1,
+      "low": 346.5,
+      "close": 346.5,
+      "volume": 24.757,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T05:45:00",
+      "open": 346.5,
+      "high": 346.8,
+      "low": 346.1,
+      "close": 346.8,
+      "volume": 39.231,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T05:50:00",
+      "open": 346.9,
+      "high": 347.1,
+      "low": 346.4,
+      "close": 346.6,
+      "volume": 84.317,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T05:55:00",
+      "open": 346.6,
+      "high": 347.5,
+      "low": 346.6,
+      "close": 347.4,
+      "volume": 40.085,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:00:00",
+      "open": 347.5,
+      "high": 348.1,
+      "low": 347.3,
+      "close": 348.1,
+      "volume": 49.382,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:05:00",
+      "open": 348.1,
+      "high": 348.8,
+      "low": 348.0,
+      "close": 348.4,
+      "volume": 249.554,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:10:00",
+      "open": 348.5,
+      "high": 348.6,
+      "low": 348.1,
+      "close": 348.5,
+      "volume": 100.513,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:15:00",
+      "open": 348.5,
+      "high": 348.5,
+      "low": 347.7,
+      "close": 347.7,
+      "volume": 172.294,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:20:00",
+      "open": 347.7,
+      "high": 347.9,
+      "low": 347.4,
+      "close": 347.7,
+      "volume": 44.573,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:25:00",
+      "open": 347.6,
+      "high": 347.6,
+      "low": 346.5,
+      "close": 346.8,
+      "volume": 94.592,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:30:00",
+      "open": 346.8,
+      "high": 347.3,
+      "low": 346.5,
+      "close": 347.3,
+      "volume": 42.307,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:35:00",
+      "open": 347.2,
+      "high": 347.2,
+      "low": 346.6,
+      "close": 346.6,
+      "volume": 43.364,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:40:00",
+      "open": 346.5,
+      "high": 347.5,
+      "low": 346.3,
+      "close": 347.3,
+      "volume": 283.994,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:45:00",
+      "open": 347.2,
+      "high": 347.7,
+      "low": 346.5,
+      "close": 346.8,
+      "volume": 92.217,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:50:00",
+      "open": 346.7,
+      "high": 346.9,
+      "low": 346.3,
+      "close": 346.3,
+      "volume": 71.946,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:55:00",
+      "open": 346.3,
+      "high": 346.3,
+      "low": 345.3,
+      "close": 345.3,
+      "volume": 70.692,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:00:00",
+      "open": 345.4,
+      "high": 346.5,
+      "low": 345.4,
+      "close": 346.3,
+      "volume": 90.575,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:05:00",
+      "open": 346.3,
+      "high": 346.6,
+      "low": 346.2,
+      "close": 346.5,
+      "volume": 33.808,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:10:00",
+      "open": 346.5,
+      "high": 348.2,
+      "low": 346.5,
+      "close": 347.8,
+      "volume": 312.591,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:15:00",
+      "open": 347.8,
+      "high": 348.5,
+      "low": 347.3,
+      "close": 348.2,
+      "volume": 150.628,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:20:00",
+      "open": 348.2,
+      "high": 348.5,
+      "low": 347.7,
+      "close": 347.9,
+      "volume": 81.056,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:25:00",
+      "open": 347.9,
+      "high": 348.3,
+      "low": 347.7,
+      "close": 348.2,
+      "volume": 51.535,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:30:00",
+      "open": 348.3,
+      "high": 348.5,
+      "low": 347.9,
+      "close": 348.5,
+      "volume": 85.159,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:35:00",
+      "open": 348.5,
+      "high": 348.5,
+      "low": 347.7,
+      "close": 347.7,
+      "volume": 35.732,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:40:00",
+      "open": 347.8,
+      "high": 348.3,
+      "low": 347.6,
+      "close": 347.9,
+      "volume": 160.164,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:45:00",
+      "open": 347.8,
+      "high": 348.1,
+      "low": 347.6,
+      "close": 348.1,
+      "volume": 52.837,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:50:00",
+      "open": 348.1,
+      "high": 348.3,
+      "low": 347.8,
+      "close": 348.3,
+      "volume": 59.071,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:55:00",
+      "open": 348.2,
+      "high": 348.7,
+      "low": 348.1,
+      "close": 348.3,
+      "volume": 44.538,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:00:00",
+      "open": 348.2,
+      "high": 348.6,
+      "low": 347.8,
+      "close": 348.0,
+      "volume": 52.631,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:05:00",
+      "open": 348.0,
+      "high": 348.7,
+      "low": 347.8,
+      "close": 347.8,
+      "volume": 68.688,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:10:00",
+      "open": 347.8,
+      "high": 348.2,
+      "low": 347.4,
+      "close": 348.1,
+      "volume": 171.063,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:15:00",
+      "open": 348.0,
+      "high": 348.2,
+      "low": 347.2,
+      "close": 347.2,
+      "volume": 105.671,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:20:00",
+      "open": 347.3,
+      "high": 347.3,
+      "low": 346.5,
+      "close": 346.7,
+      "volume": 95.508,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:25:00",
+      "open": 346.6,
+      "high": 347.5,
+      "low": 346.6,
+      "close": 347.5,
+      "volume": 111.36,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:30:00",
+      "open": 347.5,
+      "high": 348.4,
+      "low": 347.3,
+      "close": 348.2,
+      "volume": 135.611,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:35:00",
+      "open": 348.2,
+      "high": 348.2,
+      "low": 347.0,
+      "close": 347.5,
+      "volume": 138.266,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:40:00",
+      "open": 347.5,
+      "high": 347.9,
+      "low": 347.2,
+      "close": 347.4,
+      "volume": 161.733,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:45:00",
+      "open": 347.4,
+      "high": 347.8,
+      "low": 346.7,
+      "close": 347.7,
+      "volume": 71.428,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:50:00",
+      "open": 347.8,
+      "high": 348.5,
+      "low": 347.8,
+      "close": 348.1,
+      "volume": 112.982,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:55:00",
+      "open": 348.0,
+      "high": 348.5,
+      "low": 348.0,
+      "close": 348.4,
+      "volume": 67.148,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:00:00",
+      "open": 348.3,
+      "high": 348.4,
+      "low": 347.0,
+      "close": 347.9,
+      "volume": 94.591,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:05:00",
+      "open": 347.8,
+      "high": 348.2,
+      "low": 347.0,
+      "close": 347.2,
+      "volume": 204.715,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:10:00",
+      "open": 347.1,
+      "high": 347.7,
+      "low": 346.3,
+      "close": 346.7,
+      "volume": 75.246,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:15:00",
+      "open": 346.7,
+      "high": 347.4,
+      "low": 345.4,
+      "close": 347.3,
+      "volume": 220.904,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:20:00",
+      "open": 347.4,
+      "high": 347.6,
+      "low": 346.6,
+      "close": 347.4,
+      "volume": 145.324,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:25:00",
+      "open": 347.6,
+      "high": 348.1,
+      "low": 347.6,
+      "close": 347.7,
+      "volume": 266.46,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:30:00",
+      "open": 347.7,
+      "high": 348.2,
+      "low": 346.9,
+      "close": 346.9,
+      "volume": 46.065,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:35:00",
+      "open": 346.8,
+      "high": 347.0,
+      "low": 346.2,
+      "close": 346.4,
+      "volume": 115.77,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:40:00",
+      "open": 346.4,
+      "high": 346.4,
+      "low": 345.2,
+      "close": 345.8,
+      "volume": 216.929,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:45:00",
+      "open": 345.9,
+      "high": 346.1,
+      "low": 343.9,
+      "close": 344.6,
+      "volume": 232.092,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:50:00",
+      "open": 344.5,
+      "high": 344.7,
+      "low": 343.8,
+      "close": 344.1,
+      "volume": 141.371,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:55:00",
+      "open": 344.1,
+      "high": 344.1,
+      "low": 342.2,
+      "close": 342.2,
+      "volume": 373.429,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:00:00",
+      "open": 342.1,
+      "high": 343.3,
+      "low": 341.6,
+      "close": 342.9,
+      "volume": 249.804,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:05:00",
+      "open": 343.0,
+      "high": 343.6,
+      "low": 340.6,
+      "close": 341.1,
+      "volume": 238.464,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:10:00",
+      "open": 340.9,
+      "high": 341.6,
+      "low": 338.6,
+      "close": 339.6,
+      "volume": 989.306,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:15:00",
+      "open": 339.6,
+      "high": 341.8,
+      "low": 339.2,
+      "close": 341.2,
+      "volume": 472.97,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:20:00",
+      "open": 341.1,
+      "high": 341.7,
+      "low": 340.1,
+      "close": 341.6,
+      "volume": 241.204,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:25:00",
+      "open": 341.7,
+      "high": 342.4,
+      "low": 341.4,
+      "close": 341.9,
+      "volume": 108.239,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:30:00",
+      "open": 341.9,
+      "high": 342.0,
+      "low": 341.0,
+      "close": 341.2,
+      "volume": 41.487,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:35:00",
+      "open": 341.2,
+      "high": 341.6,
+      "low": 340.8,
+      "close": 341.1,
+      "volume": 80.8,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:40:00",
+      "open": 341.1,
+      "high": 341.5,
+      "low": 340.9,
+      "close": 341.2,
+      "volume": 23.351,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:45:00",
+      "open": 341.1,
+      "high": 341.8,
+      "low": 340.5,
+      "close": 341.8,
+      "volume": 253.881,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:50:00",
+      "open": 341.6,
+      "high": 342.6,
+      "low": 341.4,
+      "close": 341.6,
+      "volume": 265.534,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:55:00",
+      "open": 341.5,
+      "high": 342.6,
+      "low": 341.5,
+      "close": 342.6,
+      "volume": 260.872,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:00:00",
+      "open": 342.6,
+      "high": 342.8,
+      "low": 341.9,
+      "close": 342.2,
+      "volume": 199.335,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:05:00",
+      "open": 342.1,
+      "high": 342.8,
+      "low": 341.2,
+      "close": 342.7,
+      "volume": 129.256,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:10:00",
+      "open": 342.7,
+      "high": 343.3,
+      "low": 342.2,
+      "close": 343.3,
+      "volume": 90.602,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:15:00",
+      "open": 343.1,
+      "high": 343.5,
+      "low": 342.9,
+      "close": 343.5,
+      "volume": 98.124,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:20:00",
+      "open": 343.5,
+      "high": 343.5,
+      "low": 342.7,
+      "close": 343.2,
+      "volume": 298.909,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:25:00",
+      "open": 343.2,
+      "high": 343.9,
+      "low": 343.1,
+      "close": 343.9,
+      "volume": 345.98,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:30:00",
+      "open": 344.0,
+      "high": 344.3,
+      "low": 343.4,
+      "close": 344.0,
+      "volume": 94.481,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:35:00",
+      "open": 344.0,
+      "high": 344.1,
+      "low": 343.3,
+      "close": 343.7,
+      "volume": 61.813,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:40:00",
+      "open": 343.5,
+      "high": 343.7,
+      "low": 343.2,
+      "close": 343.6,
+      "volume": 55.894,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:45:00",
+      "open": 343.5,
+      "high": 343.8,
+      "low": 342.5,
+      "close": 342.5,
+      "volume": 224.42,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:50:00",
+      "open": 342.7,
+      "high": 343.1,
+      "low": 342.5,
+      "close": 343.1,
+      "volume": 95.252,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:55:00",
+      "open": 343.0,
+      "high": 344.5,
+      "low": 343.0,
+      "close": 343.9,
+      "volume": 601.379,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:00:00",
+      "open": 344.0,
+      "high": 344.4,
+      "low": 343.5,
+      "close": 344.1,
+      "volume": 71.782,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:05:00",
+      "open": 344.1,
+      "high": 344.4,
+      "low": 343.7,
+      "close": 344.4,
+      "volume": 48.444,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:10:00",
+      "open": 344.4,
+      "high": 344.5,
+      "low": 343.7,
+      "close": 344.4,
+      "volume": 70.129,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:15:00",
+      "open": 344.4,
+      "high": 344.5,
+      "low": 343.7,
+      "close": 343.8,
+      "volume": 40.088,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:20:00",
+      "open": 343.8,
+      "high": 344.3,
+      "low": 343.7,
+      "close": 344.0,
+      "volume": 32.27,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:25:00",
+      "open": 344.0,
+      "high": 344.1,
+      "low": 343.6,
+      "close": 343.9,
+      "volume": 74.202,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:30:00",
+      "open": 343.8,
+      "high": 344.4,
+      "low": 343.5,
+      "close": 343.9,
+      "volume": 127.508,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:35:00",
+      "open": 343.8,
+      "high": 344.4,
+      "low": 343.6,
+      "close": 344.1,
+      "volume": 173.166,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:40:00",
+      "open": 344.1,
+      "high": 344.1,
+      "low": 343.3,
+      "close": 343.3,
+      "volume": 74.342,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:45:00",
+      "open": 343.4,
+      "high": 344.4,
+      "low": 343.4,
+      "close": 344.2,
+      "volume": 78.02,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:50:00",
+      "open": 344.5,
+      "high": 345.4,
+      "low": 344.4,
+      "close": 345.2,
+      "volume": 187.004,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:55:00",
+      "open": 345.1,
+      "high": 345.3,
+      "low": 344.8,
+      "close": 345.2,
+      "volume": 142.948,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:00:00",
+      "open": 345.1,
+      "high": 346.0,
+      "low": 344.9,
+      "close": 345.6,
+      "volume": 104.205,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:05:00",
+      "open": 345.6,
+      "high": 345.7,
+      "low": 344.8,
+      "close": 345.4,
+      "volume": 97.587,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:10:00",
+      "open": 345.4,
+      "high": 345.8,
+      "low": 345.2,
+      "close": 345.7,
+      "volume": 74.658,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:15:00",
+      "open": 345.7,
+      "high": 346.0,
+      "low": 345.2,
+      "close": 345.5,
+      "volume": 141.931,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:20:00",
+      "open": 345.7,
+      "high": 345.9,
+      "low": 345.2,
+      "close": 345.5,
+      "volume": 77.217,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:25:00",
+      "open": 345.5,
+      "high": 345.6,
+      "low": 344.6,
+      "close": 344.8,
+      "volume": 65.549,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:30:00",
+      "open": 344.7,
+      "high": 345.6,
+      "low": 344.5,
+      "close": 345.6,
+      "volume": 38.706,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:35:00",
+      "open": 345.6,
+      "high": 346.0,
+      "low": 345.0,
+      "close": 345.0,
+      "volume": 44.248,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:40:00",
+      "open": 345.1,
+      "high": 345.1,
+      "low": 344.2,
+      "close": 345.0,
+      "volume": 228.234,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:45:00",
+      "open": 345.0,
+      "high": 345.5,
+      "low": 344.8,
+      "close": 344.9,
+      "volume": 43.917,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:50:00",
+      "open": 344.9,
+      "high": 345.1,
+      "low": 344.2,
+      "close": 344.3,
+      "volume": 90.842,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:55:00",
+      "open": 344.2,
+      "high": 344.4,
+      "low": 343.6,
+      "close": 343.6,
+      "volume": 35.045,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:00:00",
+      "open": 343.6,
+      "high": 344.3,
+      "low": 342.2,
+      "close": 342.5,
+      "volume": 170.414,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:05:00",
+      "open": 342.4,
+      "high": 342.8,
+      "low": 341.3,
+      "close": 342.2,
+      "volume": 475.667,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:10:00",
+      "open": 342.2,
+      "high": 342.9,
+      "low": 341.8,
+      "close": 342.6,
+      "volume": 49.75,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:15:00",
+      "open": 342.6,
+      "high": 342.8,
+      "low": 341.5,
+      "close": 341.5,
+      "volume": 205.455,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:20:00",
+      "open": 341.6,
+      "high": 342.3,
+      "low": 341.4,
+      "close": 341.6,
+      "volume": 114.635,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:25:00",
+      "open": 341.6,
+      "high": 342.8,
+      "low": 341.5,
+      "close": 342.7,
+      "volume": 233.185,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:30:00",
+      "open": 342.7,
+      "high": 343.0,
+      "low": 342.3,
+      "close": 342.9,
+      "volume": 53.325,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:35:00",
+      "open": 343.0,
+      "high": 343.7,
+      "low": 342.9,
+      "close": 343.6,
+      "volume": 81.241,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:40:00",
+      "open": 343.6,
+      "high": 343.8,
+      "low": 343.0,
+      "close": 343.4,
+      "volume": 56.364,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:45:00",
+      "open": 343.3,
+      "high": 343.7,
+      "low": 342.5,
+      "close": 342.9,
+      "volume": 55.659,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:50:00",
+      "open": 342.8,
+      "high": 343.3,
+      "low": 342.6,
+      "close": 342.7,
+      "volume": 61.589,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:55:00",
+      "open": 342.6,
+      "high": 343.1,
+      "low": 342.4,
+      "close": 342.5,
+      "volume": 104.965,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:00:00",
+      "open": 342.4,
+      "high": 343.4,
+      "low": 342.3,
+      "close": 343.4,
+      "volume": 87.071,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:05:00",
+      "open": 343.3,
+      "high": 343.4,
+      "low": 341.8,
+      "close": 341.9,
+      "volume": 64.655,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:10:00",
+      "open": 341.9,
+      "high": 342.7,
+      "low": 341.5,
+      "close": 342.5,
+      "volume": 113.05,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:15:00",
+      "open": 342.5,
+      "high": 343.5,
+      "low": 342.5,
+      "close": 343.3,
+      "volume": 197.467,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:20:00",
+      "open": 343.4,
+      "high": 344.0,
+      "low": 343.2,
+      "close": 343.6,
+      "volume": 87.985,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:25:00",
+      "open": 343.5,
+      "high": 343.9,
+      "low": 343.3,
+      "close": 343.5,
+      "volume": 38.255,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:30:00",
+      "open": 343.6,
+      "high": 343.9,
+      "low": 343.1,
+      "close": 343.2,
+      "volume": 63.602,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:35:00",
+      "open": 343.2,
+      "high": 343.2,
+      "low": 342.2,
+      "close": 342.4,
+      "volume": 62.896,
+      "amount": 0
+    }
+  ],
+  "analysis": {
+    "continuity": {
+      "last_prediction": {
+        "open": 352.1961364746094,
+        "high": 352.50030517578125,
+        "low": 352.1946105957031,
+        "close": 352.4941711425781
+      },
+      "first_actual": {
+        "open": 347.1,
+        "high": 347.1,
+        "low": 346.5,
+        "close": 346.5
+      },
+      "gaps": {
+        "open_gap": 5.096136474609352,
+        "high_gap": 5.400305175781227,
+        "low_gap": 5.694610595703125,
+        "close_gap": 5.994171142578125
+      },
+      "gap_percentages": {
+        "open_gap_pct": 1.4682041125351057,
+        "high_gap_pct": 1.5558355447367407,
+        "low_gap_pct": 1.6434662613861832,
+        "close_gap_pct": 1.7299195216675685
+      }
+    }
+  }
+}
+
+
+================================================================================
+FILE: Kronos-master\webui\prediction_results\prediction_20250826_171720.json
+SIZE: 54467
+SHA256: 2967BFBF1066F113010DB2949672957E59A280123403EAF2CA98197148114CAF
+================================================================================
+{
+  "timestamp": "2025-08-26T17:17:20.963944",
+  "file_path": "/Users/charles/Kronos/data/BCH_USDT_USDT-5m-futures.feather",
+  "prediction_type": "Kronos模型预测 (选择的窗口内：前400个数据点预测，后120个数据点对比，时间跨度: 1 days 19:15:00)",
+  "prediction_params": {
+    "lookback": 400,
+    "pred_len": 120,
+    "temperature": 0.7,
+    "top_p": 0.9,
+    "sample_count": 1,
+    "start_date": "2024-09-28T20:16"
+  },
+  "input_data_summary": {
+    "rows": 400,
+    "columns": [
+      "open",
+      "high",
+      "low",
+      "close",
+      "volume"
+    ],
+    "price_range": {
+      "open": {
+        "min": 342.2,
+        "max": 357.7
+      },
+      "high": {
+        "min": 343.9,
+        "max": 358.2
+      },
+      "low": {
+        "min": 341.1,
+        "max": 357.3
+      },
+      "close": {
+        "min": 342.2,
+        "max": 357.7
+      }
+    },
+    "last_values": {
+      "open": 347.2,
+      "high": 347.4,
+      "low": 346.9,
+      "close": 347.1
+    }
+  },
+  "prediction_results": [
+    {
+      "timestamp": "2024-09-30T05:40:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.4941711425781,
+      "volume": 126.87240600585938,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T05:45:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T05:50:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T05:55:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T06:00:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724365234375,
+      "amount": -0.023127049207687378
+    },
+    {
+      "timestamp": "2024-09-30T06:05:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T06:10:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T06:15:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T06:20:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127049207687378
+    },
+    {
+      "timestamp": "2024-09-30T06:25:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T06:30:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.02312707155942917
+    },
+    {
+      "timestamp": "2024-09-30T06:35:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T06:40:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T06:45:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127082735300064
+    },
+    {
+      "timestamp": "2024-09-30T06:50:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T06:55:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127034306526184
+    },
+    {
+      "timestamp": "2024-09-30T07:00:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T07:05:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T07:10:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T07:15:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127058520913124
+    },
+    {
+      "timestamp": "2024-09-30T07:20:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T07:25:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127049207687378
+    },
+    {
+      "timestamp": "2024-09-30T07:30:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312706783413887
+    },
+    {
+      "timestamp": "2024-09-30T07:35:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127082735300064
+    },
+    {
+      "timestamp": "2024-09-30T07:40:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.4941711425781,
+      "volume": 126.8724136352539,
+      "amount": -0.023127034306526184
+    },
+    {
+      "timestamp": "2024-09-30T07:45:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T07:50:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T07:55:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127034306526184
+    },
+    {
+      "timestamp": "2024-09-30T08:00:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.4941711425781,
+      "volume": 126.87242126464844,
+      "amount": -0.023127058520913124
+    },
+    {
+      "timestamp": "2024-09-30T08:05:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T08:10:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.4941711425781,
+      "volume": 126.87242889404297,
+      "amount": -0.023127034306526184
+    },
+    {
+      "timestamp": "2024-09-30T08:15:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T08:20:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127077147364616
+    },
+    {
+      "timestamp": "2024-09-30T08:25:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127082735300064
+    },
+    {
+      "timestamp": "2024-09-30T08:30:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312702313065529
+    },
+    {
+      "timestamp": "2024-09-30T08:35:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T08:40:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T08:45:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.02312707155942917
+    },
+    {
+      "timestamp": "2024-09-30T08:50:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127058520913124
+    },
+    {
+      "timestamp": "2024-09-30T08:55:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127013817429543
+    },
+    {
+      "timestamp": "2024-09-30T09:00:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127082735300064
+    },
+    {
+      "timestamp": "2024-09-30T09:05:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312707155942917
+    },
+    {
+      "timestamp": "2024-09-30T09:10:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127034306526184
+    },
+    {
+      "timestamp": "2024-09-30T09:15:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127049207687378
+    },
+    {
+      "timestamp": "2024-09-30T09:20:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127034306526184
+    },
+    {
+      "timestamp": "2024-09-30T09:25:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T09:30:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T09:35:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127082735300064
+    },
+    {
+      "timestamp": "2024-09-30T09:40:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.02312707155942917
+    },
+    {
+      "timestamp": "2024-09-30T09:45:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T09:50:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T09:55:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T10:00:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127013817429543
+    },
+    {
+      "timestamp": "2024-09-30T10:05:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T10:10:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127038031816483
+    },
+    {
+      "timestamp": "2024-09-30T10:15:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T10:20:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T10:25:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T10:30:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T10:35:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.02312702313065529
+    },
+    {
+      "timestamp": "2024-09-30T10:40:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T10:45:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127028718590736
+    },
+    {
+      "timestamp": "2024-09-30T10:50:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T10:55:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312706783413887
+    },
+    {
+      "timestamp": "2024-09-30T11:00:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127049207687378
+    },
+    {
+      "timestamp": "2024-09-30T11:05:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T11:10:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T11:15:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127034306526184
+    },
+    {
+      "timestamp": "2024-09-30T11:20:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127082735300064
+    },
+    {
+      "timestamp": "2024-09-30T11:25:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T11:30:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T11:35:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T11:40:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.02312707155942917
+    },
+    {
+      "timestamp": "2024-09-30T11:45:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T11:50:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T11:55:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T12:00:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T12:05:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T12:10:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T12:15:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T12:20:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127082735300064
+    },
+    {
+      "timestamp": "2024-09-30T12:25:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T12:30:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127058520913124
+    },
+    {
+      "timestamp": "2024-09-30T12:35:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.02312707155942917
+    },
+    {
+      "timestamp": "2024-09-30T12:40:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T12:45:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T12:50:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.02312709204852581
+    },
+    {
+      "timestamp": "2024-09-30T12:55:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T13:00:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T13:05:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T13:10:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724365234375,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T13:15:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127077147364616
+    },
+    {
+      "timestamp": "2024-09-30T13:20:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T13:25:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.02312704361975193
+    },
+    {
+      "timestamp": "2024-09-30T13:30:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T13:35:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127049207687378
+    },
+    {
+      "timestamp": "2024-09-30T13:40:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T13:45:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127086460590363
+    },
+    {
+      "timestamp": "2024-09-30T13:50:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.02312709204852581
+    },
+    {
+      "timestamp": "2024-09-30T13:55:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.023127034306526184
+    },
+    {
+      "timestamp": "2024-09-30T14:00:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T14:05:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T14:10:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242889404297,
+      "amount": -0.02312707155942917
+    },
+    {
+      "timestamp": "2024-09-30T14:15:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T14:20:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87239837646484,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T14:25:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.02312707155942917
+    },
+    {
+      "timestamp": "2024-09-30T14:30:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T14:35:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T14:40:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127000778913498
+    },
+    {
+      "timestamp": "2024-09-30T14:45:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127034306526184
+    },
+    {
+      "timestamp": "2024-09-30T14:50:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127062246203423
+    },
+    {
+      "timestamp": "2024-09-30T14:55:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127110674977303
+    },
+    {
+      "timestamp": "2024-09-30T15:00:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127058520913124
+    },
+    {
+      "timestamp": "2024-09-30T15:05:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127052932977676
+    },
+    {
+      "timestamp": "2024-09-30T15:10:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127086460590363
+    },
+    {
+      "timestamp": "2024-09-30T15:15:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.8724136352539,
+      "amount": -0.023127082735300064
+    },
+    {
+      "timestamp": "2024-09-30T15:20:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127082735300064
+    },
+    {
+      "timestamp": "2024-09-30T15:25:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.02312709204852581
+    },
+    {
+      "timestamp": "2024-09-30T15:30:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87240600585938,
+      "amount": -0.023127105087041855
+    },
+    {
+      "timestamp": "2024-09-30T15:35:00",
+      "open": 352.1961364746094,
+      "high": 352.50030517578125,
+      "low": 352.1946105957031,
+      "close": 352.494140625,
+      "volume": 126.87242126464844,
+      "amount": -0.023127052932977676
+    }
+  ],
+  "actual_data": [
+    {
+      "timestamp": "2024-09-30T05:40:00",
+      "open": 347.1,
+      "high": 347.1,
+      "low": 346.5,
+      "close": 346.5,
+      "volume": 24.757,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T05:45:00",
+      "open": 346.5,
+      "high": 346.8,
+      "low": 346.1,
+      "close": 346.8,
+      "volume": 39.231,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T05:50:00",
+      "open": 346.9,
+      "high": 347.1,
+      "low": 346.4,
+      "close": 346.6,
+      "volume": 84.317,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T05:55:00",
+      "open": 346.6,
+      "high": 347.5,
+      "low": 346.6,
+      "close": 347.4,
+      "volume": 40.085,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:00:00",
+      "open": 347.5,
+      "high": 348.1,
+      "low": 347.3,
+      "close": 348.1,
+      "volume": 49.382,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:05:00",
+      "open": 348.1,
+      "high": 348.8,
+      "low": 348.0,
+      "close": 348.4,
+      "volume": 249.554,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:10:00",
+      "open": 348.5,
+      "high": 348.6,
+      "low": 348.1,
+      "close": 348.5,
+      "volume": 100.513,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:15:00",
+      "open": 348.5,
+      "high": 348.5,
+      "low": 347.7,
+      "close": 347.7,
+      "volume": 172.294,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:20:00",
+      "open": 347.7,
+      "high": 347.9,
+      "low": 347.4,
+      "close": 347.7,
+      "volume": 44.573,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:25:00",
+      "open": 347.6,
+      "high": 347.6,
+      "low": 346.5,
+      "close": 346.8,
+      "volume": 94.592,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:30:00",
+      "open": 346.8,
+      "high": 347.3,
+      "low": 346.5,
+      "close": 347.3,
+      "volume": 42.307,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:35:00",
+      "open": 347.2,
+      "high": 347.2,
+      "low": 346.6,
+      "close": 346.6,
+      "volume": 43.364,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:40:00",
+      "open": 346.5,
+      "high": 347.5,
+      "low": 346.3,
+      "close": 347.3,
+      "volume": 283.994,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:45:00",
+      "open": 347.2,
+      "high": 347.7,
+      "low": 346.5,
+      "close": 346.8,
+      "volume": 92.217,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:50:00",
+      "open": 346.7,
+      "high": 346.9,
+      "low": 346.3,
+      "close": 346.3,
+      "volume": 71.946,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T06:55:00",
+      "open": 346.3,
+      "high": 346.3,
+      "low": 345.3,
+      "close": 345.3,
+      "volume": 70.692,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:00:00",
+      "open": 345.4,
+      "high": 346.5,
+      "low": 345.4,
+      "close": 346.3,
+      "volume": 90.575,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:05:00",
+      "open": 346.3,
+      "high": 346.6,
+      "low": 346.2,
+      "close": 346.5,
+      "volume": 33.808,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:10:00",
+      "open": 346.5,
+      "high": 348.2,
+      "low": 346.5,
+      "close": 347.8,
+      "volume": 312.591,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:15:00",
+      "open": 347.8,
+      "high": 348.5,
+      "low": 347.3,
+      "close": 348.2,
+      "volume": 150.628,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:20:00",
+      "open": 348.2,
+      "high": 348.5,
+      "low": 347.7,
+      "close": 347.9,
+      "volume": 81.056,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:25:00",
+      "open": 347.9,
+      "high": 348.3,
+      "low": 347.7,
+      "close": 348.2,
+      "volume": 51.535,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:30:00",
+      "open": 348.3,
+      "high": 348.5,
+      "low": 347.9,
+      "close": 348.5,
+      "volume": 85.159,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:35:00",
+      "open": 348.5,
+      "high": 348.5,
+      "low": 347.7,
+      "close": 347.7,
+      "volume": 35.732,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:40:00",
+      "open": 347.8,
+      "high": 348.3,
+      "low": 347.6,
+      "close": 347.9,
+      "volume": 160.164,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:45:00",
+      "open": 347.8,
+      "high": 348.1,
+      "low": 347.6,
+      "close": 348.1,
+      "volume": 52.837,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:50:00",
+      "open": 348.1,
+      "high": 348.3,
+      "low": 347.8,
+      "close": 348.3,
+      "volume": 59.071,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T07:55:00",
+      "open": 348.2,
+      "high": 348.7,
+      "low": 348.1,
+      "close": 348.3,
+      "volume": 44.538,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:00:00",
+      "open": 348.2,
+      "high": 348.6,
+      "low": 347.8,
+      "close": 348.0,
+      "volume": 52.631,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:05:00",
+      "open": 348.0,
+      "high": 348.7,
+      "low": 347.8,
+      "close": 347.8,
+      "volume": 68.688,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:10:00",
+      "open": 347.8,
+      "high": 348.2,
+      "low": 347.4,
+      "close": 348.1,
+      "volume": 171.063,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:15:00",
+      "open": 348.0,
+      "high": 348.2,
+      "low": 347.2,
+      "close": 347.2,
+      "volume": 105.671,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:20:00",
+      "open": 347.3,
+      "high": 347.3,
+      "low": 346.5,
+      "close": 346.7,
+      "volume": 95.508,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:25:00",
+      "open": 346.6,
+      "high": 347.5,
+      "low": 346.6,
+      "close": 347.5,
+      "volume": 111.36,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:30:00",
+      "open": 347.5,
+      "high": 348.4,
+      "low": 347.3,
+      "close": 348.2,
+      "volume": 135.611,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:35:00",
+      "open": 348.2,
+      "high": 348.2,
+      "low": 347.0,
+      "close": 347.5,
+      "volume": 138.266,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:40:00",
+      "open": 347.5,
+      "high": 347.9,
+      "low": 347.2,
+      "close": 347.4,
+      "volume": 161.733,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:45:00",
+      "open": 347.4,
+      "high": 347.8,
+      "low": 346.7,
+      "close": 347.7,
+      "volume": 71.428,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:50:00",
+      "open": 347.8,
+      "high": 348.5,
+      "low": 347.8,
+      "close": 348.1,
+      "volume": 112.982,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T08:55:00",
+      "open": 348.0,
+      "high": 348.5,
+      "low": 348.0,
+      "close": 348.4,
+      "volume": 67.148,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:00:00",
+      "open": 348.3,
+      "high": 348.4,
+      "low": 347.0,
+      "close": 347.9,
+      "volume": 94.591,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:05:00",
+      "open": 347.8,
+      "high": 348.2,
+      "low": 347.0,
+      "close": 347.2,
+      "volume": 204.715,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:10:00",
+      "open": 347.1,
+      "high": 347.7,
+      "low": 346.3,
+      "close": 346.7,
+      "volume": 75.246,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:15:00",
+      "open": 346.7,
+      "high": 347.4,
+      "low": 345.4,
+      "close": 347.3,
+      "volume": 220.904,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:20:00",
+      "open": 347.4,
+      "high": 347.6,
+      "low": 346.6,
+      "close": 347.4,
+      "volume": 145.324,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:25:00",
+      "open": 347.6,
+      "high": 348.1,
+      "low": 347.6,
+      "close": 347.7,
+      "volume": 266.46,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:30:00",
+      "open": 347.7,
+      "high": 348.2,
+      "low": 346.9,
+      "close": 346.9,
+      "volume": 46.065,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:35:00",
+      "open": 346.8,
+      "high": 347.0,
+      "low": 346.2,
+      "close": 346.4,
+      "volume": 115.77,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:40:00",
+      "open": 346.4,
+      "high": 346.4,
+      "low": 345.2,
+      "close": 345.8,
+      "volume": 216.929,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:45:00",
+      "open": 345.9,
+      "high": 346.1,
+      "low": 343.9,
+      "close": 344.6,
+      "volume": 232.092,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:50:00",
+      "open": 344.5,
+      "high": 344.7,
+      "low": 343.8,
+      "close": 344.1,
+      "volume": 141.371,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T09:55:00",
+      "open": 344.1,
+      "high": 344.1,
+      "low": 342.2,
+      "close": 342.2,
+      "volume": 373.429,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:00:00",
+      "open": 342.1,
+      "high": 343.3,
+      "low": 341.6,
+      "close": 342.9,
+      "volume": 249.804,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:05:00",
+      "open": 343.0,
+      "high": 343.6,
+      "low": 340.6,
+      "close": 341.1,
+      "volume": 238.464,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:10:00",
+      "open": 340.9,
+      "high": 341.6,
+      "low": 338.6,
+      "close": 339.6,
+      "volume": 989.306,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:15:00",
+      "open": 339.6,
+      "high": 341.8,
+      "low": 339.2,
+      "close": 341.2,
+      "volume": 472.97,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:20:00",
+      "open": 341.1,
+      "high": 341.7,
+      "low": 340.1,
+      "close": 341.6,
+      "volume": 241.204,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:25:00",
+      "open": 341.7,
+      "high": 342.4,
+      "low": 341.4,
+      "close": 341.9,
+      "volume": 108.239,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:30:00",
+      "open": 341.9,
+      "high": 342.0,
+      "low": 341.0,
+      "close": 341.2,
+      "volume": 41.487,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:35:00",
+      "open": 341.2,
+      "high": 341.6,
+      "low": 340.8,
+      "close": 341.1,
+      "volume": 80.8,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:40:00",
+      "open": 341.1,
+      "high": 341.5,
+      "low": 340.9,
+      "close": 341.2,
+      "volume": 23.351,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:45:00",
+      "open": 341.1,
+      "high": 341.8,
+      "low": 340.5,
+      "close": 341.8,
+      "volume": 253.881,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:50:00",
+      "open": 341.6,
+      "high": 342.6,
+      "low": 341.4,
+      "close": 341.6,
+      "volume": 265.534,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T10:55:00",
+      "open": 341.5,
+      "high": 342.6,
+      "low": 341.5,
+      "close": 342.6,
+      "volume": 260.872,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:00:00",
+      "open": 342.6,
+      "high": 342.8,
+      "low": 341.9,
+      "close": 342.2,
+      "volume": 199.335,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:05:00",
+      "open": 342.1,
+      "high": 342.8,
+      "low": 341.2,
+      "close": 342.7,
+      "volume": 129.256,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:10:00",
+      "open": 342.7,
+      "high": 343.3,
+      "low": 342.2,
+      "close": 343.3,
+      "volume": 90.602,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:15:00",
+      "open": 343.1,
+      "high": 343.5,
+      "low": 342.9,
+      "close": 343.5,
+      "volume": 98.124,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:20:00",
+      "open": 343.5,
+      "high": 343.5,
+      "low": 342.7,
+      "close": 343.2,
+      "volume": 298.909,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:25:00",
+      "open": 343.2,
+      "high": 343.9,
+      "low": 343.1,
+      "close": 343.9,
+      "volume": 345.98,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:30:00",
+      "open": 344.0,
+      "high": 344.3,
+      "low": 343.4,
+      "close": 344.0,
+      "volume": 94.481,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:35:00",
+      "open": 344.0,
+      "high": 344.1,
+      "low": 343.3,
+      "close": 343.7,
+      "volume": 61.813,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:40:00",
+      "open": 343.5,
+      "high": 343.7,
+      "low": 343.2,
+      "close": 343.6,
+      "volume": 55.894,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:45:00",
+      "open": 343.5,
+      "high": 343.8,
+      "low": 342.5,
+      "close": 342.5,
+      "volume": 224.42,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:50:00",
+      "open": 342.7,
+      "high": 343.1,
+      "low": 342.5,
+      "close": 343.1,
+      "volume": 95.252,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T11:55:00",
+      "open": 343.0,
+      "high": 344.5,
+      "low": 343.0,
+      "close": 343.9,
+      "volume": 601.379,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:00:00",
+      "open": 344.0,
+      "high": 344.4,
+      "low": 343.5,
+      "close": 344.1,
+      "volume": 71.782,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:05:00",
+      "open": 344.1,
+      "high": 344.4,
+      "low": 343.7,
+      "close": 344.4,
+      "volume": 48.444,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:10:00",
+      "open": 344.4,
+      "high": 344.5,
+      "low": 343.7,
+      "close": 344.4,
+      "volume": 70.129,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:15:00",
+      "open": 344.4,
+      "high": 344.5,
+      "low": 343.7,
+      "close": 343.8,
+      "volume": 40.088,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:20:00",
+      "open": 343.8,
+      "high": 344.3,
+      "low": 343.7,
+      "close": 344.0,
+      "volume": 32.27,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:25:00",
+      "open": 344.0,
+      "high": 344.1,
+      "low": 343.6,
+      "close": 343.9,
+      "volume": 74.202,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:30:00",
+      "open": 343.8,
+      "high": 344.4,
+      "low": 343.5,
+      "close": 343.9,
+      "volume": 127.508,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:35:00",
+      "open": 343.8,
+      "high": 344.4,
+      "low": 343.6,
+      "close": 344.1,
+      "volume": 173.166,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:40:00",
+      "open": 344.1,
+      "high": 344.1,
+      "low": 343.3,
+      "close": 343.3,
+      "volume": 74.342,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:45:00",
+      "open": 343.4,
+      "high": 344.4,
+      "low": 343.4,
+      "close": 344.2,
+      "volume": 78.02,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:50:00",
+      "open": 344.5,
+      "high": 345.4,
+      "low": 344.4,
+      "close": 345.2,
+      "volume": 187.004,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T12:55:00",
+      "open": 345.1,
+      "high": 345.3,
+      "low": 344.8,
+      "close": 345.2,
+      "volume": 142.948,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:00:00",
+      "open": 345.1,
+      "high": 346.0,
+      "low": 344.9,
+      "close": 345.6,
+      "volume": 104.205,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:05:00",
+      "open": 345.6,
+      "high": 345.7,
+      "low": 344.8,
+      "close": 345.4,
+      "volume": 97.587,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:10:00",
+      "open": 345.4,
+      "high": 345.8,
+      "low": 345.2,
+      "close": 345.7,
+      "volume": 74.658,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:15:00",
+      "open": 345.7,
+      "high": 346.0,
+      "low": 345.2,
+      "close": 345.5,
+      "volume": 141.931,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:20:00",
+      "open": 345.7,
+      "high": 345.9,
+      "low": 345.2,
+      "close": 345.5,
+      "volume": 77.217,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:25:00",
+      "open": 345.5,
+      "high": 345.6,
+      "low": 344.6,
+      "close": 344.8,
+      "volume": 65.549,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:30:00",
+      "open": 344.7,
+      "high": 345.6,
+      "low": 344.5,
+      "close": 345.6,
+      "volume": 38.706,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:35:00",
+      "open": 345.6,
+      "high": 346.0,
+      "low": 345.0,
+      "close": 345.0,
+      "volume": 44.248,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:40:00",
+      "open": 345.1,
+      "high": 345.1,
+      "low": 344.2,
+      "close": 345.0,
+      "volume": 228.234,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:45:00",
+      "open": 345.0,
+      "high": 345.5,
+      "low": 344.8,
+      "close": 344.9,
+      "volume": 43.917,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:50:00",
+      "open": 344.9,
+      "high": 345.1,
+      "low": 344.2,
+      "close": 344.3,
+      "volume": 90.842,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T13:55:00",
+      "open": 344.2,
+      "high": 344.4,
+      "low": 343.6,
+      "close": 343.6,
+      "volume": 35.045,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:00:00",
+      "open": 343.6,
+      "high": 344.3,
+      "low": 342.2,
+      "close": 342.5,
+      "volume": 170.414,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:05:00",
+      "open": 342.4,
+      "high": 342.8,
+      "low": 341.3,
+      "close": 342.2,
+      "volume": 475.667,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:10:00",
+      "open": 342.2,
+      "high": 342.9,
+      "low": 341.8,
+      "close": 342.6,
+      "volume": 49.75,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:15:00",
+      "open": 342.6,
+      "high": 342.8,
+      "low": 341.5,
+      "close": 341.5,
+      "volume": 205.455,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:20:00",
+      "open": 341.6,
+      "high": 342.3,
+      "low": 341.4,
+      "close": 341.6,
+      "volume": 114.635,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:25:00",
+      "open": 341.6,
+      "high": 342.8,
+      "low": 341.5,
+      "close": 342.7,
+      "volume": 233.185,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:30:00",
+      "open": 342.7,
+      "high": 343.0,
+      "low": 342.3,
+      "close": 342.9,
+      "volume": 53.325,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:35:00",
+      "open": 343.0,
+      "high": 343.7,
+      "low": 342.9,
+      "close": 343.6,
+      "volume": 81.241,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:40:00",
+      "open": 343.6,
+      "high": 343.8,
+      "low": 343.0,
+      "close": 343.4,
+      "volume": 56.364,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:45:00",
+      "open": 343.3,
+      "high": 343.7,
+      "low": 342.5,
+      "close": 342.9,
+      "volume": 55.659,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:50:00",
+      "open": 342.8,
+      "high": 343.3,
+      "low": 342.6,
+      "close": 342.7,
+      "volume": 61.589,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T14:55:00",
+      "open": 342.6,
+      "high": 343.1,
+      "low": 342.4,
+      "close": 342.5,
+      "volume": 104.965,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:00:00",
+      "open": 342.4,
+      "high": 343.4,
+      "low": 342.3,
+      "close": 343.4,
+      "volume": 87.071,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:05:00",
+      "open": 343.3,
+      "high": 343.4,
+      "low": 341.8,
+      "close": 341.9,
+      "volume": 64.655,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:10:00",
+      "open": 341.9,
+      "high": 342.7,
+      "low": 341.5,
+      "close": 342.5,
+      "volume": 113.05,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:15:00",
+      "open": 342.5,
+      "high": 343.5,
+      "low": 342.5,
+      "close": 343.3,
+      "volume": 197.467,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:20:00",
+      "open": 343.4,
+      "high": 344.0,
+      "low": 343.2,
+      "close": 343.6,
+      "volume": 87.985,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:25:00",
+      "open": 343.5,
+      "high": 343.9,
+      "low": 343.3,
+      "close": 343.5,
+      "volume": 38.255,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:30:00",
+      "open": 343.6,
+      "high": 343.9,
+      "low": 343.1,
+      "close": 343.2,
+      "volume": 63.602,
+      "amount": 0
+    },
+    {
+      "timestamp": "2024-09-30T15:35:00",
+      "open": 343.2,
+      "high": 343.2,
+      "low": 342.2,
+      "close": 342.4,
+      "volume": 62.896,
+      "amount": 0
+    }
+  ],
+  "analysis": {
+    "continuity": {
+      "last_prediction": {
+        "open": 352.1961364746094,
+        "high": 352.50030517578125,
+        "low": 352.1946105957031,
+        "close": 352.4941711425781
+      },
+      "first_actual": {
+        "open": 347.1,
+        "high": 347.1,
+        "low": 346.5,
+        "close": 346.5
+      },
+      "gaps": {
+        "open_gap": 5.096136474609352,
+        "high_gap": 5.400305175781227,
+        "low_gap": 5.694610595703125,
+        "close_gap": 5.994171142578125
+      },
+      "gap_percentages": {
+        "open_gap_pct": 1.4682041125351057,
+        "high_gap_pct": 1.5558355447367407,
+        "low_gap_pct": 1.6434662613861832,
+        "close_gap_pct": 1.7299195216675685
+      }
+    }
+  }
+}
