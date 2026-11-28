@@ -1,12234 +1,1001 @@
 
 
 ================================================================================
-FILE: advanced_machines.py
-SIZE: 3143
-SHA256: 3EB025CCE82D2F79037402D0FF5C903A16C1565876F8685B74D200FA925DE686
-================================================================================
-# advanced_machines.py
-import numpy as np
-import pandas as pd
-import urllib.request
-import json
-from hmmlearn import hmm
-
-# ۱. ماشین HMM (تشخیص رژیم بازار)
-def detect_market_regime(returns):
-    if len(returns) < 50:
-        return "unknown"
-    
-    # آموزش مدل با ۳ حالت (صعودی، نزولی، رِنج)
-    model = hmm.GaussianHMM(n_components=3, covariance_type="full", n_iter=100)
-    model.fit(returns.reshape(-1, 1))
-    hidden_states = model.predict(returns.reshape(-1, 1))
-    
-    # تحلیل حالت آخر
-    last_state = hidden_states[-1]
-    means = model.means_.flatten()
-    
-    # پیدا کردن کدام حالت صعودی، نزولی یا رِنج است
-    bull_state = np.argmax(means)
-    bear_state = np.argmin(means)
-    
-    if last_state == bull_state:
-        return "trending_bullish"
-    elif last_state == bear_state:
-        return "trending_bearish"
-    else:
-        return "choppy_range"
-
-# ۲. ماشین همبستگی متقاطع (Cross-Asset)
-def get_cross_asset_correlation(symbol="BTCUSDT"):
-    try:
-        # دریافت داده ETH
-        url_eth = "https://fapi.binance.com/fapi/v1/klines?symbol=ETHUSDT&interval=15m&limit=50"
-        req = urllib.request.Request(url_eth, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=5) as r:
-            eth_data = json.loads(r.read().decode())
-            eth_closes = [float(k[4]) for k in eth_data]
-            
-        # دریافت داده BTC
-        url_btc = f"https://fapi.binance.com/fapi/v1/klines?symbol={symbol}&interval=15m&limit=50"
-        req = urllib.request.Request(url_btc, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=5) as r:
-            btc_data = json.loads(r.read().decode())
-            btc_closes = [float(k[4]) for k in btc_data]
-            
-        # محاسبه همبستگی
-        if len(eth_closes) == len(btc_closes):
-            corr = np.corrcoef(eth_closes, btc_closes)[0, 1]
-            return float(corr)
-    except Exception as e:
-        print(f"Error in correlation: {e}")
-    return 0.0
-
-# ۳. ماشین اوردربوک عمیق (Order Book Imbalance)
-def get_order_book_imbalance(symbol="BTCUSDT"):
-    try:
-        url = f"https://fapi.binance.com/fapi/v1/depth?symbol={symbol}&limit=10"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=5) as r:
-            data = json.loads(r.read().decode())
-            
-        bids_vol = sum(float(b[1]) for b in data['bids'])
-        asks_vol = sum(float(a[1]) for a in data['asks'])
-        
-        total_vol = bids_vol + asks_vol
-        if total_vol == 0:
-            return 0.0
-            
-        # اگر مثبت باشد، فشار خرید است. اگر منفی باشد، فشار فروش.
-        imbalance = (bids_vol - asks_vol) / total_vol
-        return float(imbalance)
-    except Exception as e:
-        print(f"Error in order book: {e}")
-    return 0.0
-
-
-================================================================================
-FILE: analysis\models\logit_15m.json
-SIZE: 1229
-SHA256: 2FE8C2C9DD1132D3C2516FD3491D0B37754A38A6FDFF8CB5468BF858A5FA6C45
-================================================================================
-{"type": "logit_v3", "tf": "15m", "w": [0.29838601805875464, -0.25126469092047327, -0.18855953715434023, -0.0636695143656491, -1.332361506283189, 0.10651325440050523, 0.2718471290604002, 0.311887294615737, 0.8009624383731326, 1.5014705890932523, -0.08089396727384708, 0.15441075728637144, -2.0730224065179774, -2.2820426985928086, -0.3080224212007807, -0.016944459453887627, -0.16178096891807037, 0.28974698532110654, -0.16549414510289126], "b": 0.6778096173241228, "features": ["r1", "r3", "r8", "r20", "rng", "vr", "body", "ema_spread", "ema200_dist", "rsi", "macd_norm", "macd_trend", "bb_pos", "bb_width", "atr_norm", "upper_wick", "lower_wick", "body_ratio", "clv"], "metrics": {"rf_train_acc": 0.7335448118603777, "rf_test_acc": 0.5261296477267439, "n": 322334, "importances": [0.054827883675715845, 0.07692182339360534, 0.058972353580078796, 0.051991469437178896, 0.04802231187188851, 0.05494455772290722, 0.053667310956183045, 0.04963157153656788, 0.052384487280341445, 0.05945427585839117, 0.05180266616290309, 0.0023141436367576456, 0.06489369727473057, 0.04817251254731139, 0.04800522193507275, 0.05333200972742471, 0.052785387516749833, 0.04889473790912695, 0.06898157797706499], "logit_test_acc": 0.519940434640979}}
-
-
-================================================================================
-FILE: analysis\models\logit_1d.json
-SIZE: 1222
-SHA256: 483381A368A5D120B2363BBCCB08949A57DB2E103028DEB7B63628E8D6390776
-================================================================================
-{"type": "logit_v3", "tf": "1d", "w": [-0.5095620633756537, 1.7990090127526066, -0.43027911546115616, -1.9388449160036425, 0.004043957373301501, 0.9258982814930874, -0.5812230363937388, 1.2491075097129039, -0.2684952847634081, -0.3605229809481619, -0.42342941117564453, -0.09639959057877055, 0.8206100366971687, -1.090695122298017, -1.4352757960715479, 0.07838526581428457, 0.9046479257921605, 0.37494039057362555, -0.40023362158196363], "b": -1.3291513980550804, "features": ["r1", "r3", "r8", "r20", "rng", "vr", "body", "ema_spread", "ema200_dist", "rsi", "macd_norm", "macd_trend", "bb_pos", "bb_width", "atr_norm", "upper_wick", "lower_wick", "body_ratio", "clv"], "metrics": {"rf_train_acc": 0.9119273301737757, "rf_test_acc": 0.5007898894154819, "n": 3165, "importances": [0.051015298312643016, 0.05326850718359942, 0.05330194538989301, 0.0541730102439476, 0.05556719104540118, 0.05839895929389593, 0.05818934031766203, 0.05795221844664977, 0.05480298387848007, 0.05175352028749021, 0.052273533960096284, 0.003362182551043613, 0.054104050322536686, 0.05381510027070209, 0.05735207601235741, 0.06913457902902949, 0.049773664341712764, 0.04705252561252864, 0.06470931350033098], "logit_test_acc": 0.4802527646129542}}
-
-
-================================================================================
-FILE: analysis\models\logit_1h.json
-SIZE: 1228
-SHA256: B76D0F67DBCF9B2D12D7F34D1DBA424D612BBF81FC7A4FEDCE043FC0CF27FB51
-================================================================================
-{"type": "logit_v3", "tf": "1h", "w": [0.3877834853300228, 1.4849982873970116, 0.6959029853035599, 0.11569642217158212, 1.0895755665551552, 0.03996371118146678, 0.36508019224651306, -0.44233492261381224, -1.2421857699059373, -0.2894423221763153, -0.010259191422770975, -0.03400066357950574, -0.9657947563220707, 0.47318485673265476, 0.3114649021907668, 0.0605393705563739, 0.16549860835212016, -0.3924147722824214, -0.09734821511096858], "b": 0.22678033463396033, "features": ["r1", "r3", "r8", "r20", "rng", "vr", "body", "ema_spread", "ema200_dist", "rsi", "macd_norm", "macd_trend", "bb_pos", "bb_width", "atr_norm", "upper_wick", "lower_wick", "body_ratio", "clv"], "metrics": {"rf_train_acc": 0.8000372919806703, "rf_test_acc": 0.5251087632069609, "n": 80447, "importances": [0.059033444646234584, 0.07425420093452519, 0.05787917765506822, 0.05141644436826168, 0.049136421444212396, 0.05498295008988868, 0.05690211156473047, 0.050553141015267984, 0.05254952493718964, 0.052443436453295716, 0.051698075589207144, 0.0021821161754504983, 0.05727168025569972, 0.05025535683135932, 0.048904738397295165, 0.054966898034182136, 0.05233646585987288, 0.05287046928875856, 0.07036334645949999], "logit_test_acc": 0.5120571783716594}}
-
-
-================================================================================
-FILE: analysis\models\logit_1m.json
-SIZE: 1231
-SHA256: 1973BD4889823C5839012425138CBAC0756F8DB06B79467994FDD885C8034321
-================================================================================
-{"type": "logit_v3", "tf": "1m", "w": [0.050235481619656304, -0.06290081825862959, -0.1285239836944558, 0.06764319645488827, 0.09965653554413012, -0.5933731396046792, 0.05008350852573277, 0.10702046583299381, 0.3067477961624494, -0.9119578315896972, -0.01324728197774533, 0.022360871337359464, -0.3606144815555919, 0.23545247657675963, 0.038667746071040246, -0.0061318147347577045, 0.012138696022180028, 0.20114419378063414, 0.255366001107285], "b": 0.20044098845871072, "features": ["r1", "r3", "r8", "r20", "rng", "vr", "body", "ema_spread", "ema200_dist", "rsi", "macd_norm", "macd_trend", "bb_pos", "bb_width", "atr_norm", "upper_wick", "lower_wick", "body_ratio", "clv"], "metrics": {"rf_train_acc": 0.6265406867862986, "rf_test_acc": 0.5342382429784455, "n": 1224799, "importances": [0.060568786563397106, 0.0556544229655652, 0.051563070818441484, 0.05154691584504949, 0.06585205819812907, 0.051845681127003, 0.060704782692762194, 0.05215759368684453, 0.054051822100429865, 0.05374849472132647, 0.04949946184756391, 0.0016906330076154469, 0.051831565099121596, 0.056715543583871, 0.08845443565463976, 0.043341389316985585, 0.05080833274011124, 0.04578531769212093, 0.05417969233902216], "logit_test_acc": 0.5177580013063358}}
-
-
-================================================================================
-FILE: analysis\models\logit_30m.json
-SIZE: 1231
-SHA256: 7643A1C6E4416A42FD39293F2D59A495EE28EEA8C8115A0AC4BC9FC543E7E806
-================================================================================
-{"type": "logit_v3", "tf": "30m", "w": [-0.06899145762537193, -0.45460019128356044, 0.3832290765240045, -0.16064795804971502, -0.6345559341098527, 0.14600109943273426, -0.08394440032229754, 0.7347085376716657, 0.9971745439948083, -2.447285460904094, -0.019164937404286316, 0.011076229269292777, 0.8828861283585357, -0.8701140039636173, -0.11858008214776761, -0.0009482633114406408, -0.16642432740029126, -0.258056013323137, -0.45079370425935106], "b": -0.32495989540894266, "features": ["r1", "r3", "r8", "r20", "rng", "vr", "body", "ema_spread", "ema200_dist", "rsi", "macd_norm", "macd_trend", "bb_pos", "bb_width", "atr_norm", "upper_wick", "lower_wick", "body_ratio", "clv"], "metrics": {"rf_train_acc": 0.774189042371566, "rf_test_acc": 0.5227999379171193, "n": 161075, "importances": [0.05994398276201952, 0.07224709222987143, 0.05469205695041726, 0.05109877563444087, 0.04918302344574798, 0.05589760480425594, 0.0632952501740233, 0.04933075529427937, 0.05324037602847098, 0.054871039844567024, 0.05190179328730411, 0.0020681659282796015, 0.05902843128072042, 0.049673194142355624, 0.0493403849799236, 0.05418896893819777, 0.052733586820524224, 0.05305445005276527, 0.0642110674018357], "logit_test_acc": 0.5222101505509855}}
-
-
-================================================================================
-FILE: analysis\models\logit_3m.json
-SIZE: 1239
-SHA256: 651B0B48F4AE5C008D683AB3D71A798E8929A5DD211A2ABA7E14B23B7AF1496C
-================================================================================
-{"type": "logit_v3", "tf": "3m", "w": [-0.1325654887608259, -0.039206400707820686, 0.022401553810198586, -0.02924974190653083, -0.061165208437088156, -0.5391099859073836, -0.13247603124447765, 0.04773273687543283, 0.10580303369452682, -1.1408580052639203, -0.0026201968999006483, 0.11324108647769418, 0.5282831174012874, 0.04771076505497314, 0.017611717969009524, -0.021312917737250994, 0.02941285016131725, -0.7817450290535303, -0.36280180494191316], "b": 0.40803972416920986, "features": ["r1", "r3", "r8", "r20", "rng", "vr", "body", "ema_spread", "ema200_dist", "rsi", "macd_norm", "macd_trend", "bb_pos", "bb_width", "atr_norm", "upper_wick", "lower_wick", "body_ratio", "clv"], "metrics": {"rf_train_acc": 0.7322437239272389, "rf_test_acc": 0.5150071462601239, "n": 419799, "importances": [0.050941678774337244, 0.06308665848311405, 0.05906035109086795, 0.05680639027332769, 0.05651875386627267, 0.05874340931783529, 0.051393231812346146, 0.05676500782554584, 0.05851474430482367, 0.06135699495560806, 0.0562303529379923, 0.0016903838390895632, 0.059287589723950374, 0.05585620439084015, 0.05963138237406711, 0.04656739928781457, 0.04692629743421789, 0.051888397588451644, 0.04873477171949778], "logit_test_acc": 0.5077298713673177}}
-
-
-================================================================================
-FILE: analysis\models\logit_4h.json
-SIZE: 1221
-SHA256: CAB386AC39F074BD0FFE0FC2A1FFCE1B6889808A2C8EFD5B40B5D05F0D007885
-================================================================================
-{"type": "logit_v3", "tf": "4h", "w": [-0.028972611704650715, 0.23790427608952874, -1.8513778863801298, 0.9211612567179108, 1.8392740542310282, 0.9613388207449121, -0.030058732765765005, -0.2590267457347516, -1.2821109050349646, 1.181281863966196, -0.043455075479220076, 0.3498487877105043, -1.2702014945622593, 1.0891454385614043, 0.5914336144902793, 0.336228666708559, 0.016834302333072516, 0.482677231830825, -0.9104360142277365], "b": -0.44512484028469235, "features": ["r1", "r3", "r8", "r20", "rng", "vr", "body", "ema_spread", "ema200_dist", "rsi", "macd_norm", "macd_trend", "bb_pos", "bb_width", "atr_norm", "upper_wick", "lower_wick", "body_ratio", "clv"], "metrics": {"rf_train_acc": 0.8414367060884801, "rf_test_acc": 0.5320320320320321, "n": 19977, "importances": [0.06218382171879394, 0.06008353327404314, 0.054659563628855636, 0.05132893451281854, 0.050677392767307164, 0.05313355686614484, 0.05873458283697123, 0.05285919779058326, 0.05394076252368195, 0.050152943965649614, 0.052856521760573025, 0.0023119319742177656, 0.0579429608540738, 0.05140346826201339, 0.05196761087022114, 0.05520261904568011, 0.054524061224769216, 0.05111994164642209, 0.0749165944771801], "logit_test_acc": 0.5267767767767768}}
-
-
-================================================================================
-FILE: analysis\models\logit_5m.json
-SIZE: 1229
-SHA256: 23ACD2D83C6E5B7FFCA03058412B1A24B599643BD8F5FC9F34877EF159059CCA
-================================================================================
-{"type": "logit_v3", "tf": "5m", "w": [-0.08328357379862608, -0.2335207139104659, -0.16736538309311666, 0.04075539156366846, 0.10799428185838204, -0.30341702385603236, -0.08382480194827668, 0.03200833869004854, -0.03788632273485835, 1.8925502323179717, -0.01537513620700166, -0.12026553864282459, -1.2825944672296803, 0.17158741852004683, 0.0237898741566217, -0.02230895665676222, 0.09149004472815452, 0.7120051919653968, 0.1674051718208297], "b": 0.6175303230516378, "features": ["r1", "r3", "r8", "r20", "rng", "vr", "body", "ema_spread", "ema200_dist", "rsi", "macd_norm", "macd_trend", "bb_pos", "bb_width", "atr_norm", "upper_wick", "lower_wick", "body_ratio", "clv"], "metrics": {"rf_train_acc": 0.7267917067404321, "rf_test_acc": 0.5159480705097665, "n": 419799, "importances": [0.0502255252687428, 0.061286029220474394, 0.0628088439745921, 0.056904401967356855, 0.05263242495545831, 0.05572342320613871, 0.050972519711346476, 0.05519158305574411, 0.05796883552149061, 0.06741642946799899, 0.054958442964269334, 0.002307415903312738, 0.06741729185246693, 0.05225007174646247, 0.054923487126705646, 0.047932175832729816, 0.04803320861029067, 0.05171426159661597, 0.04933362801780303], "logit_test_acc": 0.4975107193901858}}
-
-
-================================================================================
-FILE: backtest_ohlc_15m.py
-SIZE: 13549
-SHA256: 44797DB7C41E201C6ABAC80957605D4388CCCFC60237C0C71E45F1FBA12670E1
-================================================================================
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""Leakage-aware OHLC walk-forward evaluator for 15-minute crypto candles.
-
-Input: CSV, Parquet, JSONL or JSON. Required: timestamp/time/t, OHLC; volume and
-symbol are optional. A file may contain one symbol or a `symbol` column.
-"""
-from __future__ import annotations
-import argparse, json, math, sys, time
-from dataclasses import asdict, dataclass
-from pathlib import Path
-from typing import Any
-import numpy as np
-import pandas as pd
-
-TF_SECONDS = 900
-PRICE_FIELDS = ("open", "high", "low", "close")
-REQUIRED_FIELDS = ("timestamp",) + PRICE_FIELDS
-
-@dataclass
-class ForecastRecord:
-    symbol: str
-    origin_timestamp: int
-    target_timestamp: int
-    horizon_step: int
-    field: str
-    predicted: float
-    actual: float
-    origin_close: float
-    model: str
-
-def _timestamp_seconds(series: pd.Series) -> pd.Series:
-    if pd.api.types.is_numeric_dtype(series):
-        vals = pd.to_numeric(series, errors="coerce")
-        median = vals.dropna().abs().median() if vals.notna().any() else 0
-        if median > 1e11:
-            vals = vals / 1000.0
-        return vals.round().astype("Int64")
-    dt = pd.to_datetime(series, utc=True, errors="coerce")
-    return (dt.astype("int64") // 10**9).where(dt.notna(), pd.NA).astype("Int64")
-
-def load_frame(path: Path) -> pd.DataFrame:
-    suffix = path.suffix.lower()
-    if suffix == ".csv": frame = pd.read_csv(path)
-    elif suffix in (".parquet", ".pq"): frame = pd.read_parquet(path)
-    elif suffix in (".jsonl", ".ndjson"): frame = pd.read_json(path, lines=True)
-    elif suffix == ".json": frame = pd.read_json(path)
-    else: raise ValueError(f"Unsupported input format: {path}")
-    aliases = {"time":"timestamp", "t":"timestamp", "ts":"timestamp", "o":"open", "h":"high", "l":"low", "c":"close", "v":"volume"}
-    frame = frame.rename(columns={c: aliases.get(str(c).lower(), str(c).lower()) for c in frame.columns})
-    missing = [c for c in REQUIRED_FIELDS if c not in frame.columns]
-    if missing: raise ValueError(f"{path}: missing columns {missing}")
-    frame["timestamp"] = _timestamp_seconds(frame["timestamp"])
-    for col in (*PRICE_FIELDS, "volume"):
-        if col not in frame.columns: frame[col] = 0.0 if col == "volume" else np.nan
-        frame[col] = pd.to_numeric(frame[col], errors="coerce")
-    frame["volume"] = frame["volume"].where(np.isfinite(frame["volume"]) & (frame["volume"] >= 0), 0.0)
-    if "symbol" not in frame.columns: frame["symbol"] = path.stem.split("_")[0].upper()
-    frame = frame.dropna(subset=["timestamp", *PRICE_FIELDS]).copy()
-    frame["timestamp"] = frame["timestamp"].astype("int64")
-    return frame[["symbol", "timestamp", *PRICE_FIELDS, "volume"]]
-
-def validate_and_prepare(frame: pd.DataFrame, symbol: str):
-    x = frame[frame["symbol"].astype(str).str.upper() == symbol.upper()].copy()
-    x = x.sort_values("timestamp", kind="stable")
-    duplicates = int(x["timestamp"].duplicated(keep="last").sum())
-    x = x.drop_duplicates("timestamp", keep="last").reset_index(drop=True)
-    a = x[list(PRICE_FIELDS)].to_numpy(dtype=float)
-    finite = np.isfinite(a).all(axis=1)
-    positive = (a > 0).all(axis=1)
-    high_ok = x.high.to_numpy() >= np.maximum(x.open.to_numpy(), x.close.to_numpy())
-    low_ok = x.low.to_numpy() <= np.minimum(x.open.to_numpy(), x.close.to_numpy())
-    valid = finite & positive & high_ok & low_ok & (x.high.to_numpy() >= x.low.to_numpy())
-    invalid = int((~valid).sum())
-    x = x.loc[valid].reset_index(drop=True)
-    ts = x.timestamp.to_numpy(dtype=np.int64)
-    diffs = np.diff(ts)
-    diagnostics = {"rows_after_cleaning": int(len(x)), "duplicate_timestamps_removed": duplicates,
-                   "invalid_ohlc_rows_removed": invalid,
-                   "non_15m_intervals": int(np.sum(diffs != TF_SECONDS)) if len(diffs) else 0,
-                   "strictly_increasing": bool(not np.any(diffs <= 0))}
-    return x, diagnostics
-
-class PersistencePredictor:
-    """Naive reference model: predicts every future OHLC field at last known close."""
-    name = "persistence_last_close"
-    def predict(self, history: pd.DataFrame, horizon: int) -> pd.DataFrame:
-        c = float(history.close.iloc[-1])
-        return pd.DataFrame([{k:c for k in PRICE_FIELDS} for _ in range(horizon)])
-
-class KronosPredictorAdapter:
-    name = "kronos-small"
-    def __init__(self, device="cpu", model_name="NeoQuasar/Kronos-small", tokenizer_name="NeoQuasar/Kronos-Tokenizer-base"):
-        import torch
-        from model import Kronos, KronosPredictor, KronosTokenizer
-        self.torch = torch
-        tokenizer = KronosTokenizer.from_pretrained(tokenizer_name)
-        model = Kronos.from_pretrained(model_name)
-        self.predictor = KronosPredictor(model, tokenizer, device=device, max_context=512)
-    def predict(self, history: pd.DataFrame, horizon: int) -> pd.DataFrame:
-        hist = history.tail(512).copy()
-        x_ts = pd.to_datetime(hist.timestamp, unit="s", utc=True).dt.tz_localize(None)
-        last_ts = int(hist.timestamp.iloc[-1])
-        y_ts = pd.Series(pd.to_datetime([last_ts + TF_SECONDS*i for i in range(1,horizon+1)], unit="s", utc=True).tz_localize(None))
-        model_input = hist[list(PRICE_FIELDS)+["volume"]].copy()
-        model_input["volume"] = model_input.volume.fillna(0.0)
-        with self.torch.inference_mode():
-            pred = self.predictor.predict(df=model_input, x_timestamp=pd.Series(x_ts), y_timestamp=y_ts,
-                pred_len=horizon, T=1.0, top_p=0.9, sample_count=1, verbose=False)
-        return pred[list(PRICE_FIELDS)].reset_index(drop=True)
-
-def _metric_pack(actual, predicted, scale):
-    err = predicted - actual
-    ae = np.abs(err)
-    return {"samples":int(len(err)), "mae":float(np.mean(ae)),
-            "rmse":float(np.sqrt(np.mean(err**2))),
-            "mae_pct_of_origin_close":float(np.mean(ae)/max(scale,1e-12)*100),
-            "smape_pct":float(np.mean(2*ae/np.maximum(np.abs(actual)+np.abs(predicted),1e-12))*100)}
-
-def _candle_valid(row):
-    o,h,l,c = (float(row[k]) for k in PRICE_FIELDS)
-    return all(math.isfinite(v) and v>0 for v in (o,h,l,c)) and h>=max(o,c) and l<=min(o,c) and h>=l
-
-def evaluate_symbol(frame, symbol, predictor, lookback=256, horizon=1, step=None, max_origins=None, output_dir=None):
-    x, diagnostics = validate_and_prepare(frame, symbol)
-    step = max(horizon, step or horizon)
-    if len(x) < lookback+horizon:
-        return {"ok":False,"symbol":symbol,"reason":"insufficient_data","required_rows":lookback+horizon,**diagnostics}
-    origins = list(range(lookback, len(x)-horizon+1, step))
-    if max_origins and len(origins)>max_origins:
-        ix=np.linspace(0,len(origins)-1,max_origins,dtype=int)
-        origins=[origins[i] for i in sorted(set(ix.tolist()))]
-    records=[]; invalid_predictions=0; windows=0
-    for origin in origins:
-        hist=x.iloc[origin-lookback:origin].copy()
-        hts=hist.timestamp.to_numpy(dtype=np.int64)
-        if len(hts)!=lookback or np.any(np.diff(hts)!=TF_SECONDS): continue
-        # The model is passed strictly pre-origin history; future rows are accessed only afterwards.
-        pred=predictor.predict(hist,horizon)
-        if len(pred)!=horizon or any(c not in pred.columns for c in PRICE_FIELDS):
-            raise ValueError(f"{predictor.name}: expected {horizon} OHLC forecast rows")
-        pred=pred.reset_index(drop=True)
-        future=x.iloc[origin:origin+horizon].copy().reset_index(drop=True)
-        expected_future_ts = np.asarray([int(hist.timestamp.iloc[-1]) + TF_SECONDS * (j + 1) for j in range(horizon)], dtype=np.int64)
-        if not np.array_equal(future.timestamp.to_numpy(dtype=np.int64), expected_future_ts):
-            continue
-        origin_close=float(hist.close.iloc[-1]); origin_ts=int(hist.timestamp.iloc[-1])
-        for j in range(horizon):
-            p=pred.iloc[j]
-            if not _candle_valid(p): invalid_predictions+=1
-            actual=future.iloc[j]
-            for field in PRICE_FIELDS:
-                records.append(ForecastRecord(symbol.upper(),origin_ts,int(actual.timestamp),j+1,field,
-                    float(p[field]),float(actual[field]),origin_close,predictor.name))
-        windows+=1
-    if not records:
-        return {"ok":False,"symbol":symbol,"reason":"no_valid_walk_forward_windows","windows":0,**diagnostics}
-    out=pd.DataFrame(asdict(r) for r in records)
-    if output_dir:
-        output_dir.mkdir(parents=True,exist_ok=True)
-        out.to_csv(output_dir/f"{symbol.upper()}_15m_predictions.csv",index=False)
-    metrics={}
-    for field in PRICE_FIELDS:
-        sub=out[out.field==field]
-        actual_values=sub.actual.to_numpy(float); predicted_values=sub.predicted.to_numpy(float)
-        finite=np.isfinite(actual_values)&np.isfinite(predicted_values)
-        metrics[field]=_metric_pack(actual_values[finite],predicted_values[finite],float(sub.origin_close.median())) if finite.any() else {"samples":0,"mae":None,"rmse":None,"mae_pct_of_origin_close":None,"smape_pct":None}
-    close=out[out.field=="close"]
-    pclose=close.predicted.to_numpy(float); aclose=close.actual.to_numpy(float); origins_close=close.origin_close.to_numpy(float)
-    finite_close=np.isfinite(pclose)&np.isfinite(aclose)&np.isfinite(origins_close)
-    pdirection=np.sign(pclose[finite_close]-origins_close[finite_close])
-    adirection=np.sign(aclose[finite_close]-origins_close[finite_close])
-    nonneutral=(pdirection!=0)&(adirection!=0)
-    return {"ok":True,"symbol":symbol.upper(),"model":predictor.name,"timeframe":"15m","lookback":lookback,
-        "horizon":horizon,"step":step,"windows":windows,"forecast_candles":int(len(close)),
-        "invalid_predicted_candles":invalid_predictions,"invalid_prediction_rate":invalid_predictions/max(windows*horizon,1),
-        "directional_accuracy_close":float(np.mean(pdirection[nonneutral]==adirection[nonneutral])) if nonneutral.any() else None,
-        "direction_samples":int(nonneutral.sum()),"ohlc_metrics":metrics,"data_diagnostics":diagnostics,
-        "prediction_file":f"{symbol.upper()}_15m_predictions.csv" if output_dir else None,
-        "limitations":["Result depends on the supplied historical dataset and model checkpoint.",
-          "Historical walk-forward evaluation is not proof of future profitability.",
-          "Run the persistence baseline on identical symbols, origins and horizon."]}
-
-def discover_inputs(path):
-    if path.is_file(): return [path]
-    allowed={".csv",".parquet",".pq",".jsonl",".ndjson",".json"}
-    return sorted(p for p in path.rglob("*") if p.is_file() and p.suffix.lower() in allowed
-                  and not p.name.endswith("_15m_predictions.csv") and p.name != "summary.json")
-
-def main():
-    ap=argparse.ArgumentParser(description="15m leakage-aware OHLC walk-forward backtest")
-    ap.add_argument("--input",required=True,help="CSV/Parquet/JSONL file or folder")
-    ap.add_argument("--output",default="data/ohlc_backtest_15m")
-    ap.add_argument("--predictor",choices=("kronos","persistence","both"),default="both")
-    ap.add_argument("--device",default="cpu")
-    ap.add_argument("--lookback",type=int,default=256)
-    ap.add_argument("--horizon",type=int,default=1)
-    ap.add_argument("--step",type=int,default=None)
-    ap.add_argument("--max-origins",type=int,default=None)
-    ap.add_argument("--symbols",default="",help="comma-separated symbol filter")
-    a=ap.parse_args(); files=discover_inputs(Path(a.input))
-    if not files: ap.error(f"No supported data files found under {a.input}")
-    frames=[]
-    for f in files:
-        try: frames.append(load_frame(f))
-        except Exception as e: print(f"[WARN] Skipping {f}: {e}",file=sys.stderr)
-    if not frames: print("No readable input files.",file=sys.stderr); return 2
-    data=pd.concat(frames,ignore_index=True)
-    symbols=[s.strip().upper() for s in a.symbols.split(",") if s.strip()]
-    if not symbols: symbols=sorted(data.symbol.dropna().astype(str).str.upper().unique().tolist())
-    predictors=[]
-    initialization_errors=[]
-    if a.predictor in ("persistence","both"): predictors.append(PersistencePredictor())
-    if a.predictor in ("kronos","both"):
-        try:
-            predictors.append(KronosPredictorAdapter(a.device))
-        except Exception as exc:
-            initialization_errors.append({"ok":False,"model":"kronos-small",
-                "error":f"Kronos initialization failed: {type(exc).__name__}: {exc}"})
-            print(initialization_errors[-1]["error"],file=sys.stderr)
-    outdir=Path(a.output); results=list(initialization_errors)
-    for predictor in predictors:
-        for symbol in symbols:
-            started=time.time()
-            try:
-                result=evaluate_symbol(data,symbol,predictor,a.lookback,a.horizon,a.step,a.max_origins,outdir)
-                result["elapsed_seconds"]=round(time.time()-started,3)
-            except Exception as e: result={"ok":False,"symbol":symbol,"model":predictor.name,"error":f"{type(e).__name__}: {e}"}
-            results.append(result); print(json.dumps(result,ensure_ascii=False))
-    report={"schema_version":1,"created_utc":pd.Timestamp.now(tz="UTC").isoformat(),"timeframe":"15m",
-        "predictors":[p.name for p in predictors],"input_files":[str(p) for p in files],"symbols_requested":symbols,"results":results}
-    outdir.mkdir(parents=True,exist_ok=True)
-    (outdir/"summary.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
-    return 0 if any(r.get("ok") for r in results) else 3
-
-if __name__=="__main__": raise SystemExit(main())
-
-
-
-================================================================================
-FILE: bayesian_regime.py
-SIZE: 5025
-SHA256: 3488AF222C666748C882834B2D79FA0326A171D52DE836E96DADDA8EDBB3F37B
-================================================================================
-# bayesian_regime.py
-import numpy as np
-import pandas as pd
-import urllib.request
-import json
-
-# ═══════════════════════════════════════════
-# ۱. تشخیص نقطه تغییر بیزی (Bayesian Change Point Detection)
-# ═══════════════════════════════════════════
-def detect_regime_bayesian(returns, hazard_rate=0.01):
-    """
-    تشخیص نقطه تغییر در بازده‌ها با استفاده از مدل بیزی ساده.
-    hazard_rate: احتمال تغییر رژیم در هر گام (پیش‌فرض ۱٪)
-    
-    Returns:
-        dict: {
-            "regime": "bullish" | "bearish" | "range",
-            "uncertainty": 0.0 - 1.0,
-            "change_probability": 0.0 - 1.0,
-            "run_length": int
-        }
-    """
-    if len(returns) < 20:
-        return {
-            "regime": "unknown",
-            "uncertainty": 1.0,
-            "change_probability": 0.5,
-            "run_length": 0
-        }
-    
-    n = len(returns)
-    
-    # محاسبه میانگین و انحراف معیار متحرک
-    window = min(20, n)
-    recent = returns[-window:]
-    mean_ret = np.mean(recent)
-    std_ret = np.std(recent) + 1e-9
-    
-    # مدل ساده بیزی: احتمال اینکه میانگین بازده در ۵ گام اخیر تغییر کرده باشد
-    if n >= 40:
-        prev_window = returns[-2*window:-window]
-        prev_mean = np.mean(prev_window)
-        prev_std = np.std(prev_window) + 1e-9
-        
-        # محاسبه z-score برای تغییر میانگین
-        z_score = abs(mean_ret - prev_mean) / (np.sqrt(std_ret**2 + prev_std**2) + 1e-9)
-        
-        # احتمال تغییر (با استفاده از تابع لاجستیک)
-        change_prob = 1 / (1 + np.exp(-(z_score - 1.5) * 2))
-    else:
-        change_prob = 0.3
-    
-    # تشخیص رژیم بر اساس میانگین بازده
-    # اگر میانگین بازده مثبت و قابل توجه باشد → صعودی
-    # اگر میانگین بازده منفی و قابل توجه باشد → نزولی
-    # در غیر این صورت → رِنج
-    threshold = 0.0005  # ۰.۰۵٪
-    if mean_ret > threshold and change_prob < 0.6:
-        regime = "bullish"
-    elif mean_ret < -threshold and change_prob < 0.6:
-        regime = "bearish"
-    else:
-        regime = "range"
-    
-    # عدم قطعیت = هرچه تغییر احتمال بیشتر باشد، عدم قطعیت بیشتر است
-    uncertainty = float(change_prob)
-    
-    # طول روند فعلی (تخمینی)
-    run_length = 0
-    for i in range(len(returns) - 1, 0, -1):
-        if (regime == "bullish" and returns[i] > 0) or \
-           (regime == "bearish" and returns[i] < 0) or \
-           (regime == "range" and abs(returns[i]) < threshold):
-            run_length += 1
-        else:
-            break
-    
-    return {
-        "regime": regime,
-        "uncertainty": round(uncertainty, 3),
-        "change_probability": round(change_prob, 3),
-        "run_length": int(run_length)
-    }
-
-# ═══════════════════════════════════════════
-# ۲. دریافت داده و تشخیص رژیم
-# ═══════════════════════════════════════════
-def get_regime_state(symbol="BTCUSDT", interval="15m", limit=100):
-    """دریافت داده و تشخیص رژیم فعلی"""
-    try:
-        url = f"https://fapi.binance.com/fapi/v1/klines?symbol={symbol}&interval={interval}&limit={limit}"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=10) as r:
-            data = json.loads(r.read().decode())
-        
-        closes = np.array([float(k[4]) for k in data])
-        returns = np.diff(np.log(closes))
-        
-        result = detect_regime_bayesian(returns)
-        result["ok"] = True
-        result["price"] = float(closes[-1])
-        result["at"] = int(pd.Timestamp.now().timestamp() * 1000)
-        return result
-    except Exception as e:
-        print(f"❌ Bayesian regime error: {e}", flush=True)
-        return {
-            "ok": False,
-            "regime": "unknown",
-            "uncertainty": 1.0,
-            "error": str(e)
-        }
-
-# ═══════════════════════════════════════════
-# ۳. تست مستقیم
-# ═══════════════════════════════════════════
-if __name__ == "__main__":
-    print(json.dumps(get_regime_state(), indent=2, ensure_ascii=False))
-
-
-================================================================================
-FILE: bookt\book.py
-SIZE: 5283
-SHA256: 5B05FB8351490D237026DB76DBB4698BD5B850BDE7F24B22ECEBB6E7B3CF6FFF
-================================================================================
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-bookt/book.py — موتور تجربه ربات (از نتایج تاریخی)
-خروجی: results/summary.txt + data/research/bookt-experience.json (اگر از ریشه ترمینال اجرا شود)
-
-اجرا:
-  cd bookt
-  py book.py
-"""
-from __future__ import annotations
-
-import csv
-import json
-from collections import Counter, defaultdict
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent
-RESULTS = ROOT / "results"
-DECISIONS = RESULTS / "decisions.csv"
-STRONG = RESULTS / "strong_signals.csv"
-SUMMARY = RESULTS / "summary.txt"
-# مسیر اختیاری برای ترمینال وب
-WEB_EXP = ROOT.parent / "data" / "research" / "bookt-experience.json"
-
-
-def load_csv(path: Path):
-    if not path.exists():
-        return []
-    with path.open(encoding="utf-8-sig", newline="") as f:
-        return list(csv.DictReader(f))
-
-
-def build_experience(rows, strong):
-    n = max(1, len(rows))
-    dec_c = Counter(r.get("decision") or "UNKNOWN" for r in rows)
-    pat_stats = {}
-    for p in set((r.get("pattern") or "NONE") for r in rows):
-        subset = [r for r in rows if (r.get("pattern") or "NONE") == p]
-        c = Counter(r["decision"] for r in subset)
-        tot = len(subset) or 1
-        pat_stats[p] = {
-            "n": tot,
-            "avoid_pct": round(c.get("AVOID", 0) / tot, 3),
-            "long_bias": round(
-                (c.get("LONG", 0) + c.get("STRONG_LONG", 0) * 2
-                 - c.get("SHORT", 0) - c.get("STRONG_SHORT", 0) * 2) / tot, 3),
-            "strong_long": c.get("STRONG_LONG", 0),
-            "strong_short": c.get("STRONG_SHORT", 0),
-            "hint": None,
-        }
-    for k, h in {
-        "EveningStar": "bearish_bias",
-        "MorningStar": "bullish_bias",
-        "BearEngulf": "bearish_bias",
-        "BullEngulf": "bullish_bias",
-        "Hammer": "bullish_bias",
-        "ShootingStar": "bearish_bias",
-        "HighWave": "caution_high_noise",
-    }.items():
-        if k in pat_stats:
-            pat_stats[k]["hint"] = h
-
-    reg_stats = {}
-    for reg in set(r.get("regime") or "unknown" for r in rows):
-        subset = [r for r in rows if (r.get("regime") or "unknown") == reg]
-        c = Counter(r["decision"] for r in subset)
-        tot = len(subset) or 1
-        reg_stats[reg] = {
-            "n": tot,
-            "avoid_pct": round(c.get("AVOID", 0) / tot, 3),
-            "trade_pct": round(1 - c.get("AVOID", 0) / tot, 3),
-        }
-
-    rules = [
-        {"id": "evening_star", "when": "pattern=EveningStar", "action": "prefer_short", "weight": 0.35},
-        {"id": "morning_star", "when": "pattern=MorningStar", "action": "prefer_long", "weight": 0.35},
-        {"id": "bear_engulf", "when": "pattern=BearEngulf", "action": "prefer_short", "weight": 0.30},
-        {"id": "bull_engulf", "when": "pattern=BullEngulf", "action": "prefer_long", "weight": 0.30},
-        {"id": "highwave_noise", "when": "pattern=HighWave", "action": "raise_threshold", "weight": 0.15},
-        {"id": "range_caution", "when": "regime=range", "action": "raise_threshold", "weight": 0.10},
-        {"id": "trend_allow", "when": "regime=trend", "action": "follow_trend", "weight": 0.20},
-        {"id": "default_avoid", "when": "weak_score", "action": "hold", "weight": 0.25},
-    ]
-
-    return {
-        "version": 1,
-        "source": "bookt/results",
-        "samples": len(rows),
-        "strong_samples": len(strong),
-        "distribution": {k: round(v / n, 4) for k, v in dec_c.items()},
-        "patterns": pat_stats,
-        "regimes": reg_stats,
-        "rules": rules,
-        "lessons": [
-            "ربات bookt بیشتر AVOID می‌دهد — کیفیت > کمیت",
-            "EveningStar → بایاس فروش",
-            "MorningStar → بایاس خرید",
-            "HighWave نویز زیاد — آستانه بالاتر",
-            "regime=range محتاط؛ trend دنبال‌کننده",
-            "فقط STRONG برای سایز بزرگ",
-        ],
-    }
-
-
-def write_summary(rows):
-    c = Counter(r.get("decision") or "UNKNOWN" for r in rows)
-    n = max(1, len(rows))
-    lines = ["===== خلاصه (با پیش‌بینی نوسان) ====="]
-    for k in ("STRONG_LONG", "STRONG_SHORT", "LONG", "SHORT", "AVOID", "FLAT"):
-        lines.append(f"{k:14s}:  {100 * c.get(k, 0) / n:6.2f} %")
-    RESULTS.mkdir(parents=True, exist_ok=True)
-    SUMMARY.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print("\n".join(lines))
-
-
-def main():
-    rows = load_csv(DECISIONS)
-    strong = load_csv(STRONG)
-    if not rows:
-        print("decisions.csv پیدا نشد در", DECISIONS)
-        return 1
-    write_summary(rows)
-    exp = build_experience(rows, strong)
-    RESULTS.mkdir(parents=True, exist_ok=True)
-    (RESULTS / "bookt-experience.json").write_text(
-        json.dumps(exp, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    if WEB_EXP.parent.exists():
-        WEB_EXP.parent.mkdir(parents=True, exist_ok=True)
-        WEB_EXP.write_text(json.dumps(exp, ensure_ascii=False, indent=2), encoding="utf-8")
-        print("web experience ->", WEB_EXP)
-    print("OK · samples=", len(rows), "strong=", len(strong))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
-
-
-
-================================================================================
-FILE: brain\__init__.py
-SIZE: 38
-SHA256: 00F9AD1B73EBEB4FE8DFC15FCE837FF60DCD9C605B41B48007A9B46586DC2239
-================================================================================
-# BitKing Pro · Python brain package
-
-
-
-================================================================================
-FILE: brain\bookt_trainer.py
-SIZE: 4136
-SHA256: 358B7B1510A6F7E878E567670FCF135F7F7C37092D13ED3736DAB9637CB829D0
-================================================================================
-# -*- coding: utf-8 -*-
-"""Bookt Trainer — بازآموزی مدل تجربه در پایتون"""
-from __future__ import annotations
-import json
-import time
-import shutil
-from pathlib import Path
-from brain.data_store import deep_fetch
-from brain.core import walk_forward
-
-ROOT = Path(__file__).resolve().parent.parent
-BOOKT_EXP = ROOT / "data" / "research" / "bookt-experience.json"
-TRAIN_KEY = ROOT / "data" / "research" / "bookt_train_state.json"
-
-def load_state() -> dict:
-    if TRAIN_KEY.exists():
-        try:
-            return json.loads(TRAIN_KEY.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return {"last_acc": 0, "last_tf": None, "last_train": 0, "retrain_count": 0}
-
-def save_state(state: dict):
-    TRAIN_KEY.parent.mkdir(parents=True, exist_ok=True)
-    TRAIN_KEY.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-
-def retrain_bookt(symbol: str, tf: str = '15m', limit: int = 1000) -> dict:
-    candles = deep_fetch(symbol, tf, limit)
-    if len(candles) < 200:
-        return {"ok": False, "error": f"not enough data: {len(candles)} < 200"}
-    
-    wf = walk_forward(candles, train=120, test=20, step=1)
-    new_acc = wf.get("acc", 0)
-    new_n = wf.get("trades", wf.get("n", 0))
-    new_net = float(wf.get("net_return") or 0.0)
-    new_dd = float(wf.get("max_drawdown") or 0.0)
-    
-    state = load_state()
-    prev_acc = state.get("last_acc", 0)
-    prev_net = float(state.get("last_net_return") or 0.0)
-    prev_score = prev_net - 0.5 * float(state.get("last_max_drawdown") or 0.0)
-    new_score = new_net - 0.5 * new_dd
-    
-    if new_n < 30:
-        return {"ok": True, "promoted": False, "new_acc": new_acc,
-                "new_net_return": new_net, "samples": new_n,
-                "reason": "insufficient OOS trades"}
-    if prev_acc > 0 and new_score <= prev_score + 0.001:
-        return {
-            "ok": True,
-            "promoted": False,
-            "new_acc": new_acc,
-            "prev_acc": prev_acc,
-            "new_net_return": new_net,
-            "prev_net_return": prev_net,
-            "samples": new_n,
-            "reason": f"risk-adjusted OOS score not improved: {new_score:.5f} <= {prev_score:.5f}",
-        }
-
-    if BOOKT_EXP.exists():
-        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-        backup = BOOKT_EXP.with_name(BOOKT_EXP.name + "." + stamp + ".bak")
-        shutil.copy2(BOOKT_EXP, backup)
-    
-    state["last_acc"] = new_acc
-    state["last_net_return"] = new_net
-    state["last_max_drawdown"] = new_dd
-    state["last_score"] = new_score
-    state["last_tf"] = tf
-    state["last_train"] = int(time.time() * 1000)
-    state["retrain_count"] = state.get("retrain_count", 0) + 1
-    save_state(state)
-    
-    if BOOKT_EXP.exists():
-        try:
-            exp = json.loads(BOOKT_EXP.read_text(encoding="utf-8"))
-            if "train_report" not in exp:
-                exp["train_report"] = {}
-            exp["train_report"][tf] = {
-                "test_acc": new_acc,
-                "net_return": new_net,
-                "max_drawdown": new_dd,
-                "score": new_score,
-                "n": new_n,
-                "retrained_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            }
-            exp.setdefault("version_history", []).append({
-                "tf": tf, "score": new_score, "net_return": new_net,
-                "max_drawdown": new_dd, "at": int(time.time() * 1000),
-            })
-            tmp = BOOKT_EXP.with_suffix(BOOKT_EXP.suffix + ".tmp")
-            tmp.write_text(json.dumps(exp, ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(BOOKT_EXP)
-        except Exception as e:
-            return {"ok": False, "error": f"failed to update experience: {e}"}
-    
-    return {
-        "ok": True,
-        "promoted": True,
-        "new_acc": new_acc,
-        "new_net_return": new_net,
-        "new_max_drawdown": new_dd,
-        "new_score": new_score,
-        "prev_acc": prev_acc,
-        "samples": new_n,
-        "retrain_count": state["retrain_count"],
-    }
-
-
-
-================================================================================
-FILE: brain\bt_scanner.py
-SIZE: 2145
-SHA256: 061815EA8B58469937E1DD1869C8EACF5E083DEF62485C8241FF6EF7DE41CA6E
-================================================================================
-# -*- coding: utf-8 -*-
-"""BT SCAN — اجرای Walk-Forward روی همه TFها در پایتون"""
-from __future__ import annotations
-from brain.data_store import deep_fetch
-from brain.core import analyze_tf
-
-SCAN_TFS = ['30m', '15m', '1h', '5m', '4h', '3m', '1d', '1m']
-MIN_SAMPLES = {
-    '1m': 80, '3m': 60, '5m': 50,
-    '15m': 40, '30m': 40, '1h': 30, '4h': 30, '1d': 30
-}
-
-def run_bt_scan(symbol: str, limit: int = 500) -> dict:
-    results = {}
-    for tf in SCAN_TFS:
-        try:
-            r = analyze_tf(symbol, tf, limit)
-            wf = r.get("walkforward", {})
-            acc = wf.get("acc")
-            samples = wf.get("n", 0)
-            results[tf] = {
-                "acc": acc,
-                "samples": samples,
-                "trades": wf.get("trades", samples),
-                "net_return": wf.get("net_return", 0.0),
-                "max_drawdown": wf.get("max_drawdown", 0.0),
-                "profit_factor": wf.get("profit_factor", 0.0),
-                "signal": r.get("signal", {}).get("side"),
-                "conf": r.get("signal", {}).get("conf"),
-            }
-        except Exception as e:
-            results[tf] = {"error": str(e), "acc": None, "samples": 0}
-    
-    best = None
-    best_score = float("-inf")
-    for tf, r in results.items():
-        net = float(r.get("net_return") or 0.0)
-        dd = float(r.get("max_drawdown") or 0.0)
-        samples = r.get("trades", r.get("samples", 0))
-        min_s = MIN_SAMPLES.get(tf, 20)
-        # risk-adjusted OOS score; negative/under-sampled strategies are rejected
-        candidate_score = net - dd * 0.5
-        if samples >= min_s and net > 0 and candidate_score > best_score:
-                best_score = candidate_score
-                best = tf
-    
-    return {
-        "ok": True,
-        "results": results,
-        "best_tf": best,
-        "best_acc": results.get(best, {}).get("acc", 0.0) if best else 0.0,
-        "best_net_return": results.get(best, {}).get("net_return", 0.0) if best else 0.0,
-        "best_score": round(best_score, 6) if best else None,
-        "scanned": len(SCAN_TFS),
-    }
-
-
-
-================================================================================
-FILE: brain\core.py
-SIZE: 8453
-SHA256: EC371590E4F28163A2D499FAD6EE5D3AFA1A5F1AB2F88F47E1A10607C1C108F8
-================================================================================
-# -*- coding: utf-8 -*-
-"""مغز اصلی v2 — داده عمیق + ensemble + multi-TF + walk-forward قوی‌تر."""
-from __future__ import annotations
-
-import time
-from typing import Any
-
-from brain.data_store import cache_stats, deep_fetch, load_cached, growth_status
-from brain.engines import ensemble
-
-FEE_RT = 0.0015
-TF_WEIGHTS = {
-    "1m": 0.05, "3m": 0.08, "5m": 0.12, "15m": 0.22,
-    "30m": 0.22, "1h": 0.18, "4h": 0.08, "1d": 0.05,
-}
-
-
-def detect_regime(candles: list[dict]) -> str:
-    if len(candles) < 40:
-        return "unknown"
-    closes = [c["c"] for c in candles[-40:]]
-    rets = [(closes[i] - closes[i - 1]) / max(closes[i - 1], 1e-12) for i in range(1, len(closes))]
-    mean = sum(rets) / len(rets)
-    var = sum((x - mean) ** 2 for x in rets) / len(rets)
-    vol = var ** 0.5
-    trend = (closes[-1] - closes[0]) / max(closes[0], 1e-12)
-    if vol > 0.012:
-        return "volatile"
-    if abs(trend) < 0.008:
-        return "range"
-    return "bull" if trend > 0 else "bear"
-
-
-def walk_forward(candles: list[dict], train: int = 120, test: int = 20,
-                 step: int = 1, min_score: float = 0.15,
-                 only_strong: bool = False, costs: float = FEE_RT,
-                 slippage: float = 0.0003, strategy: dict | None = None) -> dict[str, Any]:
-    """بک‌تست OOS رویدادمحور؛ سیگنال فقط از کندل‌های بسته‌شده ساخته می‌شود.
-
-    ورود در open کندل بعدی و خروج در close همان کندل است. کارمزد و
-    اسلیپیج از بازده کم می‌شوند و علاوه بر accuracy، سود خالص و drawdown گزارش می‌شود.
-    """
-    n = len(candles)
-    if n < train + max(5, test):
-        return {"ok": False, "message": "data_short", "acc": 0, "n": 0, "trades": 0}
-    returns: list[float] = []
-    start, end = train, min(n, train + test)
-    while start < n:
-        for i in range(start, end):
-            history = candles[max(0, i - train):i]
-            if len(history) < 55:
-                continue
-            regime = detect_regime(history)
-            sig = ensemble(history, regime, strategy)
-            score = float(sig.get("score") or 0.0)
-            side = 1 if score >= min_score else (-1 if score <= -min_score else 0)
-            if only_strong and not sig.get("strong"):
-                side = 0
-            bar = candles[i]
-            entry = float(bar.get("o", bar.get("open", 0)) or 0)
-            exit_px = float(bar.get("c", bar.get("close", 0)) or 0)
-            if side == 0 or entry <= 0 or exit_px <= 0:
-                continue
-            gross = side * (exit_px - entry) / entry
-            returns.append(gross - costs - slippage)
-        if end >= n:
-            break
-        start = end
-        end = min(n, start + test)
-    if not returns:
-        return {"ok": True, "acc": 0.0, "hits": 0, "n": 0, "trades": 0,
-                "net_return": 0.0, "max_drawdown": 0.0, "profit_factor": 0.0,
-                "message": "OOS no eligible trades"}
-    hits = sum(1 for r in returns if r > 0)
-    equity = peak = 1.0
-    max_dd = 0.0
-    for r in returns:
-        equity *= 1.0 + r
-        peak = max(peak, equity)
-        max_dd = max(max_dd, (peak - equity) / peak)
-    gains = sum(r for r in returns if r > 0)
-    losses = -sum(r for r in returns if r < 0)
-    pf = gains / losses if losses > 0 else (float("inf") if gains > 0 else 0.0)
-    acc = hits / len(returns)
-    return {
-        "ok": True, "acc": round(acc, 4), "hits": hits, "n": len(returns),
-        "trades": len(returns), "net_return": round(equity - 1.0, 6),
-        "max_drawdown": round(max_dd, 6),
-        "profit_factor": round(pf, 4) if pf != float("inf") else "inf",
-        "avg_trade": round(sum(returns) / len(returns), 6),
-        "costs": costs, "slippage": slippage,
-        "message": f"OOS net={(equity-1)*100:.2f}% · trades={len(returns)} · acc={acc*100:.1f}%",
-    }
-
-
-def analyze_tf(symbol: str, interval: str, limit: int = 5000) -> dict[str, Any]:
-    candles = deep_fetch(symbol, interval, limit)
-    if len(candles) < 80:
-        candles = load_cached(symbol, interval, limit) or candles
-    regime = detect_regime(candles)
-    sig = ensemble(candles, regime)
-    sig["regime"] = regime
-    sig["price"] = candles[-1]["c"] if candles else None
-    sig["reason"] = f"ensemble-{sig.get('n_engines', 0)} · {regime}"
-    wf = walk_forward(candles)
-    pf = wf.get("profit_factor", 0)
-    try:
-        pf_ok = float(pf) > 1.0
-    except (TypeError, ValueError):
-        pf_ok = pf == "inf"
-    sig["tradable"] = bool(wf.get("trades", 0) >= 30 and
-                            float(wf.get("net_return", 0) or 0) > 0 and pf_ok)
-    if not sig["tradable"] and wf.get("trades", 0) >= 30:
-        sig["side"] = "NO_TRADE"
-        sig["strong"] = False
-        sig["reason"] += " · OOS gate blocked"
-    return {
-        "tf": interval,
-        "bars": len(candles),
-        "signal": sig,
-        "walkforward": wf,
-    }
-
-
-def multi_tf_analyze(symbol: str = "BTCUSDT", primary: str = "15m",
-                     extra: list[str] | None = None, limit: int = 3000) -> dict[str, Any]:
-    """تحلیل چند تایم‌فریم و رأی وزنی."""
-    t0 = time.time()
-    tfs = [primary]
-    for x in (extra or ["5m", "30m", "1h"]):
-        if x not in tfs:
-            tfs.append(x)
-
-    results = {}
-    score_sum = 0.0
-    w_sum = 0.0
-    for tf in tfs:
-        try:
-            # TF کوچکتر → داده بیشتر برای همان «عمق زمانی» تقریبی
-            lim = limit if tf in ("15m", "30m", "1h", "4h", "1d") else min(8000, limit * 2)
-            r = analyze_tf(symbol, tf, lim)
-            results[tf] = r
-            sc = float(r["signal"].get("score") or 0)
-            w = TF_WEIGHTS.get(tf, 0.1)
-            score_sum += sc * w
-            w_sum += w
-        except Exception as e:
-            results[tf] = {"error": str(e)}
-
-    score = score_sum / w_sum if w_sum else 0.0
-    conf = int(min(94, max(10, abs(score) * 55 + 44)))
-    strong = abs(score) >= 0.36 and conf >= 62
-    if score > 0.12:
-        side = "STRONG_BUY" if strong else "BUY"
-    elif score < -0.12:
-        side = "STRONG_SELL" if strong else "SELL"
-    else:
-        side = "NO_TRADE"
-        conf = min(conf, 50)
-
-    primary_r = results.get(primary) or {}
-    primary_gate = (primary_r.get("signal") or {}).get("tradable")
-    if primary_gate is False:
-        side = "NO_TRADE"
-        strong = False
-        conf = min(conf, 50)
-    return {
-        "ok": True,
-        "symbol": symbol,
-        "tf": primary,
-        "bars": primary_r.get("bars", 0),
-        "signal": {
-            "side": side,
-            "conf": conf,
-            "strong": strong,
-            "score": round(score, 4),
-            "regime": (primary_r.get("signal") or {}).get("regime", "unknown"),
-            "reason": "multi-TF ensemble",
-            "tradable": primary_gate is True,
-            "engines": (primary_r.get("signal") or {}).get("engines"),
-        },
-        "walkforward": primary_r.get("walkforward"),
-        "multi": {k: {
-            "side": (v.get("signal") or {}).get("side"),
-            "conf": (v.get("signal") or {}).get("conf"),
-            "bars": v.get("bars"),
-            "acc": (v.get("walkforward") or {}).get("acc"),
-        } for k, v in results.items() if isinstance(v, dict) and "signal" in v},
-        "cache": cache_stats(),
-        "growth": growth_status(),
-        "ms": int((time.time() - t0) * 1000),
-        "source": "python-brain-v2",
-        "ts": int(time.time() * 1000),
-    }
-
-
-def analyze(symbol: str = "BTCUSDT", interval: str = "15m", limit: int = 5000) -> dict[str, Any]:
-    """API سازگار با قبل + multi-TF."""
-    return multi_tf_analyze(symbol, primary=interval, limit=max(500, limit))
-
-
-def bulk_seed(symbol: str = "BTCUSDT", tfs: list[str] | None = None, per_tf: int = 8000) -> dict:
-    """پر کردن کش برای چند TF — نزدیک‌شدن به حجم داده بزرگ."""
-    tfs = tfs or ["1m", "5m", "15m", "30m", "1h"]
-    out = {}
-    for tf in tfs:
-        try:
-            rows = deep_fetch(symbol, tf, per_tf)
-            out[tf] = len(rows)
-        except Exception as e:
-            out[tf] = f"err:{e}"
-    st = cache_stats()
-    return {"seeded": out, "cache": st, "note": "مجموع bars در کش؛ ۱۰M نیاز به دانلود چندروزه/چند‌نماد دارد"}
-
-
-
-================================================================================
-FILE: brain\data_store.py
-SIZE: 25217
-SHA256: F229E3023B2595C81A4B47A38D08C261C02293C64A626A70954B911669C5E3CC
-================================================================================
-# -*- coding: utf-8 -*-
-"""کش کندل + چندمنبع صرافی (نوبیتکس اولویت اول، سپس والکس/Bybit/OKX)."""
-from __future__ import annotations
-
-import json
-import time
-import urllib.request
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent.parent
-CACHE = ROOT / "data" / "brain_cache"
-CACHE.mkdir(parents=True, exist_ok=True)
-
-MAX_BARS_PER_TF = 20000
-PAGE = 1000
-GROWTH_FILE = CACHE / "_growth.json"
-
-# ترتیب اولویت منابع داده
-SOURCE_PRIORITY = ["tabdeal", "bybit", "okx", "nobitex", "wallex"]  # Tabdeal اول
-
-
-def _http_json(url: str, timeout: int = 15):
-    req = urllib.request.Request(url, headers={
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "Accept": "application/json",
-    })
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8"))
-
-
-def _cache_path(symbol: str, interval: str) -> Path:
-    return CACHE / f"{symbol}_{interval}.jsonl"
-
-
-def load_cached(symbol: str, interval: str, limit: int | None = None) -> list[dict]:
-    p = _cache_path(symbol, interval)
-    if not p.exists():
-        return []
-    out = []
-    with p.open("r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                out.append(json.loads(line))
-            except Exception:
-                continue
-    seconds_by_tf = {"1m": 60, "3m": 180, "5m": 300, "15m": 900,
-                     "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400}
-    cutoff = int(time.time()) - seconds_by_tf.get(interval, 900)
-    clean = []
-    for r in out:
-        try:
-            t, o, h, l, c = int(r["t"]), float(r["o"]), float(r["h"]), float(r["l"]), float(r["c"])
-            if t <= cutoff and min(o, h, l, c) > 0 and h >= max(o, c) and l <= min(o, c) and h >= l:
-                clean.append(r)
-        except (KeyError, TypeError, ValueError):
-            continue
-    clean.sort(key=lambda r: int(r["t"]))
-    if limit and len(clean) > limit:
-        clean = clean[-limit:]
-    return clean
-
-
-def append_cache(symbol: str, interval: str, rows: list[dict]) -> int:
-    if not rows:
-        return 0
-    p = _cache_path(symbol, interval)
-    existing_t = set()
-    if p.exists():
-        for line in p.open("r", encoding="utf-8"):
-            try:
-                existing_t.add(json.loads(line)["t"])
-            except Exception:
-                pass
-    n = 0
-    with p.open("a", encoding="utf-8") as f:
-        for row in rows:
-            if row["t"] in existing_t:
-                continue
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
-            existing_t.add(row["t"])
-            n += 1
-    if n:
-        _bump_growth(symbol, interval, n)
-    return n
-
-
-def _bump_growth(symbol: str, interval: str, added: int) -> None:
-    try:
-        g = {}
-        if GROWTH_FILE.exists():
-            g = json.loads(GROWTH_FILE.read_text(encoding="utf-8"))
-        g["total_added"] = int(g.get("total_added") or 0) + added
-        g["last"] = {"symbol": symbol, "tf": interval, "added": added, "ts": int(time.time() * 1000)}
-        g["bars_total"] = cache_stats()["bars_total"]
-        GROWTH_FILE.write_text(json.dumps(g, ensure_ascii=False), encoding="utf-8")
-    except Exception:
-        pass
-
-
-def growth_status() -> dict:
-    st = cache_stats()
-    g = {}
-    if GROWTH_FILE.exists():
-        try:
-            g = json.loads(GROWTH_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return {
-        "bars_total": st["bars_total"],
-        "files": st["files"],
-        "total_added": g.get("total_added", 0),
-        "last": g.get("last"),
-        "detail": st.get("detail", {}),
-        "message": f"رشد داده: {st['bars_total']} کندل در کش · منابع چندصرافی",
-    }
-
-
-# ═══════════════════════════════════════════
-# ─── نوبیتکس (اولویت اول) ───
-# ═══════════════════════════════════════════
-def _nobitex_symbol(symbol: str) -> str:
-    """تبدیل BTCUSDT به BTCIRT (نوبیتکس معمولاً از IRT استفاده می‌کند)"""
-    if symbol.endswith("USDT"):
-        return symbol[:-4] + "IRT"
-    if symbol.endswith("IRT"):
-        return symbol
-    return symbol
-
-
-def _nobitex_resolution(interval: str) -> str:
-    """نوبیتکس از رشته‌های زمانی مانند '60' برای 1 ساعت استفاده می‌کند"""
-    m = {
-        "1m": "1", "3m": "3", "5m": "5", "15m": "15", "30m": "30",
-        "1h": "60", "4h": "240", "1d": "D",
-    }
-    return m.get(interval, "15")
-
-
-def _fetch_nobitex(symbol: str, interval: str, limit: int = 1000, end_ms: int | None = None) -> list[dict]:
-    """دریافت کندل‌های تاریخی از نوبیتکس (API عمومی)"""
-    sym = _nobitex_symbol(symbol)
-    res = _nobitex_resolution(interval)
-    now = int(time.time())
-    # بازه زمانی: برای 1m، 300 کندل * 60 ثانیه = 18000 ثانیه
-    # برای 1h، 300 کندل * 3600 = 1080000 ثانیه
-    seconds = {
-        "1": 60, "3": 180, "5": 300, "15": 900, "30": 1800,
-        "60": 3600, "240": 14400, "D": 86400,
-    }.get(res, 900)
-    from_ts = now - (limit * seconds)
-    to_ts = int(end_ms / 1000) if end_ms else now
-
-    url = (
-        f"https://apiv2.nobitex.ir/market/udf/history"
-        f"?symbol={sym}&resolution={res}&from={from_ts}&to={to_ts}"
-    )
-    j = _http_json(url)
-    if not isinstance(j, dict) or j.get("s") != "ok":
-        raise RuntimeError(f"nobitex: {j}")
-
-    ts = j.get("t") or []
-    opens = j.get("o") or []
-    highs = j.get("h") or []
-    lows = j.get("l") or []
-    closes = j.get("c") or []
-    vols = j.get("v") or []
-
-    out = []
-    n = min(len(ts), len(opens), len(highs), len(lows), len(closes))
-    for i in range(n):
-        out.append({
-            "t": int(ts[i]),
-            "o": float(opens[i]),
-            "h": float(highs[i]),
-            "l": float(lows[i]),
-            "c": float(closes[i]),
-            "v": float(vols[i]) if i < len(vols) else 0.0,
-            "src": "nobitex",
-        })
-    out.sort(key=lambda x: x["t"])
-    return out[-limit:]
-
-
-# ═══════════════════════════════════════════
-# ─── والکس (گزینه دوم) ───
-# ═══════════════════════════════════════════
-def _wallex_resolution(interval: str) -> str:
-    m = {"1m": "1", "3m": "3", "5m": "5", "15m": "15", "30m": "30", "1h": "60", "4h": "240", "1d": "1D"}
-    return m.get(interval, "15")
-
-
-def _fetch_wallex(symbol: str, interval: str, limit: int = 1000, end_ms: int | None = None) -> list[dict]:
-    """دریافت کندل از والکس (API عمومی — ممکن است نیاز به کلید داشته باشد)"""
-    # والکس نماد را به صورت BTCUSDT یا BTCTMN می‌شناسد
-    res = _wallex_resolution(interval)
-    now = int(time.time())
-    seconds = {
-        "1": 60, "3": 180, "5": 300, "15": 900, "30": 1800,
-        "60": 3600, "240": 14400, "1D": 86400,
-    }.get(res, 900)
-    from_ts = now - (limit * seconds)
-    to_ts = int(end_ms / 1000) if end_ms else now
-
-    url = (
-        f"https://api.wallex.ir/v1/udf/history"
-        f"?symbol={symbol}&resolution={res}&from={from_ts}&to={to_ts}"
-    )
-    j = _http_json(url)
-    if not isinstance(j, dict) or j.get("s") != "ok":
-        raise RuntimeError(f"wallex: {j}")
-
-    ts = j.get("t") or []
-    opens = j.get("o") or []
-    highs = j.get("h") or []
-    lows = j.get("l") or []
-    closes = j.get("c") or []
-    vols = j.get("v") or []
-
-    out = []
-    n = min(len(ts), len(opens), len(highs), len(lows), len(closes))
-    for i in range(n):
-        out.append({
-            "t": int(ts[i]),
-            "o": float(opens[i]),
-            "h": float(highs[i]),
-            "l": float(lows[i]),
-            "c": float(closes[i]),
-            "v": float(vols[i]) if i < len(vols) else 0.0,
-            "src": "wallex",
-        })
-    out.sort(key=lambda x: x["t"])
-    return out[-limit:]
-
-
-# ═══════════════════════════════════════════
-# ─── Bybit (گزینه سوم) ───
-# ═══════════════════════════════════════════
-def _bybit_interval(interval: str) -> str:
-    m = {"1m": "1", "3m": "3", "5m": "5", "15m": "15", "30m": "30", "1h": "60", "4h": "240", "1d": "D"}
-    return m.get(interval, "15")
-
-
-def _fetch_bybit(symbol: str, interval: str, limit: int = 1000, end_ms: int | None = None) -> list[dict]:
-    iv = _bybit_interval(interval)
-    extra = f"&end={int(end_ms)}" if end_ms else ""
-    url = f"https://api.bybit.com/v5/market/kline?category=linear&symbol={symbol}&interval={iv}&limit={min(1000, limit)}{extra}"
-    j = _http_json(url)
-    data = ((j.get("result") or {}).get("list")) or []
-    out = []
-    for k in data:
-        out.append({
-            "t": int(k[0]) // 1000,
-            "o": float(k[1]),
-            "h": float(k[2]),
-            "l": float(k[3]),
-            "c": float(k[4]),
-            "v": float(k[5]),
-            "src": "bybit",
-        })
-    out.sort(key=lambda x: x["t"])
-    return out
-
-
-# ═══════════════════════════════════════════
-# ─── OKX (گزینه چهارم) ───
-# ═══════════════════════════════════════════
-def _okx_inst(symbol: str) -> str:
-    if "-" in symbol:
-        return symbol
-    if symbol.endswith("USDT"):
-        return symbol[:-4] + "-USDT"
-    return symbol
-
-
-def _okx_bar(interval: str) -> str:
-    m = {"1m": "1m", "3m": "3m", "5m": "5m", "15m": "15m", "30m": "30m", "1h": "1H", "4h": "4H", "1d": "1D"}
-    return m.get(interval, "15m")
-
-
-def _fetch_okx(symbol: str, interval: str, limit: int = 1000, end_ms: int | None = None) -> list[dict]:
-    inst = _okx_inst(symbol)
-    bar = _okx_bar(interval)
-    extra = f"&before={int(end_ms)}" if end_ms else ""
-    url = f"https://www.okx.com/api/v5/market/candles?instId={inst}&bar={bar}&limit={min(300, limit)}{extra}"
-    j = _http_json(url)
-    data = j.get("data") or []
-    out = []
-    for k in data:
-        out.append({
-            "t": int(k[0]) // 1000,
-            "o": float(k[1]),
-            "h": float(k[2]),
-            "l": float(k[3]),
-            "c": float(k[4]),
-            "v": float(k[5]),
-            "src": "okx",
-        })
-    out.sort(key=lambda x: x["t"])
-    return out
-
-
-# ═══════════════════════════════════════════
-# ─── fetch_page با اولویت نوبیتکس ───
-# ═══════════════════════════════════════════
-def fetch_page(symbol: str, interval: str, limit: int = 1000, end_ms: int | None = None) -> list[dict]:
-    errs = []
-    for src in SOURCE_PRIORITY:
-        if src == "tabdeal":
-            try:
-                bars = _fetch_tabdeal_klines(symbol, interval, limit, end_ms)
-                if bars and len(bars) >= 20:
-                    return bars
-            except Exception:
-                pass
-            continue
-        try:
-            if src == "nobitex":
-                return _fetch_nobitex(symbol, interval, limit, end_ms)
-            elif src == "wallex":
-                return _fetch_wallex(symbol, interval, limit, end_ms)
-            elif src == "bybit":
-                return _fetch_bybit(symbol, interval, limit, end_ms)
-            elif src == "okx":
-                return _fetch_okx(symbol, interval, limit, end_ms)
-        except Exception as e:
-            errs.append(f"{src}:{e}")
-    raise RuntimeError("; ".join(errs))
-
-
-def deep_fetch(symbol: str = "BTCUSDT", interval: str = "15m", target: int = 5000) -> list[dict]:
-    target = min(MAX_BARS_PER_TF, max(100, target))
-    cached = load_cached(symbol, interval)
-    if len(cached) >= target:
-        return cached[-target:]
-
-    rows: list[dict] = []
-    end_ms = None
-    pages = 0
-    max_pages = max(1, (target // PAGE) + 3)
-    while len(rows) < target and pages < max_pages:
-        try:
-            page = fetch_page(symbol, interval, PAGE, end_ms)
-        except Exception as e:
-            print(f"[data_store] fetch_page failed: {e}")
-            break
-        if not page:
-            break
-        rows = page + rows
-        end_ms = int(page[0]["t"] * 1000) - 1
-        pages += 1
-        time.sleep(0.12)
-        if len(page) < 40:
-            break
-
-    by_t = {r["t"]: r for r in cached}
-    for r in rows:
-        by_t[r["t"]] = r
-    seconds_by_tf = {"1m": 60, "3m": 180, "5m": 300, "15m": 900,
-                     "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400}
-    cutoff = int(time.time()) - seconds_by_tf.get(interval, 900)
-    merged = []
-    for k in sorted(by_t.keys()):
-        r = by_t[k]
-        try:
-            t, o, h, l, c = int(r["t"]), float(r["o"]), float(r["h"]), float(r["l"]), float(r["c"])
-            if t > cutoff or min(o, h, l, c) <= 0 or h < max(o, c) or l > min(o, c) or h < l:
-                continue
-            r["t"], r["o"], r["h"], r["l"], r["c"] = t, o, h, l, c
-            merged.append(r)
-        except (KeyError, TypeError, ValueError):
-            continue
-    append_cache(symbol, interval, merged)
-    return merged[-target:]
-
-
-def cache_stats() -> dict:
-    files = list(CACHE.glob("*.jsonl"))
-    total = 0
-    detail = {}
-    for p in files:
-        if p.name.startswith("_"):
-            continue
-        n = sum(1 for _ in p.open("r", encoding="utf-8"))
-        detail[p.stem] = n
-        total += n
-    return {"files": len(detail), "bars_total": total, "detail": detail, "path": str(CACHE)}
-
-
-
-def _to_tabdeal_sym(symbol: str) -> str:
-    s = (symbol or "BTCUSDT").upper().replace("-", "").replace("/", "")
-    if "_" in s:
-        return s
-    if s.endswith("USDT"):
-        return s[:-4] + "_USDT"
-    return s + "_USDT"
-
-
-def _fetch_tabdeal_price(symbol: str = "BTCUSDT") -> dict | None:
-    """قیمت از Tabdeal (api1.tabdeal.org) — اولویت اصلی سیستم."""
-    td = _to_tabdeal_sym(symbol)
-    bases = [
-        "http://127.0.0.1:8787",           # پروکسی محلی اگر روشن باشد
-        "https://api1.tabdeal.org",
-    ]
-    paths = [
-        f"/r/fapi/v1/ticker/price?symbol={td}",
-        f"/r/fapi/v1/ticker/price?symbol={symbol}",
-        f"/r/fapi/v1/ticker/24hr?symbol={td}",
-        f"/r/fapi/v1/depth?symbol={td}&limit=5",
-        f"/r/api/v3/ticker/price?symbol={td}",
-    ]
-    for base in bases:
-        for path in paths:
-            try:
-                j = _http_json(base + path, timeout=8)
-                if not j:
-                    continue
-                price = high = low = chg = 0.0
-                # ticker/price → {"price": "..."} یا لیست
-                if isinstance(j, dict):
-                    if j.get("price") is not None:
-                        price = float(j["price"])
-                    elif j.get("lastPrice") is not None:
-                        price = float(j["lastPrice"])
-                    if j.get("highPrice") is not None:
-                        high = float(j["highPrice"])
-                    if j.get("lowPrice") is not None:
-                        low = float(j["lowPrice"])
-                    if j.get("priceChangePercent") is not None:
-                        try:
-                            chg = float(j["priceChangePercent"])
-                        except Exception:
-                            pass
-                    # depth mid
-                    if price <= 0 and j.get("bids") and j.get("asks"):
-                        try:
-                            bid = float(j["bids"][0][0])
-                            ask = float(j["asks"][0][0])
-                            price = (bid + ask) / 2.0
-                        except Exception:
-                            pass
-                elif isinstance(j, list) and j:
-                    row = j[0] if isinstance(j[0], dict) else None
-                    if row and row.get("price") is not None:
-                        price = float(row["price"])
-                if price and price > 100:  # USDT sanity for BTC-like
-                    return {
-                        "ok": True,
-                        "symbol": symbol,
-                        "price": price,
-                        "src": "tabdeal",
-                        "high": high or price,
-                        "low": low or price,
-                        "chg": chg,
-                    }
-            except Exception:
-                continue
-    return None
-
-
-def _fetch_tabdeal_klines(symbol: str, interval: str = "15m", limit: int = 500, end_ms: int | None = None) -> list[dict]:
-    """کندل از Tabdeal futures."""
-    td = _to_tabdeal_sym(symbol)
-    bases = ["http://127.0.0.1:8787", "https://api1.tabdeal.org"]
-    suffix = f"&endTime={int(end_ms)}" if end_ms else ""
-    qs = [
-        f"/r/fapi/v1/klines?symbol={td}&interval={interval}&limit={limit}{suffix}",
-        f"/r/fapi/v1/klines?symbol={symbol}&interval={interval}&limit={limit}{suffix}",
-        f"/r/api/v3/klines?symbol={td}&interval={interval}&limit={min(limit,1000)}{suffix}",
-    ]
-    out = []
-    for base in bases:
-        for path in qs:
-            try:
-                raw = _http_json(base + path, timeout=15)
-                if not isinstance(raw, list) or len(raw) < 10:
-                    continue
-                for k in raw:
-                    if not isinstance(k, (list, tuple)) or len(k) < 6:
-                        continue
-                    t0 = int(k[0])
-                    if t0 > 1e12:
-                        t0 = t0 // 1000
-                    out.append({
-                        "t": t0,
-                        "o": float(k[1]),
-                        "h": float(k[2]),
-                        "l": float(k[3]),
-                        "c": float(k[4]),
-                        "v": float(k[5] or 0),
-                        "src": "tabdeal",
-                    })
-                if out:
-                    return out
-            except Exception:
-                continue
-    return out
-
-
-def _fetch_versland_price(symbol: str = "BTCUSDT") -> dict | None:
-    """قیمت فیوچرز از API عمومی پنل ورسلند (با شبکه کاربر)."""
-    try:
-        url = "https://api.versland.io/api/v2/coin?market=futures&ticker=true&favorite=true"
-        data = _http_json(url, timeout=12)
-        if not data:
-            return None
-        # ساختارهای رایج: list / {data: list} / {result: list}
-        rows = data
-        if isinstance(data, dict):
-            for k in ("data", "result", "coins", "items", "list"):
-                if isinstance(data.get(k), list):
-                    rows = data[k]
-                    break
-            else:
-                if isinstance(data.get("data"), dict):
-                    rows = [data["data"]]
-        if not isinstance(rows, list):
-            return None
-        sym = (symbol or "BTCUSDT").upper().replace("-", "").replace("_", "")
-        base = sym.replace("USDT", "").replace("USD", "") or "BTC"
-        best = None
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            name = str(row.get("symbol") or row.get("name") or row.get("coin") or row.get("pair") or row.get("ticker") or "").upper()
-            name_clean = name.replace("-", "").replace("_", "").replace("/", "")
-            if base in name_clean or name_clean in (sym, base + "USDT", "BTCUSDT", "BTC"):
-                best = row
-                if base == "BTC" and ("BTC" in name_clean and "USDT" in name_clean or name_clean in ("BTC", "BTCUSDT")):
-                    best = row
-                    break
-                if name_clean in (sym, base + "USDT"):
-                    break
-        if not best and base == "BTC":
-            for row in rows:
-                if not isinstance(row, dict):
-                    continue
-                name = str(row.get("symbol") or row.get("name") or row.get("coin") or "").upper()
-                if "BTC" in name and "ETH" not in name:
-                    best = row
-                    break
-        if not best:
-            return None
-        # فیلدهای قیمت
-        price = None
-        for k in ("price", "last", "lastPrice", "close", "markPrice", "mark", "last_price", "p", "c"):
-            if best.get(k) is not None:
-                try:
-                    price = float(best[k])
-                    if price > 0:
-                        break
-                except Exception:
-                    pass
-        if not price or price <= 0:
-            return None
-        high = low = chg = 0.0
-        for k in ("high", "high24h", "highPrice24h", "h"):
-            try:
-                if best.get(k) is not None:
-                    high = float(best[k]); break
-            except Exception:
-                pass
-        for k in ("low", "low24h", "lowPrice24h", "l"):
-            try:
-                if best.get(k) is not None:
-                    low = float(best[k]); break
-            except Exception:
-                pass
-        for k in ("change", "changePercent", "change24h", "percent", "chg", "P"):
-            try:
-                if best.get(k) is not None:
-                    chg = float(best[k]); break
-            except Exception:
-                pass
-        return {
-            "ok": True,
-            "symbol": symbol,
-            "price": price,
-            "src": "versland",
-            "high": high or price,
-            "low": low or price,
-            "chg": chg,
-        }
-    except Exception:
-        return None
-
-
-
-def live_price(symbol: str = "BTCUSDT") -> dict:
-    """قیمت زنده — اولویت: Tabdeal → Bybit → OKX → Versland."""
-    symbol = (symbol or "BTCUSDT").upper()
-    # 0) Tabdeal
-    try:
-        td = _fetch_tabdeal_price(symbol)
-        if td and td.get("ok") and float(td.get("price") or 0) > 0:
-            return td
-    except Exception:
-        pass
-    # 0b) Versland (اختیاری)
-    try:
-        v = _fetch_versland_price(symbol)
-        if v and v.get("ok") and float(v.get("price") or 0) > 0:
-            return v
-    except Exception:
-        pass
-    try:
-        v = _fetch_versland_price(symbol)
-        if v and v.get("ok") and float(v.get("price") or 0) > 0:
-            return v
-    except Exception:
-        pass
-    """قیمت زنده USDT از منابع عمومی (بدون بایننس)."""
-    symbol = (symbol or "BTCUSDT").upper()
-    errors = []
-
-    # 1) Bybit
-    try:
-        url = f"https://api.bybit.com/v5/market/tickers?category=linear&symbol={symbol}"
-        j = _http_json(url)
-        lst = (((j or {}).get("result") or {}).get("list") or [])
-        if lst:
-            p = float(lst[0].get("lastPrice") or 0)
-            if p > 0:
-                return {"ok": True, "symbol": symbol, "price": p, "src": "bybit",
-                        "high": float(lst[0].get("highPrice24h") or p),
-                        "low": float(lst[0].get("lowPrice24h") or p),
-                        "chg": float(lst[0].get("price24hPcnt") or 0) * 100}
-    except Exception as e:
-        errors.append(f"bybit:{e}")
-
-    # 2) OKX
-    try:
-        inst = symbol.replace("USDT", "-USDT")
-        if not inst.endswith("-USDT"):
-            inst = symbol
-        url = f"https://www.okx.com/api/v5/market/ticker?instId={inst}"
-        j = _http_json(url)
-        data = (j or {}).get("data") or []
-        if data:
-            p = float(data[0].get("last") or 0)
-            if p > 0:
-                return {"ok": True, "symbol": symbol, "price": p, "src": "okx",
-                        "high": float(data[0].get("high24h") or p),
-                        "low": float(data[0].get("low24h") or p),
-                        "chg": 0.0}
-    except Exception as e:
-        errors.append(f"okx:{e}")
-
-    # 3) آخرین close از کش/deep_fetch
-    try:
-        bars = load_cached(symbol, "1m", 5)
-        if len(bars) < 2:
-            bars = deep_fetch(symbol, "1m", 30)
-        if bars:
-            p = float(bars[-1].get("c") or bars[-1].get("close") or 0)
-            # رد کردن قیمت IRT (معمولاً خیلی بزرگ برای BTC)
-            if p > 0 and not (symbol.startswith("BTC") and p > 500000):
-                return {"ok": True, "symbol": symbol, "price": p, "src": "cache",
-                        "high": p, "low": p, "chg": 0.0}
-    except Exception as e:
-        errors.append(f"cache:{e}")
-
-    return {"ok": False, "symbol": symbol, "price": 0, "src": "none", "errors": errors}
-
-
-
-================================================================================
-FILE: brain\engines.py
-SIZE: 6198
-SHA256: C080F2F51F57B9F1D533F98024C71955B9B22F74D00D56F038138D7F4C4D032D
-================================================================================
-# -*- coding: utf-8 -*-
-"""موتورهای تحلیلی متعدد → رأی‌گیری ensemble."""
-from __future__ import annotations
-
-import math
-from typing import Any
-
-
-def _ema(xs: list[float], n: int) -> list[float | None]:
-    out: list[float | None] = [None] * len(xs)
-    if not xs:
-        return out
-    k = 2.0 / (n + 1)
-    e = xs[0]
-    for i, x in enumerate(xs):
-        e = x if i == 0 else x * k + e * (1 - k)
-        out[i] = e if i >= n - 1 else None
-    return out
-
-
-def _sma(xs: list[float], n: int) -> list[float | None]:
-    out: list[float | None] = [None] * len(xs)
-    s = 0.0
-    for i, x in enumerate(xs):
-        s += x
-        if i >= n:
-            s -= xs[i - n]
-        if i >= n - 1:
-            out[i] = s / n
-    return out
-
-
-def _rsi(closes: list[float], n: int = 14) -> list[float | None]:
-    out: list[float | None] = [None] * len(closes)
-    if len(closes) < n + 1:
-        return out
-    gains, losses = [], []
-    for i in range(1, len(closes)):
-        d = closes[i] - closes[i - 1]
-        gains.append(max(d, 0.0))
-        losses.append(max(-d, 0.0))
-    ag = sum(gains[:n]) / n
-    al = sum(losses[:n]) / n
-    for i in range(n, len(closes)):
-        if i > n:
-            ag = (ag * (n - 1) + gains[i - 1]) / n
-            al = (al * (n - 1) + losses[i - 1]) / n
-        rs = ag / al if al > 1e-12 else 100.0
-        out[i] = 100.0 - (100.0 / (1.0 + rs))
-    return out
-
-
-def _macd(closes: list[float]):
-    e12 = _ema(closes, 12)
-    e26 = _ema(closes, 26)
-    dif = []
-    for a, b in zip(e12, e26):
-        dif.append(None if a is None or b is None else a - b)
-    # signal 9 on dif (skip None)
-    filled = [d if d is not None else 0.0 for d in dif]
-    sig = _ema(filled, 9)
-    hist = []
-    for d, s in zip(dif, sig):
-        if d is None or s is None:
-            hist.append(None)
-        else:
-            hist.append(d - s)
-    return dif, sig, hist
-
-
-def eng_trend(candles: list[dict]) -> dict:
-    c = [x["c"] for x in candles]
-    e20, e50 = _ema(c, 20), _ema(c, 50)
-    i = len(c) - 1
-    if e20[i] is None or e50[i] is None:
-        return {"name": "trend", "vote": 0, "w": 1.0}
-    v = 1 if e20[i] > e50[i] else -1
-    gap = abs(e20[i] - e50[i]) / c[i]
-    return {"name": "trend", "vote": v, "w": 1.0 + min(0.5, gap * 40)}
-
-
-def eng_momentum(candles: list[dict]) -> dict:
-    c = [x["c"] for x in candles]
-    if len(c) < 12:
-        return {"name": "mom", "vote": 0, "w": 0.8}
-    mom = (c[-1] - c[-10]) / c[-10]
-    v = 1 if mom > 0.002 else (-1 if mom < -0.002 else 0)
-    return {"name": "mom", "vote": v, "w": 0.9 + min(0.4, abs(mom) * 20)}
-
-
-def eng_rsi(candles: list[dict]) -> dict:
-    c = [x["c"] for x in candles]
-    r = _rsi(c, 14)
-    i = len(c) - 1
-    if r[i] is None:
-        return {"name": "rsi", "vote": 0, "w": 0.7}
-    if r[i] < 32:
-        return {"name": "rsi", "vote": 1, "w": 1.1}
-    if r[i] > 68:
-        return {"name": "rsi", "vote": -1, "w": 1.1}
-    return {"name": "rsi", "vote": 0, "w": 0.6}
-
-
-def eng_macd(candles: list[dict]) -> dict:
-    c = [x["c"] for x in candles]
-    _, _, hist = _macd(c)
-    i = len(c) - 1
-    if hist[i] is None:
-        return {"name": "macd", "vote": 0, "w": 0.8}
-    v = 1 if hist[i] > 0 else -1
-    return {"name": "macd", "vote": v, "w": 1.0}
-
-
-def eng_volume(candles: list[dict]) -> dict:
-    if len(candles) < 25:
-        return {"name": "vol", "vote": 0, "w": 0.5}
-    vols = [x["v"] for x in candles]
-    c = [x["c"] for x in candles]
-    sma = _sma(vols, 20)
-    i = len(c) - 1
-    if not sma[i]:
-        return {"name": "vol", "vote": 0, "w": 0.5}
-    surge = vols[i] > sma[i] * 1.25
-    direction = 1 if c[-1] >= c[-2] else -1
-    return {"name": "vol", "vote": direction if surge else 0, "w": 0.85 if surge else 0.4}
-
-
-def eng_breakout(candles: list[dict]) -> dict:
-    if len(candles) < 30:
-        return {"name": "brk", "vote": 0, "w": 0.7}
-    window = candles[-21:-1]
-    hi = max(x["h"] for x in window)
-    lo = min(x["l"] for x in window)
-    last = candles[-1]["c"]
-    if last > hi:
-        return {"name": "brk", "vote": 1, "w": 1.15}
-    if last < lo:
-        return {"name": "brk", "vote": -1, "w": 1.15}
-    return {"name": "brk", "vote": 0, "w": 0.5}
-
-
-def eng_structure(candles: list[dict]) -> dict:
-    """Higher highs / lower lows ساده."""
-    if len(candles) < 16:
-        return {"name": "struct", "vote": 0, "w": 0.6}
-    highs = [x["h"] for x in candles[-12:]]
-    lows = [x["l"] for x in candles[-12:]]
-    hh = highs[-1] > max(highs[:-1]) * 0.999
-    ll = lows[-1] < min(lows[:-1]) * 1.001
-    if hh and not ll:
-        return {"name": "struct", "vote": 1, "w": 0.95}
-    if ll and not hh:
-        return {"name": "struct", "vote": -1, "w": 0.95}
-    return {"name": "struct", "vote": 0, "w": 0.5}
-
-
-ENGINES = [eng_trend, eng_momentum, eng_rsi, eng_macd, eng_volume, eng_breakout, eng_structure]
-
-
-def ensemble(candles: list[dict], regime: str = "unknown", strategy: dict | None = None) -> dict[str, Any]:
-    votes = [fn(candles) for fn in ENGINES]
-    strategy = strategy or {}
-    multipliers = {
-        "trend": float(strategy.get("trendW", 1.0)),
-        "mom": float(strategy.get("momW", 1.0)),
-        "vol": float(strategy.get("volW", 1.0)),
-    }
-    for vote in votes:
-        vote["w"] *= max(0.1, multipliers.get(vote["name"], 1.0))
-    num = sum(v["vote"] * v["w"] for v in votes)
-    den = sum(v["w"] for v in votes) or 1.0
-    score = num / den  # حدود -1..1
-
-    # رژیم
-    if regime == "range":
-        score *= 0.5
-    elif regime == "volatile":
-        score *= 0.65
-
-    conf = int(min(94, max(8, abs(score) * 55 + 42)))
-    min_score = float(strategy.get("minScore", 0.15))
-    strong = abs(score) >= max(0.38, min_score * 1.6) and conf >= 60
-    if score > min_score:
-        side = "STRONG_BUY" if strong else "BUY"
-    elif score < -min_score:
-        side = "STRONG_SELL" if strong else "SELL"
-    else:
-        side = "NO_TRADE"
-        conf = min(conf, 48)
-
-    return {
-        "side": side,
-        "conf": conf,
-        "strong": strong,
-        "score": round(score, 4),
-        "engines": [{k: v[k] for k in ("name", "vote", "w")} for v in votes],
-        "n_engines": len(votes),
-    }
-
-
-
-================================================================================
-FILE: brain\lab_engine.py
-SIZE: 2967
-SHA256: B8616518A50B4294A7EA33594AC2AD06D023103D112541277909B4B9328FAAA3
-================================================================================
-# -*- coding: utf-8 -*-
-"""Lab Analysis — پیش‌بینی چند-موتوره در پایتون"""
-from __future__ import annotations
-from brain.core import multi_tf_analyze, analyze_tf
-from brain.data_store import deep_fetch
-
-def run_lab_analysis(symbol: str, tf: str, limit: int = 500) -> dict:
-    result = multi_tf_analyze(symbol, primary=tf, limit=limit)
-    candles = deep_fetch(symbol, tf, limit)
-    forecast = build_forecast(candles, horizon=10, dir=result.get("signal", {}).get("score", 0))
-    result["forecast"] = forecast
-    result["bars"] = len(candles)
-    return result
-
-def build_forecast(candles: list, horizon: int = 10, dir: float = 0) -> list:
-    if len(candles) < 50:
-        return []
-    
-    closes = [c["c"] for c in candles]
-    last = candles[-1]
-    n = len(closes)
-    
-    atr_sum = 0
-    for i in range(max(1, n - 14), n):
-        atr_sum += max(
-            candles[i]["h"] - candles[i]["l"],
-            abs(candles[i]["h"] - candles[i-1]["c"]),
-            abs(candles[i]["l"] - candles[i-1]["c"]),
-        )
-    atr = atr_sum / 14 if n >= 14 else last["c"] * 0.01
-    
-    win = min(20, n)
-    s = closes[-win:]
-    sx = sy = sxy = sx2 = 0
-    for i in range(win):
-        sx += i
-        sy += s[i]
-        sxy += i * s[i]
-        sx2 += i * i
-    den = win * sx2 - sx * sx or 1
-    slope = (win * sxy - sx * sy) / den
-    slope_pct = slope / last["c"] if last["c"] > 0 else 0
-    
-    sigma2 = atr * atr
-    for i in range(1, min(30, n)):
-        ret = (closes[n-i] - closes[n-i-1]) / closes[n-i-1] if closes[n-i-1] > 0 else 0
-        sigma2 = atr * 0.00001 + 0.1 * ret * ret + 0.85 * sigma2
-    forecast_atr = sigma2 ** 0.5
-    
-    forecast = []
-    px = last["c"]
-    st_sec = 900
-    trend_bias = max(-1, min(1, slope_pct / 0.002))
-    
-    import random
-    random.seed(int(last.get("t", 0)))
-    
-    for i in range(1, horizon + 1):
-        o = px
-        trend_move = trend_bias * forecast_atr * (0.5 + 0.5 * (i / horizon))
-        volatility = forecast_atr * (1 - (i / (horizon * 2)))
-        noise = (random.random() - 0.5) * volatility * 0.8
-        c = o + trend_move + noise
-        
-        wick_up = forecast_atr * (0.2 + random.random() * 0.3)
-        wick_down = forecast_atr * (0.2 + random.random() * 0.3)
-        
-        h = max(o, c) + wick_up
-        l = min(o, c) - wick_down
-        h = max(h, o, c)
-        l = min(l, o, c)
-        
-        if h - l < forecast_atr * 0.3:
-            mid = (h + l) / 2
-            h = mid + forecast_atr * 0.2
-            l = mid - forecast_atr * 0.2
-            h = max(h, o, c)
-            l = min(l, o, c)
-        
-        forecast.append({
-            "time": last.get("t", 0) + i * st_sec,
-            "open": round(o, 8),
-            "high": round(h, 8),
-            "low": round(l, 8),
-            "close": round(c, 8),
-        })
-        px = c
-    
-    return forecast
-
-
-================================================================================
-FILE: brain\meta_gate.py
-SIZE: 4126
-SHA256: 866531444632DBE9145BB780B5C6E4469A9E6600A53B92423B3DC4189C887A23
-================================================================================
-# -*- coding: utf-8 -*-
-"""
-meta_gate.py — Gate هم‌تراز با Meta-Ensemble + Strict Quality سمت JS
-
-روی خروجی Brain اعمال می‌شود تا سیگنال سرور همان فلسفه fail-closed را داشته باشد.
-"""
-from __future__ import annotations
-from typing import Any
-
-
-# آستانه‌های عادی
-OOS_FLOOR = 0.552
-OOS_FLOOR_STRICT = 0.575
-MIN_OOS_TRADES = 22
-MIN_OOS_TRADES_STRICT = 28
-MIN_SCORE = 0.15
-MIN_SCORE_STRICT = 0.22
-MIN_CONF = 52
-MIN_CONF_STRICT = 58
-MIN_CONF_STRONG = 62
-MIN_CONF_STRONG_STRICT = 68
-MIN_PF = 1.0
-
-
-def _f(x, default=0.0) -> float:
-    try:
-        if x is None:
-            return default
-        return float(x)
-    except (TypeError, ValueError):
-        return default
-
-
-def apply_meta_gate(payload: dict[str, Any], strict: bool = False) -> dict[str, Any]:
-    """
-    payload: خروجی analyze / multi_tf_analyze / lab-analyze
-    strict: اگر True، آستانه‌های Strict Quality اعمال می‌شود
-    """
-    if not isinstance(payload, dict):
-        return payload
-
-    out = dict(payload)
-    sig = dict(out.get("signal") or {})
-    wf = out.get("walkforward") or {}
-    if not isinstance(wf, dict):
-        wf = {}
-
-    oos_floor = OOS_FLOOR_STRICT if strict else OOS_FLOOR
-    min_trades = MIN_OOS_TRADES_STRICT if strict else MIN_OOS_TRADES
-    min_score = MIN_SCORE_STRICT if strict else MIN_SCORE
-    min_conf = MIN_CONF_STRICT if strict else MIN_CONF
-    min_conf_strong = MIN_CONF_STRONG_STRICT if strict else MIN_CONF_STRONG
-
-    side = str(sig.get("side") or "NO_TRADE").upper()
-    score = _f(sig.get("score"))
-    conf = int(_f(sig.get("conf"), 50))
-    tradable = sig.get("tradable")
-    reasons: list[str] = []
-
-    # Walk-forward metrics
-    acc = _f(wf.get("acc"), -1.0)
-    trades = int(_f(wf.get("trades") or wf.get("n"), 0))
-    net = _f(wf.get("net_return"), 0.0)
-    pf_raw = wf.get("profit_factor", 0)
-    try:
-        pf = float("inf") if pf_raw == "inf" else float(pf_raw)
-    except (TypeError, ValueError):
-        pf = 0.0
-
-    # 1) OOS gate (هم‌تراز Meta JS)
-    oos_ok = True
-    if trades >= 12 and acc >= 0:
-        if acc < oos_floor:
-            oos_ok = False
-            reasons.append(f"oos_acc={acc:.3f}<{oos_floor}")
-        if trades < min_trades:
-            oos_ok = False
-            reasons.append(f"oos_n={trades}<{min_trades}")
-        if net <= 0:
-            oos_ok = False
-            reasons.append(f"net_return={net:.4f}<=0")
-        if pf != float("inf") and pf < MIN_PF:
-            oos_ok = False
-            reasons.append(f"pf={pf:.3f}<{MIN_PF}")
-
-    # 2) Score / conf
-    if abs(score) < min_score and "STRONG" not in side:
-        oos_ok = False
-        reasons.append(f"|score|={abs(score):.3f}<{min_score}")
-
-    need_conf = min_conf_strong if "STRONG" in side else min_conf
-    if conf < need_conf and side not in ("NO_TRADE", "HOLD"):
-        oos_ok = False
-        reasons.append(f"conf={conf}<{need_conf}")
-
-    # 3) primary tradable از core
-    if tradable is False:
-        oos_ok = False
-        reasons.append("core_tradable=false")
-
-    if not oos_ok:
-        sig["side"] = "NO_TRADE"
-        sig["strong"] = False
-        sig["tradable"] = False
-        sig["conf"] = min(conf, 48)
-        prev = sig.get("reason") or ""
-        gate_tag = "StrictGate" if strict else "MetaGate"
-        sig["reason"] = (prev + f" · {gate_tag} blocked: " + "; ".join(reasons)).strip(" ·")
-        sig["gate"] = {
-            "blocked": True,
-            "strict": strict,
-            "reasons": reasons,
-            "oos_acc": acc if acc >= 0 else None,
-            "oos_trades": trades,
-            "net_return": net,
-            "profit_factor": pf_raw,
-        }
-    else:
-        sig["tradable"] = True if tradable is not False else False
-        sig["gate"] = {
-            "blocked": False,
-            "strict": strict,
-            "reasons": [],
-            "oos_acc": acc if acc >= 0 else None,
-            "oos_trades": trades,
-        }
-
-    out["signal"] = sig
-    out["meta_gate"] = sig.get("gate")
-    out["strict"] = bool(strict)
-    return out
-
-
-
-================================================================================
-FILE: brain\radar.py
-SIZE: 1694
-SHA256: DEFB82467899F044E3746CDF318D5D4E4B737697F6FFB32906BF8F78E769332C
-================================================================================
-# -*- coding: utf-8 -*-
-"""Radar symbol availability audit against live Tabdeal exchangeInfo."""
-from __future__ import annotations
-
-import json
-import re
-import time
-import urllib.request
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent.parent
-SYMBOLS_FILE = ROOT / "js" / "config" / "symbols.js"
-
-
-def _get_json(url: str, timeout: int = 15):
-    req = urllib.request.Request(url, headers={"User-Agent": "Tabdeal-Terminal/6", "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8"))
-
-
-def radar_symbols() -> list[str]:
-    text = SYMBOLS_FILE.read_text(encoding="utf-8")
-    return sorted(set(re.findall(r"'([A-Z0-9]+USDT)'", text)))
-
-
-def audit_radar() -> dict:
-    radar = radar_symbols()
-    errors = []
-    tabdeal = set()
-    try:
-        data = _get_json("https://api1.tabdeal.org/r/fapi/v1/exchangeInfo")
-        tabdeal = {str(x.get("symbol", "")).replace("_", "").upper() for x in data.get("symbols", [])}
-    except Exception as exc:
-        errors.append(f"tabdeal_exchangeInfo: {exc}")
-    supported = sorted(set(radar) & tabdeal)
-    unavailable = sorted(set(radar) - tabdeal) if tabdeal else sorted(radar)
-    return {
-        "ok": bool(tabdeal),
-        "at": int(time.time() * 1000),
-        "radar_count": len(radar),
-        "tabdeal_futures_count": len(tabdeal),
-        "supported_count": len(supported),
-        "unavailable_count": len(unavailable),
-        "supported": supported,
-        "unavailable": unavailable,
-        "api_errors": errors,
-        "policy": "unavailable symbols are reported and must not be presented as active Tabdeal futures symbols",
-    }
-
-
-
-================================================================================
-FILE: brain\strat_evo.py
-SIZE: 4342
-SHA256: 3E6F81793AFF5B9A272BB364855CB576C4E9C32CADE3ACF593A4B1DD28833D62
-================================================================================
-# -*- coding: utf-8 -*-
-"""Strategy Evolver — ژنتیک روی پارامترهای سیگنال در پایتون"""
-from __future__ import annotations
-import random
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from brain.data_store import deep_fetch
-from brain.core import walk_forward
-
-TFS = ['15m', '30m', '1h', '5m', '4h', '3m', '1d', '1m']
-POP_SIZE = 10
-
-def make_individual() -> dict:
-    return {
-        "minScore": round(random.uniform(0.22, 0.48), 3),
-        "onlyStrong": random.random() < 0.35,
-        "volW": round(random.uniform(0.85, 1.35), 3),
-        "momW": round(random.uniform(0.7, 1.3), 3),
-        "trendW": round(random.uniform(0.7, 1.3), 3),
-    }
-
-def evaluate(ind: dict, candles: list, tf: str) -> tuple[float, int, dict]:
-    # سریع‌تر از قبل: train/test کوچک‌تر + step=2 (هنوز OOS معنا‌دار)
-    wf = walk_forward(
-        candles, train=80, test=16, step=2,
-        min_score=float(ind.get("minScore", 0.15)),
-        only_strong=bool(ind.get("onlyStrong", False)),
-        strategy=ind,
-    )
-    # score is net OOS return penalized by drawdown; accuracy is only secondary
-    net = float(wf.get("net_return") or 0.0)
-    dd = float(wf.get("max_drawdown") or 0.0)
-    score = net - 0.5 * dd
-    n = int(wf.get("trades", wf.get("n", 0)) or 0)
-    return score, n, wf
-
-def mutate(parent: dict) -> dict:
-    c = make_individual()
-    c["minScore"] = round(max(0.18, min(0.52, parent["minScore"] + random.uniform(-0.06, 0.06))), 3)
-    c["volW"] = round(max(0.7, min(1.45, parent["volW"] + random.uniform(-0.12, 0.12))), 3)
-    c["momW"] = round(max(0.6, min(1.45, parent["momW"] + random.uniform(-0.12, 0.12))), 3)
-    c["trendW"] = round(max(0.6, min(1.45, parent["trendW"] + random.uniform(-0.12, 0.12))), 3)
-    return c
-
-def crossover(a: dict, b: dict) -> dict:
-    return {
-        "minScore": a["minScore"] if random.random() < 0.5 else b["minScore"],
-        "onlyStrong": a["onlyStrong"] if random.random() < 0.5 else b["onlyStrong"],
-        "volW": round((a["volW"] + b["volW"]) / 2, 3),
-        "momW": a["momW"] if random.random() < 0.5 else b["momW"],
-        "trendW": a["trendW"] if random.random() < 0.5 else b["trendW"],
-    }
-
-def run_evolution(symbol: str, generations: int = 5, pop_size: int = 10) -> dict:
-    results = {}
-    for tf in TFS:
-        try:
-            candles = deep_fetch(symbol, tf, 220)
-            if len(candles) < 100:
-                continue
-            
-            pop = [make_individual() for _ in range(pop_size)]
-            best = None
-            best_acc = 0
-            
-            for gen in range(generations):
-                scored = []
-                for ind in pop:
-                    score, n, wf = evaluate(ind, candles, tf)
-                    scored.append((score, n, ind, wf))
-                scored.sort(key=lambda x: x[0], reverse=True)
-                
-                if scored[0][0] > best_acc and scored[0][1] >= 20:
-                    best_acc = scored[0][0]
-                    best = {**scored[0][2], "score": scored[0][0], "n": scored[0][1],
-                            "tf": tf, "net_return": scored[0][3].get("net_return"),
-                            "max_drawdown": scored[0][3].get("max_drawdown"),
-                            "accuracy": scored[0][3].get("acc")}
-                
-                top = [s[2] for s in scored[:3]]
-                new_pop = top[:]
-                while len(new_pop) < pop_size:
-                    r = random.random()
-                    if r < 0.5 and len(top) >= 2:
-                        new_pop.append(crossover(top[0], top[1]))
-                    elif r < 0.8:
-                        new_pop.append(mutate(top[0]))
-                    else:
-                        new_pop.append(make_individual())
-                pop = new_pop
-            
-            if best:
-                results[tf] = best
-        except Exception as e:
-            results[tf] = {"error": str(e)}
-    
-    overall_best = None
-    overall_acc = 0
-    for tf, r in results.items():
-        acc = r.get("score", 0)
-        if acc > overall_acc:
-            overall_acc = acc
-            overall_best = {**r, "tf": tf}
-    
-    return {
-        "ok": True,
-        "best": results,
-        "overall_best": overall_best,
-        "generations": generations,
-    }
-
-
-
-================================================================================
-FILE: brain_server.py
-SIZE: 16173
-SHA256: A806D0BB861C1D2ED6162221F6BF06E7744A713DCA24BE008CD104B467C1D2C3
-================================================================================
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-brain_server.py v4 - مغز سنگین BitKing Pro :8791
-مسیرهای قبلی: /health /status /analyze /signal /walkforward /seed /cache /growth
-مسیرهای جدید: /bt-scan /strat-evo /bookt-train /lab-analyze /candles
-"""
-from __future__ import annotations
-
-import json
-import sys
-import threading
-import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-from urllib.parse import parse_qs, urlparse
-from urllib.request import Request, urlopen
-
-ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
-
-from brain.core import analyze, bulk_seed  # noqa: E402
-from brain.data_store import cache_stats, growth_status, load_cached, deep_fetch, live_price  # noqa: E402
-
-# ماژول‌های جدید
-from brain.bt_scanner import run_bt_scan  # noqa: E402
-from brain.strat_evo import run_evolution  # noqa: E402
-from brain.bookt_trainer import retrain_bookt  # noqa: E402
-from brain.lab_engine import run_lab_analysis  # noqa: E402
-from brain.radar import audit_radar  # noqa: E402
-
-PORT = 8791
-_cache: dict = {}
-_cache_lock = threading.Lock()
-_last: dict = {"ok": False, "ts": 0}
-
-
-def _json(handler: BaseHTTPRequestHandler, code: int, obj: dict) -> None:
-    body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-    handler.send_response(code)
-    handler.send_header("Content-Type", "application/json; charset=utf-8")
-    handler.send_header("Access-Control-Allow-Origin", "*")
-    handler.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
-    handler.send_header("Access-Control-Allow-Headers", "*")
-    handler.send_header("Content-Length", str(len(body)))
-    handler.end_headers()
-    handler.wfile.write(body)
-
-
-
-def _http_get_json(url: str, timeout: float = 8.0):
-    """GET JSON با User-Agent ساده (سرور-ساید — بدون CORS)."""
-    req = Request(url, headers={
-        "User-Agent": "BitKingBrain/4 OF-aggTrades",
-        "Accept": "application/json",
-    })
-    with urlopen(req, timeout=timeout) as resp:
-        raw = resp.read().decode("utf-8", errors="replace")
-    return json.loads(raw)
-
-
-def fetch_agg_trades_server(symbol: str = "BTCUSDT", limit: int = 500) -> dict:
-    """
-    نوار معاملات واقعی برای Order Flow.
-    خروجی: لیست سازگار با Binance aggTrades (a,p,q,T,m) تا parseAgg در فرانت کار کند.
-    """
-    symbol = "".join(ch for ch in str(symbol or "BTCUSDT").upper() if ch.isalnum()) or "BTCUSDT"
-    limit = max(50, min(1000, int(limit or 500)))
-    errors = []
-
-    # 1) Binance Futures
-    urls = [
-        ("binance-fapi", f"https://fapi.binance.com/fapi/v1/aggTrades?symbol={symbol}&limit={limit}"),
-        ("binance-spot", f"https://api.binance.com/api/v3/aggTrades?symbol={symbol}&limit={limit}"),
-        ("binance-vision", f"https://data-api.binance.vision/api/v3/aggTrades?symbol={symbol}&limit={limit}"),
-    ]
-
-    for src, url in urls:
-        try:
-            data = _http_get_json(url)
-            if isinstance(data, list) and len(data) >= 5:
-                return {"ok": True, "source": src, "n": len(data), "trades": data}
-            errors.append(f"{src}: empty_or_bad")
-        except Exception as e:
-            errors.append(f"{src}: {e}")
-
-    # 2) Bybit public recent trades (fallback)
-    try:
-        bybit_sym = symbol
-        url = f"https://api.bybit.com/v5/market/recent-trade?category=linear&symbol={bybit_sym}&limit={min(limit, 1000)}"
-        data = _http_get_json(url)
-        rows = (data or {}).get("result", {}).get("list") or []
-        out = []
-        for t in rows:
-            price = float(t.get("price") or 0)
-            qty = float(t.get("size") or 0)
-            ts = int(t.get("time") or 0)
-            side_raw = str(t.get("side") or "").lower()
-            # Bybit: Buy = تهاجم خریدار → m=false در استاندارد Binance
-            is_buyer_maker = side_raw.startswith("s")  # Sell → buyer is maker
-            if price > 0 and qty > 0 and ts > 0:
-                out.append({
-                    "a": t.get("execId") or f"{ts}-{price}",
-                    "p": str(price),
-                    "q": str(qty),
-                    "T": ts,
-                    "m": bool(is_buyer_maker),
-                })
-        if len(out) >= 5:
-            out.sort(key=lambda x: x["T"])
-            return {"ok": True, "source": "bybit-linear", "n": len(out), "trades": out}
-        errors.append("bybit: empty")
-    except Exception as e:
-        errors.append(f"bybit: {e}")
-
-    return {"ok": False, "source": "none", "n": 0, "trades": [], "errors": errors}
-
-
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, fmt: str, *args) -> None:
-        sys.stdout.write("[brain] " + (fmt % args) + "\n")
-        sys.stdout.flush()
-
-    def do_OPTIONS(self) -> None:
-        self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "*")
-        self.end_headers()
-
-    def do_GET(self) -> None:
-        global _last
-        u = urlparse(self.path)
-        path = u.path.rstrip("/") or "/"
-        q = parse_qs(u.query)
-        sym = (q.get("symbol") or ["BTCUSDT"])[0].upper()
-        tf = (q.get("tf") or q.get("interval") or ["15m"])[0]
-        try:
-            limit = int((q.get("limit") or ["5000"])[0])
-        except ValueError:
-            limit = 5000
-        limit = min(15000, max(200, limit))
-
-        if path in ("/health", "/"):
-            _json(self, 200, {
-                "ok": True,
-                "service": "BitKing-Brain-v4",
-                "port": PORT,
-                "engines": 7,
-                "endpoints": [
-                    "/health", "/status", "/cache", "/growth", "/seed",
-                    "/analyze", "/signal", "/walkforward",
-                    "/bt-scan", "/strat-evo", "/bookt-train", "/lab-analyze",
-                    "/candles", "/price", "/radar-status", "/aggTrades", "/depth",
-                ],
-            })
-            return
-
-        if path == "/cache":
-            _json(self, 200, {"ok": True, **cache_stats()})
-            return
-
-        if path == "/growth":
-            _json(self, 200, {"ok": True, **growth_status()})
-            return
-
-        if path == "/radar-status":
-            try:
-                _json(self, 200, audit_radar())
-            except Exception as e:
-                _json(self, 500, {"ok": False, "error": str(e)})
-            return
-
-        if path == "/status":
-            with _cache_lock:
-                _json(self, 200, {"ok": True, "last": _last, "cache": cache_stats()})
-            return
-
-        if path == "/seed":
-            try:
-                per = min(10000, limit)
-                data = bulk_seed(sym, per_tf=per)
-                _json(self, 200, {"ok": True, **data})
-            except Exception as e:
-                _json(self, 500, {"ok": False, "error": str(e)})
-            return
-
-        # === Candles جدید (کندل خام از کش/نوبیتکس) ===
-        if path == "/price":
-            try:
-                data = live_price(sym)
-                _json(self, 200 if data.get("ok") else 503, data)
-            except Exception as e:
-                _json(self, 500, {"ok": False, "error": str(e), "price": 0})
-            return
-
-        # === Order Flow: نوار معاملات واقعی (aggTrades) ===
-        if path == "/aggTrades":
-            try:
-                try:
-                    lim = int((q.get("limit") or ["500"])[0])
-                except ValueError:
-                    lim = 500
-                lim = max(50, min(1000, lim))
-                data = fetch_agg_trades_server(sym, lim)
-                # برای سازگاری با of-trades.parseAgg: اگر ok بود آرایهٔ خام هم قابل خواندن است
-                # فرانت هم object با trades را می‌فهمد (پس از پچ of-trades)
-                if data.get("ok") and data.get("trades"):
-                    _json(self, 200, data)
-                else:
-                    _json(self, 503, data)
-            except Exception as e:
-                _json(self, 500, {"ok": False, "error": str(e), "trades": []})
-            return
-
-
-        if path == "/depth":
-            try:
-                from brain.data_store import _to_tabdeal_sym, _http_json
-                td = _to_tabdeal_sym(sym)
-                limit_d = 20
-                try:
-                    limit_d = min(50, int((q.get("limit") or ["20"])[0]))
-                except Exception:
-                    pass
-                data = None
-                for base in ("http://127.0.0.1:8787", "https://api1.tabdeal.org"):
-                    for path_d in (
-                        f"/r/fapi/v1/depth?symbol={td}&limit={limit_d}",
-                        f"/r/fapi/v1/depth?symbol={sym}&limit={limit_d}",
-                    ):
-                        try:
-                            data = _http_json(base + path_d, timeout=6)
-                            if data and data.get("bids") and data.get("asks"):
-                                break
-                        except Exception:
-                            data = None
-                    if data and data.get("bids"):
-                        break
-                if data and data.get("bids"):
-                    _json(self, 200, {"ok": True, "symbol": sym, "src": "tabdeal", **{k: data[k] for k in data if k in ("bids","asks","lastUpdateId")}})
-                else:
-                    _json(self, 503, {"ok": False, "error": "depth unavailable"})
-            except Exception as e:
-                _json(self, 500, {"ok": False, "error": str(e)})
-            return
-
-        if path == "/candles":
-            try:
-                force = (q.get("force") or ["0"])[0].lower() in ("1", "true", "yes")
-                candles = load_cached(sym, tf, limit)
-                # اگر آخرین کندل با قیمت زنده خیلی فاصله داشت → کش کهنه است (IRT/قدیمی)
-                try:
-                    lp = live_price(sym)
-                    if lp.get("ok") and candles:
-                        last_c = float(candles[-1].get("c") or 0)
-                        px = float(lp["price"])
-                        if px > 0 and last_c > 0 and abs(last_c - px) / px > 0.004:
-                            force = True
-                except Exception:
-                    pass
-                if len(candles) < max(30, int(limit * 0.3)):
-                    candles = deep_fetch(sym, tf, max(limit, 300))
-                elif force and len(candles) < limit:
-                    # force سبک: فقط اگر کم است؛ deep سنگین را بلاک نکن
-                    try:
-                        more = deep_fetch(sym, tf, max(limit, 300))
-                        if more and len(more) > len(candles):
-                            candles = more
-                    except Exception:
-                        pass
-                src = "cache"
-                if candles:
-                    src = str(candles[-1].get("src") or "bybit")
-                out = []
-                for c in candles[-limit:]:
-                    out.append({
-                        "time": int(c["t"]),
-                        "open": float(c["o"]),
-                        "high": float(c["h"]),
-                        "low": float(c["l"]),
-                        "close": float(c["c"]),
-                        "volume": float(c.get("v", 0)),
-                        "src": c.get("src") or src,
-                    })
-                _json(self, 200, {
-                    "ok": True,
-                    "symbol": sym,
-                    "tf": tf,
-                    "limit": limit,
-                    "count": len(out),
-                    "src": src,
-                    "forced": force,
-                    "candles": out,
-                })
-            except Exception as e:
-                _json(self, 500, {"ok": False, "error": str(e)})
-            return
-
-        # === BT SCAN جدید ===
-        if path == "/bt-scan":
-            try:
-                result = run_bt_scan(sym, limit=max(300, min(limit, 1000)))
-                _json(self, 200, result)
-            except Exception as e:
-                _json(self, 500, {"ok": False, "error": str(e)})
-            return
-
-        # === Strategy Evolver جدید ===
-        if path == "/strat-evo":
-            try:
-                gens = int((q.get("generations") or ["8"])[0])
-                gens = max(1, min(30, gens))
-                pop = int((q.get("pop") or ["12"])[0])
-                pop = max(6, min(20, pop))
-                result = run_evolution(sym, generations=gens, pop_size=pop)
-                _json(self, 200, result)
-            except Exception as e:
-                _json(self, 500, {"ok": False, "error": str(e)})
-            return
-
-        # === Bookt Trainer جدید ===
-        if path == "/bookt-train":
-            try:
-                result = retrain_bookt(sym, tf=tf, limit=min(2000, max(500, limit)))
-                _json(self, 200, result)
-            except Exception as e:
-                _json(self, 500, {"ok": False, "error": str(e)})
-            return
-
-        # === Lab Analysis جدید ===
-        if path == "/lab-analyze":
-            try:
-                result = run_lab_analysis(sym, tf, limit=max(200, min(limit, 1000)))
-                with _cache_lock:
-                    _last = result
-                _json(self, 200, result)
-            except Exception as e:
-                _json(self, 500, {"ok": False, "error": str(e)})
-            return
-
-        # === مسیرهای قبلی ===
-        if path in ("/analyze", "/signal", "/walkforward"):
-            key = f"{sym}|{tf}|{limit}"
-            now = time.time()
-            with _cache_lock:
-                hit = _cache.get(key)
-                if hit and now - hit["at"] < 40:
-                    _json(self, 200, hit["data"])
-                    return
-            try:
-                data = analyze(sym, tf, limit)
-                if path == "/signal":
-                    data = {
-                        "ok": True, "symbol": sym, "tf": tf,
-                        "signal": data.get("signal"), "bars": data.get("bars"),
-                        "multi": data.get("multi"), "ms": data.get("ms"),
-                        "source": data.get("source"), "ts": data.get("ts"),
-                    }
-                elif path == "/walkforward":
-                    data = {
-                        "ok": True, "symbol": sym, "tf": tf,
-                        "walkforward": data.get("walkforward"),
-                        "bars": data.get("bars"), "ms": data.get("ms"),
-                    }
-                with _cache_lock:
-                    _cache[key] = {"at": now, "data": data}
-                    _last = data
-                _json(self, 200, data)
-            except Exception as e:
-                _json(self, 500, {"ok": False, "error": str(e)})
-            return
-
-        _json(self, 404, {
-            "ok": False, "error": "not_found",
-            "paths": [
-                "/health", "/status", "/cache", "/growth", "/seed",
-                "/analyze", "/signal", "/walkforward",
-                "/bt-scan", "/strat-evo", "/bookt-train", "/lab-analyze",
-                "/candles", "/radar-status", "/aggTrades", "/depth",
-            ],
-        })
-
-
-def main() -> None:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
-    except Exception:
-        pass
-    httpd = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    print(f"[brain] BitKing Brain v4 on http://127.0.0.1:{PORT}", flush=True)
-    print("[brain] 7 engines · multi-TF · disk cache · deep klines", flush=True)
-    print("[brain] endpoints: /price /candles /aggTrades /analyze /bt-scan /strat-evo /bookt-train /lab-analyze", flush=True)
-    try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
-        print("[brain] stop", flush=True)
-
-
-if __name__ == "__main__":
-    main()
-
-
-
-================================================================================
-FILE: css\components.css
-SIZE: 36259
-SHA256: F508A0349DC19FB2C474042E51558AEF68414FEB26DE86E9C654D9BECDE5BD26
+FILE: js\chart\focus-chart.js
+SIZE: 27476
+SHA256: F2DD70DD4C7556FA339FB3875FDDCD597111168BF6C26F2C34055CE6C1BCEA52
 ================================================================================
 /**
- * css/components.css
- * BitKing Pro Terminal — دکمه‌ها، فرم‌ها، جدول‌ها، Order Form
- */
-
-/* ═══════════════════════════════════════════ */
-/* ─── Buttons ─── */
-/* ═══════════════════════════════════════════ */
-.btn {
-  background: var(--bg3);
-  border: 1px solid var(--bd);
-  color: var(--tx);
-  padding: 6px 11px;
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 600;
-  transition: all .15s ease;
-  font-family: inherit;
-}
-
-.btn:hover {
-  background: var(--bg4);
-  border-color: var(--tx2);
-}
-
-.btn-gn {
-  background: var(--gn) !important;
-  border: none !important;
-  color: #fff !important;
-  font-weight: 700;
-}
-
-.btn-rd {
-  background: var(--rd) !important;
-  border: none !important;
-  color: #fff !important;
-  font-weight: 700;
-}
-
-.btn-gn:hover,
-.btn-rd:hover {
-  filter: brightness(1.1);
-}
-
-/* ═══════════════════════════════════════════ */
-/* ─── Ticker ─── */
-/* ═══════════════════════════════════════════ */
-.ticker {
-  grid-column: 1 / -1;
-  background: var(--bg2);
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 0 10px;
-  flex-wrap: wrap;
-  font-size: 12px;
-}
-
-.ticker .price {
-  font-size: 17px;
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-}
-
-.ticker .price.up { color: var(--gn); }
-.ticker .price.dn { color: var(--rd); }
-
-.ticker .chg {
-  font-weight: 700;
-  font-size: 13px;
-}
-
-.ticker .chg.up { color: var(--gn); }
-.ticker .chg.dn { color: var(--rd); }
-
-.ticker .meta {
-  color: var(--tx2);
-  display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
-  font-size: 12px;
-}
-
-.ticker .meta b {
-  color: var(--tx);
-  font-weight: 700;
-}
-
-.dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  vertical-align: middle;
-  margin-left: 3px;
-}
-
-.dot.on {
-  background: var(--gn);
-  box-shadow: 0 0 6px var(--gn);
-}
-
-.dot.off {
-  background: var(--tx3);
-}
-
-/* ═══════════════════════════════════════════ */
-/* ─── Orderbook ─── */
-/* ═══════════════════════════════════════════ */
-.ob-h {
-  display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  color: var(--tx2);
-  font-size: 11px;
-  padding: 4px 8px;
-  border-bottom: 1px solid var(--bd);
-  font-weight: 600;
-}
-
-.ob-r {
-  display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  padding: 2px 8px;
-  font-variant-numeric: tabular-nums;
-  font-size: 12px;
-  position: relative;
-  cursor: pointer;
-}
-
-.ob-r:hover { background: var(--bg3); }
-
-.ob-r .bar {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  opacity: .2;
-  pointer-events: none;
-  left: 0;
-}
-
-.ob-r.ask .bar { background: var(--rd); }
-.ob-r.bid .bar { background: var(--gn); }
-
-.ob-r.ask .pr {
-  color: var(--rd);
-  font-weight: 600;
-}
-
-.ob-r.bid .pr {
-  color: var(--gn);
-  font-weight: 600;
-}
-
-.ob-mid {
-  text-align: center;
-  padding: 6px;
-  font-size: 15px;
-  font-weight: 800;
-  border-top: 1px solid var(--bd);
-  border-bottom: 1px solid var(--bd);
-  background: var(--bg2);
-  font-variant-numeric: tabular-nums;
-}
-
-/* ═══════════════════════════════════════════ */
-/* ─── Chart ─── */
-/* ═══════════════════════════════════════════ */
-#chartBox {
-  flex: 1;
-  min-height: 200px;
-  position: relative;
-}
-
-.cload {
-  position: absolute;
-  inset: 0;
-  background: rgba(13, 17, 23, .7);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--tx2);
-  font-size: 13px;
-  z-index: 5;
-}
-
-.ctool {
-  display: flex;
-  gap: 2px;
-  padding: 5px 6px;
-  background: var(--bg2);
-  border-bottom: 1px solid var(--bd);
-  align-items: center;
-  flex-wrap: wrap;
-  flex-shrink: 0;
-}
-
-.ctool button {
-  background: transparent;
-  border: 1px solid transparent;
-  color: var(--tx2);
-  padding: 4px 8px;
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 600;
-  font-family: inherit;
-}
-
-.ctool button:hover {
-  color: var(--tx);
-  background: var(--bg3);
-}
-
-.ctool button.on {
-  color: #fff;
-  background: var(--ac2);
-  border-color: var(--ac2);
-}
-
-.ind-bar {
-  display: flex;
-  gap: 4px;
-  padding: 4px 8px;
-  background: var(--bg2);
-  border-bottom: 1px solid var(--bd);
-  flex-wrap: wrap;
-  align-items: center;
-  flex-shrink: 0;
-}
-
-.ind-bar span {
-  font-size: 11px;
-  color: var(--tx2);
-  font-weight: 700;
-  margin-left: 4px;
-}
-
-.ind-bar button {
-  padding: 3px 8px;
-  font-size: 11px;
-  font-weight: 700;
-  border-radius: 3px;
-  cursor: pointer;
-  border: 1px solid var(--bd);
-  background: var(--bg3);
-  color: var(--tx2);
-  font-family: inherit;
-}
-
-.ind-bar button.on {
-  background: var(--ac2);
-  color: #fff;
-  border-color: var(--ac2);
-}
-
-.ind-bar button:hover {
-  border-color: var(--ac);
-  color: var(--ac);
-}
-
-.rsi-box,
-.macd-box {
-  height: 80px;
-  border-top: 1px solid var(--bd);
-  flex-shrink: 0;
-  display: none;
-}
-
-.rsi-box.show,
-.macd-box.show {
-  display: block;
-}
-
-.macd-box {
-  height: 90px;
-}
-
-.pred-box {
-  display: none;
-  padding: 8px 12px;
-  background: var(--bg2);
-  border-top: 1px solid var(--bd);
-  flex-shrink: 0;
-  font-size: 12px;
-}
-
-.pred-box.show { display: block; }
-
-.pred-box .pred-row {
-  display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
-  align-items: center;
-}
-
-.pred-box .pred-badge {
-  padding: 4px 10px;
-  border-radius: 4px;
-  font-weight: 800;
-  font-size: 13px;
-}
-
-.pred-box .pred-badge.up {
-  background: var(--gnb);
-  color: var(--gn);
-}
-
-.pred-box .pred-badge.dn {
-  background: var(--rdb);
-  color: var(--rd);
-}
-
-.pred-box .pred-acc {
-  font-weight: 700;
-  color: var(--ac);
-}
-
-.pred-box .pred-note {
-  color: var(--tx2);
-  font-size: 11px;
-  margin-top: 4px;
-}
-
-/* ═══════════════════════════════════════════ */
-/* ─── Balance cards ─── */
-/* ═══════════════════════════════════════════ */
-.bal {
-  background: var(--bg3);
-  border: 1px solid var(--bd);
-  border-radius: 5px;
-  padding: 8px 10px;
-  margin-bottom: 5px;
-}
-
-.bal .lb {
-  color: var(--tx2);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.bal .vl {
-  font-size: 16px;
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-  margin-top: 2px;
-}
-
-/* ═══════════════════════════════════════════ */
-/* ─── Tabs & Tables ─── */
-/* ═══════════════════════════════════════════ */
-.bot {
-  grid-column: 1 / -1;
-  background: var(--bg);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  min-height: 0;
-}
-
-.tabs {
-  display: flex;
-  background: var(--bg2);
-  border-bottom: 1px solid var(--bd);
-  flex-shrink: 0;
-}
-
-.tabs button {
-  background: none;
-  border: none;
-  color: var(--tx2);
-  padding: 8px 14px;
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 700;
-  border-bottom: 3px solid transparent;
-  font-family: inherit;
-}
-
-.tabs button:hover { color: var(--tx); }
-
-.tabs button.on {
-  color: var(--ac);
-  border-bottom-color: var(--ac);
-}
-
-.tc {
-  display: none;
-  overflow: auto;
-  flex: 1;
-  padding: 0 6px;
-  min-height: 0;
-}
-
-.tc.on { display: block; }
-
-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12px;
-}
-
-th {
-  text-align: right;
-  color: var(--tx2);
-  font-weight: 700;
-  padding: 6px 4px;
-  border-bottom: 1px solid var(--bd);
-  font-size: 11px;
-  position: sticky;
-  top: 0;
-  background: var(--bg);
-  z-index: 1;
-}
-
-td {
-  padding: 5px 4px;
-  border-bottom: 1px solid var(--bd);
-  font-variant-numeric: tabular-nums;
-  font-weight: 500;
-}
-
-.lg, .pp {
-  color: var(--gn);
-  font-weight: 700;
-}
-
-.sh, .pn {
-  color: var(--rd);
-  font-weight: 700;
-}
-
-.em {
-  color: var(--tx2);
-  text-align: center;
-  padding: 14px;
-  font-size: 12px;
-}
-
-/* ═══════════════════════════════════════════ */
-/* ─── Toast ─── */
-/* ═══════════════════════════════════════════ */
-.toast {
-  position: fixed;
-  bottom: 20px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: var(--bg3);
-  border: 1px solid var(--bd);
-  padding: 9px 16px;
-  border-radius: 6px;
-  z-index: 100;
-  display: none;
-  box-shadow: 0 6px 24px rgba(0, 0, 0, .4);
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--tx);
-}
-
-.toast.show { display: block; }
-.toast.ok { border-color: var(--gn); }
-.toast.er { border-color: var(--rd); }
-
-/* ═══════════════════════════════════════════ */
-/* ─── Market mode visibility ─── */
-/* ═══════════════════════════════════════════ */
-body.mode-spot [data-fut] { display: none !important; }
-body.mode-futures #spotFlags { display: none !important; }
-body.mode-spot #fundWrap,
-body.mode-spot #oiWrap { display: none !important; }
-body.mode-spot #tabPosBtn,
-body.mode-spot #tabTpslBtn { display: none !important; }
-body.mode-futures .type-t [data-fut] { display: inline-block !important; }
-body.mode-futures .row2[data-fut] { display: grid !important; }
-body.mode-futures .chk-row[data-fut] { display: flex !important; }
-body.mode-futures div[data-fut] { display: block !important; }
-
-/* ═══════════════════════════════════════════ */
-/* ─── Order Form ─── */
-/* ═══════════════════════════════════════════ */
-.oform {
-  padding: 0;
-  border-top: 2px solid var(--bd);
-  background: var(--bg2);
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  min-height: 0;
-}
-
-.oform-top {
-  padding: 8px 10px 0;
-  flex-shrink: 0;
-}
-
-.oform-body {
-  padding: 0 10px;
-  overflow-y: auto;
-  flex: 1;
-  min-height: 0;
-}
-
-.oform-foot {
-  padding: 8px 10px;
-  flex-shrink: 0;
-  border-top: 1px solid var(--bd);
-  background: var(--bg2);
-}
-
-.side-t {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 5px;
-  margin-bottom: 8px;
-}
-
-.side-t button {
-  padding: 10px;
-  border: 2px solid var(--bd);
-  background: var(--bg3);
-  color: var(--tx2);
-  border-radius: 5px;
-  cursor: pointer;
-  font-weight: 800;
-  font-size: 14px;
-  transition: all .15s;
-  font-family: inherit;
-}
-
-.side-t button.on.buy {
-  background: var(--gn) !important;
-  color: #fff !important;
-  border-color: var(--gn) !important;
-  box-shadow: 0 2px 8px rgba(63, 185, 80, .35);
-}
-
-.side-t button.on.sell {
-  background: var(--rd) !important;
-  color: #fff !important;
-  border-color: var(--rd) !important;
-  box-shadow: 0 2px 8px rgba(248, 81, 73, .35);
-}
-
-.type-t {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0;
-  margin-bottom: 8px;
-  border-bottom: 2px solid var(--bd);
-}
-
-.type-t button {
-  padding: 7px 10px;
-  background: none;
-  border: none;
-  color: var(--tx2);
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 700;
-  border-bottom: 3px solid transparent;
-  margin-bottom: -2px;
-  font-family: inherit;
-}
-
-.type-t button:hover { color: var(--tx); }
-
-.type-t button.on {
-  color: var(--ac);
-  border-bottom-color: var(--ac);
-}
-
-.tog-row {
-  display: flex;
-  gap: 4px;
-  margin-bottom: 7px;
-  flex-wrap: wrap;
-}
-
-.tog-row button {
-  flex: 1;
-  min-width: 55px;
-  padding: 6px;
-  font-size: 12px;
-  font-weight: 700;
-  background: var(--bg3);
-  border: 2px solid var(--bd);
-  color: var(--tx2);
-  border-radius: 4px;
-  cursor: pointer;
-  font-family: inherit;
-}
-
-.tog-row button.on {
-  border-color: var(--ac);
-  color: #fff;
-  background: var(--ac2);
-}
-
-.lev-row {
-  display: flex;
-  gap: 4px;
-  align-items: center;
-  margin-bottom: 6px;
-  flex-wrap: wrap;
-}
-
-.lev-row input {
-  width: 50px;
-  text-align: center;
-  padding: 5px;
-  background: var(--bg3);
-  border: 1px solid var(--bd);
-  color: var(--tx);
-  border-radius: 4px;
-  font-size: 13px;
-  font-weight: 700;
-  font-family: inherit;
-}
-
-.lev-btns {
-  display: flex;
-  gap: 3px;
-  flex-wrap: wrap;
-}
-
-.lev-btns button {
-  padding: 4px 7px;
-  font-size: 11px;
-  font-weight: 700;
-  background: var(--bg3);
-  border: 1px solid var(--bd);
-  color: var(--tx2);
-  border-radius: 3px;
-  cursor: pointer;
-  font-family: inherit;
-}
-
-.lev-btns button.on {
-  border-color: var(--ac);
-  color: #fff;
-  background: var(--ac2);
-}
-
-.row2 {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-
-.fg {
-  margin-bottom: 6px;
-}
-
-.fg label {
-  display: block;
-  color: var(--tx2);
-  margin-bottom: 3px;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.fg input,
-.fg select {
-  width: 100%;
-  background: var(--bg3);
-  border: 1px solid var(--bd);
-  color: var(--tx);
-  padding: 7px 9px;
-  border-radius: 4px;
-  font-size: 13px;
-  font-weight: 500;
-  font-family: inherit;
-}
-
-.fg input:focus,
-.fg select:focus {
-  outline: none;
-  border-color: var(--ac);
-  box-shadow: 0 0 0 2px var(--acb);
-}
-
-.pct-row {
-  display: flex;
-  gap: 3px;
-  margin-bottom: 6px;
-}
-
-.pct-row button {
-  flex: 1;
-  padding: 5px;
-  font-size: 12px;
-  font-weight: 700;
-  background: var(--bg3);
-  border: 1px solid var(--bd);
-  color: var(--tx);
-  border-radius: 4px;
-  cursor: pointer;
-  font-family: inherit;
-}
-
-.pct-row button:hover {
-  border-color: var(--ac);
-  color: var(--ac);
-  background: var(--acb);
-}
-
-.chk-row {
-  display: flex;
-  gap: 12px;
-  margin-bottom: 6px;
-  flex-wrap: wrap;
-}
-
-.chk-row label {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--tx);
-  font-size: 12px;
-  cursor: pointer;
-  font-weight: 600;
-}
-
-.chk-row input {
-  accent-color: var(--ac);
-  width: 15px;
-  height: 15px;
-}
-
-.notional {
-  color: var(--tx);
-  font-size: 12px;
-  margin-bottom: 7px;
-  font-weight: 600;
-  background: var(--bg3);
-  padding: 5px 8px;
-  border-radius: 4px;
-  border: 1px solid var(--bd);
-}
-
-/* ═══════════════════════════════════════════ */
-/* ─── Modal / Drawer (برای مراحل بعد) ─── */
-/* ═══════════════════════════════════════════ */
-.modal-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, .65);
-  z-index: 200;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  padding: 12px;
-}
-
-.modal-overlay.open { display: flex; }
-
-.modal {
-  background: var(--bg);
-  border: 1px solid var(--bd);
-  border-radius: 10px;
-  width: min(1100px, 96vw);
-  max-height: 92vh;
-  display: flex;
-  flex-direction: column;
-  box-shadow: 0 12px 48px rgba(0, 0, 0, .45);
-  overflow: hidden;
-}
-
-.modal.full {
-  width: 96vw;
-  height: 92vh;
-  max-height: 92vh;
-}
-
-.modal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--bd);
-  background: var(--bg2);
-  flex-shrink: 0;
-}
-
-.modal-head h2 {
-  font-size: 16px;
-  font-weight: 800;
-  margin: 0;
-}
-
-.modal-body {
-  padding: 12px 16px;
-  overflow: auto;
-  flex: 1;
-  min-height: 0;
-}
-
-.modal-close {
-  background: var(--bg3);
-  border: 1px solid var(--bd);
-  color: var(--tx);
-  padding: 6px 12px;
-  border-radius: 5px;
-  cursor: pointer;
-  font-weight: 700;
-  font-family: inherit;
-}
-
-.modal-close:hover {
-  border-color: var(--rd);
-  color: var(--rd);
-}
-
-/* Position Drawer */
-.pos-drawer {
-  position: fixed;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  z-index: 90;
-  background: var(--bg2);
-  border-top: 2px solid var(--ac);
-  box-shadow: 0 -8px 32px rgba(0, 0, 0, .35);
-  max-height: 55vh;
-  display: none;
-  flex-direction: column;
-}
-
-.pos-drawer.open { display: flex; }
-
-.pos-drawer .pd-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--bd);
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.pos-drawer .pd-head .title {
-  font-weight: 800;
-  font-size: 15px;
-}
-
-.pos-drawer .pd-body {
-  padding: 12px 14px;
-  overflow: auto;
-  flex: 1;
-}
-
-.pos-drawer .pd-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.pos-drawer .pd-card {
-  background: var(--bg3);
-  border: 1px solid var(--bd);
-  border-radius: 6px;
-  padding: 8px 10px;
-}
-
-.pos-drawer .pd-card .lb {
-  font-size: 11px;
-  color: var(--tx2);
-  font-weight: 600;
-}
-
-.pos-drawer .pd-card .vl {
-  font-size: 15px;
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-  margin-top: 2px;
-}
-
-.pos-drawer .pd-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 10px;
-}
-
-.pos-drawer .pd-actions button {
-  flex: 1;
-  min-width: 100px;
-  padding: 10px;
-  font-size: 13px;
-  font-weight: 700;
-  border-radius: 5px;
-  cursor: pointer;
-  border: 1px solid var(--bd);
-  font-family: inherit;
-}
-
-.pos-drawer .pd-actions .close-all {
-  background: var(--rd);
-  color: #fff;
-  border: none;
-}
-
-.pos-drawer .pd-actions .close-half {
-  background: var(--bg3);
-  color: var(--tx);
-}
-
-.pos-row { cursor: pointer; }
-.pos-row:hover { background: var(--bg3); }
-.pos-row.active { background: var(--acb); }
-/* ═══════════════════════════════════════════ */
-/* ─── Symbol Search Combobox ─── */
-/* ═══════════════════════════════════════════ */
-.sym-search-wrap {
-  position: relative;
-  min-width: 180px;
-  max-width: 240px;
-  flex-shrink: 0;
-}
-
-.sym-search-input {
-  width: 100%;
-  background: var(--bg3);
-  border: 1px solid var(--bd);
-  color: var(--tx);
-  padding: 6px 10px;
-  border-radius: 6px;
-  font-size: 13px;
-  font-weight: 700;
-  font-family: inherit;
-  transition: border-color .15s, box-shadow .15s;
-}
-
-.sym-search-input:focus {
-  outline: none;
-  border-color: var(--ac);
-  box-shadow: 0 0 0 2px var(--acb);
-}
-
-.sym-dropdown {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
-  z-index: 50;
-  background: var(--bg2);
-  border: 1px solid var(--bd);
-  border-radius: 8px;
-  max-height: 320px;
-  overflow-y: auto;
-  margin-top: 4px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, .35);
-}
-
-.sym-dropdown .item {
-  padding: 8px 12px;
-  cursor: pointer;
-  font-weight: 700;
-  font-size: 13px;
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  transition: all .1s;
-}
-
-.sym-dropdown .item:hover,
-.sym-dropdown .item.active {
-  background: var(--acb);
-  color: var(--ac);
-}
-
-.sym-dropdown .item .base {
-  color: var(--tx);
-}
-
-.sym-dropdown .item:hover .base {
-  color: var(--ac);
-}
-
-.sym-dropdown .item .quote {
-  color: var(--tx2);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.sym-dropdown .empty {
-  padding: 12px;
-  text-align: center;
-  color: var(--tx2);
-  font-size: 12px;
-}
-
-/* ═══════════════════════════════════════════ */
-/* ─── Volatility Radar ─── */
-/* ═══════════════════════════════════════════ */
-/* ═══════════════════════════════════════════ */
-/* ─── Volatility Radar ─── */
-/* ═══════════════════════════════════════════ */
-.vol-radar {
-  position: fixed;
-  bottom: 72px;
-  left: 14px;
-  z-index: 200;
-  background: var(--bg2);
-  border: 1px solid var(--bd);
-  border-radius: 12px;
-  padding: 10px 12px;
-  min-width: 280px;
-  max-width: 340px;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, .45);
-  font-size: 12px;
-  display: none;
-  animation: vrFadeIn .2s ease-out;
-}
-
-@keyframes vrFadeIn {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.vol-radar .vr-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-  font-weight: 800;
-}
-
-.vol-radar .vr-lamp {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--tx3);
-  flex-shrink: 0;
-  transition: all .3s;
-}
-
-.vol-radar .vr-lamp.on {
-  background: var(--gn);
-  box-shadow: 0 0 10px var(--gn);
-  animation: vrBlinkUp 0.8s ease-in-out infinite;
-}
-.vol-radar .vr-lamp.on-dn {
-  background: var(--rd);
-  box-shadow: 0 0 10px var(--rd);
-  animation: vrBlinkDn 0.8s ease-in-out infinite;
-}
-
-@keyframes vrBlinkUp {
-  0%, 100% { opacity: 1; box-shadow: 0 0 10px var(--gn); }
-  50%      { opacity: .4; box-shadow: 0 0 2px var(--gn); }
-}
-@keyframes vrBlinkDn {
-  0%, 100% { opacity: 1; box-shadow: 0 0 10px var(--rd); }
-  50%      { opacity: .4; box-shadow: 0 0 2px var(--rd); }
-}
-
-/* لامپ دکمه گرد رادار — چشمک سبز/قرمز */
-#volRadarLamp.blink-up {
-  animation: vrBtnBlinkUp 0.7s ease-in-out infinite alternate;
-}
-#volRadarLamp.blink-dn {
-  animation: vrBtnBlinkDn 0.7s ease-in-out infinite alternate;
-}
-@keyframes vrBtnBlinkUp {
-  from { box-shadow: 0 0 4px var(--gn); }
-  to   { box-shadow: 0 0 16px var(--gn), 0 0 4px #fff; }
-}
-@keyframes vrBtnBlinkDn {
-  from { box-shadow: 0 0 4px var(--rd); }
-  to   { box-shadow: 0 0 16px var(--rd), 0 0 4px #fff; }
-}
-
-.vol-radar .vr-badge.hot-dn {
-  background: rgba(248, 81, 73, 0.2);
-  color: var(--rd);
-  border-color: var(--rd);
-}
-
-.vol-radar .vr-title { flex: 1; }
-
-.vol-radar .vr-badge {
-  font-size: 10px;
-  padding: 2px 7px;
-  border-radius: 4px;
-  font-weight: 800;
-  background: var(--bg3);
-  color: var(--tx2);
-  transition: all .15s;
-}
-
-.vol-radar .vr-badge.hot {
-  background: var(--gnb);
-  color: var(--gn);
-}
-
-.vol-radar .vr-toggle {
-  cursor: pointer;
-  font-size: 14px;
-  padding: 0 4px;
-  color: var(--tx2);
-  font-family: inherit;
-}
-
-.vol-radar .vr-toggle:hover {
-  color: var(--rd);
-}
-
-.vol-radar select,
-.vol-radar .vr-select {
-  width: 100%;
-  background: var(--bg3);
-  border: 1px solid var(--bd);
-  color: var(--tx);
-  padding: 7px 8px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-  font-family: inherit;
-  transition: border-color .15s;
-}
-
-.vol-radar .vr-meta {
-  margin-top: 8px;
-  color: var(--tx2);
-  font-size: 11px;
-  line-height: 1.5;
-  min-height: 40px;
-}
-
-.vol-radar .vr-meta b { color: var(--tx); }
-
-.vol-radar .up { color: var(--gn); font-weight: 800; }
-.vol-radar .dn { color: var(--rd); font-weight: 800; }
-
-.vol-radar .vr-actions {
-  display: flex;
-  gap: 6px;
-  margin-top: 10px;
-}
-
-.vol-radar .vr-actions button {
-  flex: 1;
-  padding: 7px 6px;
-  font-size: 11px;
-  font-weight: 700;
-  border-radius: 5px;
-  border: 1px solid var(--bd);
-  background: var(--bg3);
-  color: var(--tx);
-  cursor: pointer;
-  font-family: inherit;
-  transition: all .12s;
-}
-
-.vol-radar .vr-actions button:hover {
-  border-color: var(--ac);
-  color: var(--ac);
-  transform: translateY(-1px);
-}
-/* ─── API Inputs ─── */
-.hr input[type="password"] {
-  transition: border-color .15s, box-shadow .15s;
-}
-
-.hr input[type="password"]:focus {
-  outline: none;
-  border-color: var(--ac);
-  box-shadow: 0 0 0 2px var(--acb);
-}
-/* ═══════════════════════════════════════════ */
-/* ─── Position Drawer (کشوی مدیریت پوزیشن) ─── */
-/* ═══════════════════════════════════════════ */
-.drawer {
-  position: fixed;
-  top: 0;
-  right: -400px; /* مخفی در سمت راست */
-  width: 400px;
-  height: 100vh;
-  background: var(--bg2);
-  border-left: 1px solid var(--bd);
-  box-shadow: -8px 0 32px rgba(0,0,0,.5);
-  z-index: 300;
-  transition: right 0.3s ease;
-  display: flex;
-  flex-direction: column;
-}
-
-/* ⭐ کلاس open که Drawer را نمایش می‌دهد */
-.drawer.open {
-  right: 0;
-}
-
-.drawer-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 16px;
-  background: var(--bg3);
-  border-bottom: 1px solid var(--bd);
-}
-
-.drawer-head h3 {
-  font-size: 14px;
-  font-weight: 800;
-  margin: 0;
-}
-
-.drawer-body {
-  flex: 1;
-  overflow-y: auto;
-  padding: 16px;
-}
-
-.drawer-foot {
-  display: flex;
-  gap: 8px;
-  padding: 12px 16px;
-  background: var(--bg3);
-  border-top: 1px solid var(--bd);
-}
-
-/* ── Backtest status sticker ── */
-.bt-sticker {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-inline-start: 10px;
-  padding: 3px 10px 3px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--bd);
-  background: var(--bg3);
-  cursor: pointer;
-  font-size: 11px;
-  font-weight: 800;
-  user-select: none;
-  transition: border-color .2s, box-shadow .2s, background .2s;
-}
-.bt-sticker:hover { border-color: #3a6a9c; }
-.bt-dot {
-  width: 8px; height: 8px; border-radius: 50%;
-  background: #666;
-  box-shadow: 0 0 0 0 transparent;
-  flex-shrink: 0;
-}
-.bt-sticker.ready .bt-dot,
-.bt-sticker.on .bt-dot {
-  background: #22c55e;
-  box-shadow: 0 0 8px #22c55eaa;
-  animation: btPulse 1.6s ease-in-out infinite;
-}
-.bt-sticker.running .bt-dot {
-  background: #eab308;
-  box-shadow: 0 0 8px #eab308aa;
-  animation: btPulse 0.7s ease-in-out infinite;
-}
-.bt-sticker.fail .bt-dot {
-  background: #ef4444;
-  box-shadow: 0 0 8px #ef4444aa;
-}
-.bt-sticker.idle .bt-dot { background: #6b7280; }
-.bt-label { color: var(--tx); letter-spacing: 0.5px; }
-.bt-meta { color: var(--tx2); font-weight: 700; font-size: 10px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bt-sticker.ready, .bt-sticker.on {
-  border-color: #166534;
-  background: rgba(34, 197, 94, 0.12);
-}
-.bt-sticker.running {
-  border-color: #a16207;
-  background: rgba(234, 179, 8, 0.12);
-}
-.bt-sticker.fail {
-  border-color: #991b1b;
-  background: rgba(239, 68, 68, 0.12);
-}
-@keyframes btPulse {
-  0%, 100% { transform: scale(1); opacity: 1; }
-  50% { transform: scale(1.25); opacity: 0.75; }
-}
-
-
-/* ── BT SCAN button (چشمک قرمز) ── */
-.bt-scan-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-inline-start: 8px;
-  padding: 3px 11px 3px 8px;
-  border-radius: 999px;
-  border: 1px solid #7f1d1d;
-  background: rgba(239, 68, 68, 0.12);
-  color: #fecaca;
-  cursor: pointer;
-  font-size: 11px;
-  font-weight: 800;
-  font-family: inherit;
-  user-select: none;
-  transition: background .2s, border-color .2s, box-shadow .2s;
-}
-.bt-scan-btn:hover {
-  border-color: #ef4444;
-  background: rgba(239, 68, 68, 0.22);
-}
-.bt-scan-btn .bt-scan-dot {
-  width: 8px; height: 8px; border-radius: 50%;
-  background: #ef4444;
-  box-shadow: 0 0 8px #ef4444;
-  flex-shrink: 0;
-}
-.bt-scan-btn.scanning .bt-scan-dot {
-  animation: btScanBlink 0.7s ease-in-out infinite;
-}
-.bt-scan-btn.scanning {
-  border-color: #ef4444;
-  background: rgba(239, 68, 68, 0.25);
-  box-shadow: 0 0 12px rgba(239, 68, 68, 0.35);
-}
-.bt-scan-btn.off {
-  opacity: 0.75;
-  border-color: #7f1d1d;
-}
-.bt-scan-btn.off .bt-scan-dot {
-  animation: none;
-  background: #991b1b;
-  box-shadow: none;
-}
-.bt-scan-meta {
-  font-size: 10px;
-  font-weight: 700;
-  color: #fca5a5;
-  max-width: 48px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-@keyframes btScanBlink {
-  0%, 100% { opacity: 1; transform: scale(1); box-shadow: 0 0 8px #ef4444; }
-  50% { opacity: 0.35; transform: scale(1.35); box-shadow: 0 0 14px #ef4444; }
-}
-
-/* Research Worker */
-.rw-card{border:1px solid var(--bd);border-radius:10px;padding:10px 12px;margin:8px 0;background:var(--bg3)}
-.rw-title{font-weight:800;font-size:13px;margin-bottom:4px}
-.rw-meta{font-size:11px;opacity:.8;margin:2px 0}
-.rw-hyp{font-size:12px;margin:6px 0;line-height:1.5}
-.rw-claims{margin:6px 0 0 16px;font-size:12px;line-height:1.45}
-.rw-badge{display:inline-block;padding:1px 6px;border-radius:6px;background:#1a3a5c;color:#7ec8ff;font-size:10px;font-weight:700}
-.rw-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-@media(max-width:900px){.rw-grid{grid-template-columns:1fr}}
-
-/* Worker learning button — آبی چشمک‌زن */
-.rw-learn-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-inline-start: 8px;
-  padding: 3px 11px 3px 8px;
-  border-radius: 999px;
-  border: 1px solid #1e3a8a;
-  background: rgba(59, 130, 246, 0.15);
-  color: #bfdbfe;
-  cursor: pointer;
-  font-size: 11px;
-  font-weight: 800;
-  font-family: inherit;
-  user-select: none;
-}
-.rw-learn-btn:hover {
-  border-color: #3b82f6;
-  background: rgba(59, 130, 246, 0.28);
-}
-.rw-learn-btn .rw-learn-dot {
-  width: 8px; height: 8px; border-radius: 50%;
-  background: #3b82f6;
-  box-shadow: 0 0 8px #3b82f6;
-  flex-shrink: 0;
-}
-.rw-learn-btn.learning .rw-learn-dot {
-  animation: rwLearnBlink 0.85s ease-in-out infinite;
-}
-.rw-learn-btn.learning {
-  border-color: #3b82f6;
-  background: rgba(59, 130, 246, 0.32);
-  box-shadow: 0 0 14px rgba(59, 130, 246, 0.4);
-}
-.rw-learn-btn.off .rw-learn-dot {
-  animation: none;
-  background: #1e40af;
-  box-shadow: none;
-  opacity: 0.7;
-}
-.rw-learn-pct {
-  font-size: 10px;
-  font-weight: 800;
-  color: #93c5fd;
-  min-width: 28px;
-}
-@keyframes rwLearnBlink {
-  0%, 100% { opacity: 1; transform: scale(1); box-shadow: 0 0 8px #3b82f6; }
-  50% { opacity: 0.35; transform: scale(1.3); box-shadow: 0 0 16px #60a5fa; }
-}
-
-/* کارآگاه — چراغ پلیس گردان */
-.det-light {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-inline-start: 8px;
-  padding: 3px 10px 3px 8px;
-  border-radius: 999px;
-  border: 1px solid #166534;
-  background: rgba(34, 197, 94, 0.15);
-  color: #bbf7d0;
-  cursor: pointer;
-  font-size: 11px;
-  font-weight: 800;
-  font-family: inherit;
-}
-.det-light .det-spin {
-  width: 10px; height: 10px; border-radius: 50%;
-  background: #22c55e;
-  box-shadow: 0 0 8px #22c55e;
-  animation: detSpin 1.2s linear infinite;
-  flex-shrink: 0;
-}
-.det-light.green {
-  border-color: #166534;
-  background: rgba(34, 197, 94, 0.18);
-  color: #bbf7d0;
-}
-.det-light.green .det-spin { background: #22c55e; box-shadow: 0 0 10px #22c55e; }
-.det-light.yellow {
-  border-color: #a16207;
-  background: rgba(234, 179, 8, 0.2);
-  color: #fef08a;
-}
-.det-light.yellow .det-spin {
-  background: #eab308;
-  box-shadow: 0 0 12px #eab308;
-  animation: detSpin 0.7s linear infinite;
-}
-.det-light.red {
-  border-color: #991b1b;
-  background: rgba(239, 68, 68, 0.22);
-  color: #fecaca;
-}
-.det-light.red .det-spin {
-  background: #ef4444;
-  box-shadow: 0 0 14px #ef4444;
-  animation: detSpin 0.45s linear infinite;
-}
-.det-meta { font-size: 10px; opacity: 0.9; }
-@keyframes detSpin {
-  0% { transform: scale(1); opacity: 1; filter: brightness(1); }
-  50% { transform: scale(1.35); opacity: 0.55; filter: brightness(1.4); }
-  100% { transform: scale(1); opacity: 1; filter: brightness(1); }
-}
-
-
-/* ── Auto Trader ── */
-.at-panel {
-  position: fixed; top: 56px; left: 50%; transform: translateX(-50%);
-  width: min(420px, 96vw); max-height: 80vh; overflow: auto;
-  background: #0e1520; border: 1px solid #2a3a50; border-radius: 12px;
-  box-shadow: 0 12px 40px rgba(0,0,0,.55); z-index: 9999;
-  display: none; flex-direction: column; color: #e8eef7;
-  font-family: inherit;
-}
-.at-head {
-  display: flex; align-items: center; gap: 10px;
-  padding: 12px 14px; border-bottom: 1px solid #243044;
-  background: #121a28; position: sticky; top: 0;
-}
-.at-mode {
-  font-size: 12px; font-weight: 800; padding: 3px 10px; border-radius: 999px;
-}
-.at-mode.demo { background: #5c4a1a; color: #ffd666; }
-.at-mode.live { background: #0d5c2e; color: #7dffa6; }
-.at-body { padding: 12px 14px 16px; display: flex; flex-direction: column; gap: 10px; }
-.at-row { display: flex; justify-content: space-between; font-size: 13px; opacity: .95; }
-.at-lab { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #9ab; }
-.at-lab input {
-  background: #0a1018; border: 1px solid #2a3a50; color: #e8eef7;
-  border-radius: 8px; padding: 8px 10px; font-size: 14px;
-}
-.at-check { font-size: 12px; display: flex; gap: 8px; align-items: center; }
-.at-hint { font-size: 11px; color: #7a8a9a; line-height: 1.5; margin: 0; }
-.at-actions { display: flex; gap: 8px; }
-.at-run {
-  flex: 1; background: #1b5e20; color: #fff; font-weight: 800;
-  padding: 10px; border-radius: 8px; border: none; cursor: pointer;
-}
-.at-run.on { background: #b71c1c; }
-.at-log {
-  margin-top: 6px; max-height: 160px; overflow: auto;
-  background: #080c12; border-radius: 8px; padding: 8px;
-  font-size: 11px; color: #9ab; font-family: ui-monospace, monospace;
-}
-.at-log div { padding: 2px 0; border-bottom: 1px solid #15202e; }
-#btnAutoTrade.on { background: #1b5e20 !important; color: #fff !important; box-shadow: 0 0 8px #1b5e2088; }
-#btnAutoMini.on { background: #0369a1 !important; color: #fff !important; box-shadow: 0 0 8px #0ea5e988; }
-/* Smart TF badge */
-.smart-tf-badge {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 3px 10px; border-radius: 999px; cursor: pointer;
-  font-size: 11px; font-weight: 800; border: 1px solid #2a4a6a;
-  background: #122030; color: #9cf; margin-inline-start: 4px;
-  user-select: none; white-space: nowrap;
-}
-.smart-tf-badge .stf-lab { opacity: .75; font-weight: 600; font-size: 10px; }
-.smart-tf-badge .stf-val { color: #e8f4ff; }
-.smart-tf-badge.good { border-color: #1b7a45; background: #0d2a1a; color: #8f8; }
-.smart-tf-badge.good .stf-val { color: #7dffa6; }
-.smart-tf-badge.mid { border-color: #7a6a1b; background: #2a2410; color: #fd6; }
-.smart-tf-badge.mid .stf-val { color: #ffe08a; }
-.smart-tf-badge.bad { border-color: #7a2a2a; background: #2a1212; color: #f99; }
-.smart-tf-badge.active { box-shadow: 0 0 10px #1b7a4588; }
-.smart-tf-badge:hover { filter: brightness(1.12); }
-
-.ticker .smart-tf-badge {
-  margin: 0 8px 0 4px;
-  padding: 2px 8px;
-  font-size: 10px;
-  vertical-align: middle;
-}
-.ticker .smart-tf-badge .stf-lab { font-size: 9px; }
-
-.api-status-badge {
-  display: inline-flex; align-items: center;
-  padding: 3px 10px; border-radius: 999px;
-  font-size: 11px; font-weight: 800;
-  border: 1px solid #555; background: #2a2a2a; color: #ccc;
-  margin: 0 4px; white-space: nowrap;
-}
-.api-status-badge.on {
-  border-color: #1b7a45; background: #0d2a1a; color: #7dffa6;
-}
-.api-status-badge.off {
-  border-color: #7a2a2a; background: #2a1212; color: #ff8a80;
-}
-
-#volRadarLamp.alive{background:#26a69a!important;box-shadow:0 0 8px rgba(38,166,154,.75)!important}
-
-#volRadarLamp.blink-dn {
-  background: #26a69a !important;
-  box-shadow: 0 0 12px #26a69a !important;
-  animation: volBlinkUp 0.8s ease-in-out infinite alternate;
-}
-
-/* BitKing Pro — API menu fully disabled */
-#btnOpenApi, #apiConnectModal, #apiStatusBar, #apiStatus,
-button[onclick*="openApiConnect"], button[onclick*="connectAPI"] {
-  display: none !important;
-  visibility: hidden !important;
-  pointer-events: none !important;
-}
-
-/* Chart indicators: always visible, independent of chart canvas sizing. */
-#indBar.ind-bar {
-  display: flex !important;
-  visibility: visible !important;
-  opacity: 1 !important;
-  position: relative;
-  z-index: 20;
-  min-height: 34px;
-  height: auto;
-  flex: 0 0 auto;
-  overflow-x: auto;
-  overflow-y: visible;
-  white-space: nowrap;
-  scrollbar-width: thin;
-}
-#indBar.ind-bar > span,
-#indBar.ind-bar > button {
-  display: inline-flex !important;
-  visibility: visible !important;
-  flex: 0 0 auto;
-  align-items: center;
-}
-#indBar.ind-bar > button[data-ind] {
-  min-width: 42px;
-  min-height: 26px;
-  position: relative;
-  z-index: 21;
-  pointer-events: auto !important;
-  touch-action: manipulation;
-}
-
-
-
-================================================================================
-FILE: css\layout.css
-SIZE: 3415
-SHA256: 5C26EE6735EE3B6A2633DF1EEAB6D9AAB2FEB80856D80A1EE9E05DC2BDA853CC
-================================================================================
-/**
- * css/layout.css
- * BitKing Pro Terminal — چیدمان کلی
- */
-
-* { box-sizing: border-box; margin: 0; padding: 0; }
-
-html, body {
-  height: 100%;
-  overflow: hidden;
-}
-
-body {
-  font-family: "Segoe UI", Tahoma, system-ui, -apple-system, sans-serif;
-  background: var(--bg);
-  color: var(--tx);
-  font-size: 13px;
-  line-height: 1.45;
-  transition: background .2s, color .2s;
-}
-
-/* ─── Header (دو ردیف — ارتفاع خودکار) ─── */
-header, header.app-header {
-  background: var(--bg2);
-  border-bottom: 1px solid var(--bd);
-  height: auto !important;
-  min-height: 42px;
-  max-height: none !important;
-  overflow: visible !important;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: flex-start;
-  padding: 6px 10px;
-  gap: 4px;
-}
-
-.logo {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 700;
-  font-size: 14px;
-  white-space: nowrap;
-}
-
-.logo .brand { color: var(--ac); }
-
-.badge {
-  font-size: 11px;
-  padding: 3px 8px;
-  border-radius: 4px;
-  font-weight: 600;
-}
-
-.badge.fut { background: var(--gnb); color: var(--gn); }
-.badge.spt { background: var(--acb); color: var(--ac); }
-
-.mode-b {
-  font-size: 11px;
-  padding: 3px 8px;
-  border-radius: 4px;
-  background: var(--yl);
-  color: #000;
-  font-weight: 600;
-}
-
-.hr {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-}
-
-/* ─── Market switch ─── */
-.mkt-switch {
-  display: flex;
-  border: 1px solid var(--bd);
-  border-radius: 5px;
-  overflow: hidden;
-}
-
-.mkt-switch button {
-  padding: 6px 14px;
-  border: none;
-  background: var(--bg3);
-  color: var(--tx2);
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 700;
-  font-family: inherit;
-}
-
-.mkt-switch button.on {
-  background: var(--ac2);
-  color: #fff;
-}
-
-/* ─── Layout grid ─── */
-.layout {
-  display: grid;
-  grid-template-columns: minmax(200px, 240px) minmax(0, 1fr) minmax(280px, 340px);
-  grid-template-rows: 40px minmax(0, 1fr) minmax(168px, 22vh); /* پایین: معاملات/پوزیشن دیده شود */
-  height: calc(100vh - var(--hdr-h, 90px));
-  gap: 1px;
-  background: var(--bd);
-  min-height: 0;
-}
-
-@media (max-width: 1200px) {
-  .layout {
-    grid-template-columns: minmax(180px, 210px) minmax(0, 1fr) minmax(260px, 300px);
-    grid-template-rows: 40px minmax(0, 1fr) minmax(150px, 24vh);
-  }
-}
-
-@media (max-width: 1100px) {
-  .layout {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto;
-    height: auto;
-  }
-  body { overflow: auto; height: auto; }
-}
-
-/* ─── Panels ─── */
-.panel {
-  background: var(--bg);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  min-height: 0;
-}
-
-.ptitle {
-  font-size: 12px;
-  color: var(--tx2);
-  padding: 7px 9px;
-  border-bottom: 1px solid var(--bd);
-  background: var(--bg2);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-weight: 700;
-  flex-shrink: 0;
-}
-
-.pscroll {
-  overflow: auto;
-  flex: 1;
-  padding: 6px 8px;
-  min-height: 0;
-}
-
-/* ─── Scrollbar ─── */
-.pscroll::-webkit-scrollbar,
-.oform-body::-webkit-scrollbar,
-.tc::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-.pscroll::-webkit-scrollbar-thumb,
-.oform-body::-webkit-scrollbar-thumb,
-.tc::-webkit-scrollbar-thumb {
-  background: var(--bd);
-  border-radius: 4px;
-}
-
-.pscroll::-webkit-scrollbar-thumb:hover,
-.oform-body::-webkit-scrollbar-thumb:hover {
-  background: var(--tx3);
-}
-
-
-================================================================================
-FILE: css\main.css
-SIZE: 2507
-SHA256: C2EC3EAA1338EA9450D9DF8696245556F16D880C8B5F479D033146A0342E050E
-================================================================================
-/**
- * css/main.css
- * BitKing Pro Terminal — نقطه ورود همه CSS
- */
-
-@import url('variables.css');
-@import url('layout.css');
-@import url('components.css');
-@import url('modals.css');
-/* API connected blink */
-@keyframes apiBlink {
-  0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(76, 175, 80, 0.55); }
-  50% { opacity: 0.75; box-shadow: 0 0 10px 2px rgba(76, 175, 80, 0.45); }
-}
-.api-status-badge.on {
-  background: #1b5e20 !important;
-  color: #b9f6ca !important;
-  border: 1px solid #69f0ae !important;
-  animation: apiBlink 1.2s ease-in-out infinite;
-  font-weight: 800 !important;
-}
-.api-status-badge.off {
-  background: #3a1a1a !important;
-  color: #ff8a80 !important;
-  border: 1px solid #c62828 !important;
-  animation: none;
-}
-.mode-b.mode-demo {
-  background: #5c4a1a !important;
-  color: #ffd666 !important;
-  border: 1px solid #c9a227 !important;
-}
-.mode-b.mode-live {
-  background: #0d5c2e !important;
-  color: #7dffa6 !important;
-  border: 1px solid #69f0ae !important;
-}
-
-
-/* ═══ Header دو طبقه ═══ */
-:root { --hdr-h: 88px; }
-header.app-header {
-  display: flex !important;
-  flex-direction: column !important;
-  gap: 6px !important;
-  padding: 8px 10px !important;
-  background: var(--bg2, #0d1218);
-  border-bottom: 1px solid var(--bd, #1e2a38);
-  flex-shrink: 0;
-  height: auto !important;
-  overflow: visible !important;
-}
-header.app-header .hdr-row {
-  display: flex !important;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-  width: 100%;
-  visibility: visible !important;
-  opacity: 1 !important;
-}
-header.app-header .hdr-status { min-height: 34px; }
-header.app-header .hdr-tools {
-  min-height: 36px;
-  padding-top: 6px;
-  border-top: 1px solid rgba(255,255,255,0.08);
-  display: flex !important;
-}
-header.app-header .hdr-tools .btn {
-  display: inline-flex !important;
-  align-items: center;
-  justify-content: center;
-  padding: 6px 10px;
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.quality-badge {
-  font-size: 11px; font-weight: 900; padding: 4px 10px; border-radius: 999px;
-  cursor: pointer; border: 1px solid #c9a227; background: #4a3a10; color: #ffe082;
-}
-.quality-badge.on { background: #1b5e20; color: #b9f6ca; border-color: #69f0ae; }
-.quality-badge.off { background: #333; color: #999; border-color: #555; }
-
-/* پایین — پوزیشن/سفارش همیشه دیده شود */
-.layout > .panel.bottom,
-.panel.bottom,
-#bottomPanel,
-.tabs-bottom {
-  min-height: 150px !important;
-}
-.ui-zoom-group .btn { min-width: 32px; }
-
-
-
-================================================================================
-FILE: css\modals.css
-SIZE: 17498
-SHA256: 504176BFA4F25102D6DCB297320B845B331C05E8CC353C51A951A35E551303DC
-================================================================================
-/**
- * css/modals.css
- * BitKing Pro Terminal — مودال‌ها و drawer
- */
-
-.modal-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, .65);
-  z-index: 200;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  padding: 12px;
-}
-
-.modal-overlay.open { display: flex; }
-
-.modal {
-  background: var(--bg);
-  border: 1px solid var(--bd);
-  border-radius: 10px;
-  width: min(1100px, 96vw);
-  max-height: 92vh;
-  display: flex;
-  flex-direction: column;
-  box-shadow: 0 12px 48px rgba(0, 0, 0, .45);
-  overflow: hidden;
-}
-
-.modal.full {
-  width: 96vw;
-  height: 92vh;
-  max-height: 92vh;
-}
-
-.modal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--bd);
-  background: var(--bg2);
-  flex-shrink: 0;
-}
-
-.modal-head h2 {
-  font-size: 16px;
-  font-weight: 800;
-  margin: 0;
-}
-
-.modal-body {
-  padding: 12px 16px;
-  overflow: auto;
-  flex: 1;
-  min-height: 0;
-}
-
-.modal-close {
-  background: var(--bg3);
-  border: 1px solid var(--bd);
-  color: var(--tx);
-  padding: 6px 12px;
-  border-radius: 5px;
-  cursor: pointer;
-  font-weight: 700;
-  font-family: inherit;
-}
-
-.modal-close:hover {
-  border-color: var(--rd);
-  color: var(--rd);
-}
-
-/* ═══════════════════════════════════════════ */
-/* ─── Position Drawer ─── */
-/* ═══════════════════════════════════════════ */
-.pos-drawer {
-  position: fixed;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  z-index: 90;
-  background: var(--bg2);
-  border-top: 2px solid var(--ac);
-  box-shadow: 0 -8px 32px rgba(0, 0, 0, .35);
-  max-height: 55vh;
-  display: none;
-  flex-direction: column;
-}
-
-.pos-drawer.open { display: flex; }
-
-.pos-drawer .pd-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--bd);
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.pos-drawer .pd-head .title {
-  font-weight: 800;
-  font-size: 15px;
-}
-
-.pos-drawer .pd-body {
-  padding: 12px 14px;
-  overflow: auto;
-  flex: 1;
-}
-
-.pos-drawer .pd-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-  gap: 8px;
-  margin-bottom: 12px;
-}
-
-.pos-drawer .pd-card {
-  background: var(--bg3);
-  border: 1px solid var(--bd);
-  border-radius: 6px;
-  padding: 8px 10px;
-}
-
-.pos-drawer .pd-card .lb {
-  font-size: 11px;
-  color: var(--tx2);
-  font-weight: 600;
-}
-
-.pos-drawer .pd-card .vl {
-  font-size: 15px;
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-  margin-top: 2px;
-}
-
-.pos-drawer .pd-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-top: 10px;
-}
-
-.pos-drawer .pd-actions button {
-  flex: 1;
-  min-width: 100px;
-  padding: 10px;
-  font-size: 13px;
-  font-weight: 700;
-  border-radius: 5px;
-  cursor: pointer;
-  border: 1px solid var(--bd);
-  font-family: inherit;
-}
-
-.pos-drawer .pd-actions .close-all {
-  background: var(--rd);
-  color: #fff;
-  border: none;
-}
-
-.pos-drawer .pd-actions .close-half {
-  background: var(--bg3);
-  color: var(--tx);
-}
-
-.pos-row {
-  cursor: pointer;
-}
-
-.pos-row:hover {
-  background: var(--bg3);
-}
-
-.pos-row.active {
-  background: var(--acb);
-}
-
-/* ═══════════════════════════════════════════ */
-/* ─── Balance Modal (ویرایش موجودی دمو) ─── */
-/* ═══════════════════════════════════════════ */
-
-#balanceModal .modal {
-  animation: balanceModalIn .2s ease-out;
-}
-
-@keyframes balanceModalIn {
-  from {
-    opacity: 0;
-    transform: translateY(-20px) scale(.96);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-#balInput {
-  transition: border-color .15s, box-shadow .15s;
-}
-
-#balInput:focus {
-  outline: none;
-  border-color: var(--ac) !important;
-  box-shadow: 0 0 0 3px var(--acb);
-}
-
-/* حذف فلش‌های پیش‌فرض input number */
-#balInput::-webkit-outer-spin-button,
-#balInput::-webkit-inner-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
-}
-#balInput {
-  -moz-appearance: textfield;
-}
-
-/* دکمه‌های preset و adjust */
-#balanceModal .btn {
-  font-family: inherit;
-  transition: all .12s;
-}
-
-#balanceModal .btn:hover {
-  transform: translateY(-1px);
-  border-color: var(--ac);
-  color: var(--ac);
-}
-
-/* ═══════════════════════════════════════════ */
-/* ─── Scrollbar داخل modal ─── */
-/* ═══════════════════════════════════════════ */
-.modal-body::-webkit-scrollbar {
-  width: 6px;
-}
-
-.modal-body::-webkit-scrollbar-thumb {
-  background: var(--bd);
-  border-radius: 4px;
-}
-
-.modal-body::-webkit-scrollbar-thumb:hover {
-  background: var(--tx3);
-}
-/* ═══════════════════════════════════════════ */
-/* ─── Analysis Modal ─── */
-/* ═══════════════════════════════════════════ */
-.an-grid {
-  display: grid;
-  grid-template-columns: 1.2fr 1fr;
-  gap: 12px;
-}
-
-@media (max-width: 800px) {
-  .an-grid { grid-template-columns: 1fr; }
-}
-
-.an-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12px;
-}
-
-.an-table th {
-  text-align: right;
-  padding: 8px 6px;
-  border-bottom: 2px solid var(--bd);
-  color: var(--tx2);
-  font-weight: 700;
-  background: var(--bg2);
-  position: static;
-}
-
-.an-table td {
-  padding: 7px 6px;
-  border-bottom: 1px solid var(--bd);
-  font-weight: 600;
-}
-
-.an-table tr:hover td {
-  background: var(--bg3);
-}
-
-.sig-buy  { color: var(--gn); font-weight: 800; }
-.sig-sell { color: var(--rd); font-weight: 800; }
-.sig-neu  { color: var(--tx2); }
-
-.an-summary {
-  display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-}
-
-.an-card {
-  background: var(--bg2);
-  border: 1px solid var(--bd);
-  border-radius: 8px;
-  padding: 10px 14px;
-  min-width: 140px;
-}
-
-.an-card .lb {
-  font-size: 11px;
-  color: var(--tx2);
-  font-weight: 600;
-}
-
-.an-card .vl {
-  font-size: 17px;
-  font-weight: 800;
-  margin-top: 2px;
-}
-
-.candle-detail {
-  background: var(--bg2);
-  border: 1px solid var(--bd);
-  border-radius: 10px;
-  padding: 10px 12px;
-}
-
-.candle-detail h4 {
-  font-size: 13px;
-  font-weight: 800;
-  margin-bottom: 8px;
-}
-
-.cd-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
-  gap: 6px;
-}
-
-.cd-item {
-  background: var(--bg3);
-  border-radius: 5px;
-  padding: 6px 8px;
-}
-
-.cd-item .lb {
-  font-size: 10px;
-  color: var(--tx2);
-  font-weight: 600;
-}
-
-.cd-item .vl {
-  font-size: 13px;
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-}
-/* ═══════════════════════════════════════════ */
-/* ─── Focus Chart Modal ─── */
-/* ═══════════════════════════════════════════ */
-#focusChartBox {
-  width: 100%;
-  height: calc(92vh - 140px);
-  min-height: 400px;
-  background: var(--bg);
-  border-radius: 6px;
-  overflow: hidden;
-}
-
-.focus-tools {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  align-items: center;
-}
-
-.focus-tools button {
-  padding: 6px 12px;
-  font-size: 12px;
-  font-weight: 700;
-  border-radius: 6px;
-  border: 1px solid var(--bd);
-  background: var(--bg3);
-  color: var(--tx);
-  cursor: pointer;
-  font-family: inherit;
-  transition: all .12s;
-}
-
-.focus-tools button:hover {
-  border-color: var(--ac);
-  color: var(--ac);
-  transform: translateY(-1px);
-}
-
-.focus-tools button.on {
-  background: var(--ac2);
-  color: #fff;
-  border-color: var(--ac2);
-}
-
-.focus-ind-bar {
-  display: flex !important;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  min-height: 36px;
-  padding: 4px 6px;
-  margin-bottom: 6px;
-  background: var(--bg2);
-  border: 1px solid var(--bd);
-  border-radius: 6px;
-  position: relative;
-  z-index: 5;
-  overflow-x: auto;
-}
-.focus-ind-bar span { color: var(--tx2); font-size: 11px; font-weight: 800; white-space: nowrap; }
-.focus-ind-bar button {
-  min-width: 48px;
-  padding: 4px 8px;
-  border: 1px solid var(--bd);
-  border-radius: 5px;
-  background: var(--bg3);
-  color: var(--tx2);
-  cursor: pointer;
-  font: 700 11px inherit;
-  pointer-events: auto !important;
-  touch-action: manipulation;
-}
-.focus-ind-bar button:hover { border-color: var(--ac); color: var(--ac); }
-.focus-ind-bar button.on { background: var(--ac2); border-color: var(--ac2); color: #fff; }
-.focus-ind-bar small { margin-right: auto; color: #d4a72c; font-size: 10px; white-space: nowrap; }
-
-/* #focusModal با کلاس full پر شده */
-#focusModal .modal.full {
-  width: 96vw;
-  height: 92vh;
-}
-/* ═══════════════════════════════════════════ */
-/* ─── Prediction Lab ─── */
-/* ═══════════════════════════════════════════ */
-.lab-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, .72);
-  z-index: 220;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  padding: 8px;
-}
-
-.lab-overlay.open { display: flex; }
-
-.lab {
-  background: var(--bg);
-  border: 1px solid var(--bd);
-  border-radius: 12px;
-  width: min(1280px, 98vw);
-  height: min(94vh, 920px);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, .5);
-}
-
-.lab-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--bd);
-  background: var(--bg2);
-  flex-shrink: 0;
-  flex-wrap: wrap;
-}
-
-.lab-head h2 {
-  font-size: 15px;
-  font-weight: 800;
-  margin: 0;
-}
-
-.lab-body {
-  display: grid;
-  grid-template-columns: 280px 1fr 300px;
-  flex: 1;
-  min-height: 0;
-}
-
-@media (max-width: 1000px) {
-  .lab-body {
-    grid-template-columns: 1fr;
-    overflow: auto;
-  }
-}
-
-.lab-col {
-  overflow: auto;
-  border-left: 1px solid var(--bd);
-  padding: 10px;
-  min-height: 0;
-}
-
-.lab-col:first-child { border-left: none; }
-
-.lab-sec { margin-bottom: 12px; }
-
-.lab-sec h3 {
-  font-size: 12px;
-  font-weight: 800;
-  color: var(--tx2);
-  margin-bottom: 6px;
-  text-transform: uppercase;
-  letter-spacing: .3px;
-}
-
-/* Engine cards */
-.eng-card {
-  background: var(--bg2);
-  border: 1px solid var(--bd);
-  border-radius: 8px;
-  padding: 8px 10px;
-  margin-bottom: 6px;
-}
-
-.eng-card .name {
-  font-weight: 800;
-  font-size: 12px;
-}
-
-.eng-card .out {
-  font-size: 12px;
-  margin-top: 4px;
-  display: flex;
-  justify-content: space-between;
-  gap: 6px;
-  align-items: center;
-}
-
-.eng-card .badge {
-  padding: 2px 7px;
-  border-radius: 4px;
-  font-weight: 800;
-  font-size: 11px;
-}
-
-.badge-buy   { background: var(--gnb); color: var(--gn); }
-.badge-sell  { background: var(--rdb); color: var(--rd); }
-.badge-hold  { background: var(--bg3); color: var(--tx2); }
-.badge-wait  { background: rgba(210,153,34,.15); color: var(--yl); }
-
-/* Signal box */
-.sig-box {
-  border-radius: 10px;
-  padding: 14px;
-  text-align: center;
-  border: 2px solid var(--bd);
-  margin-bottom: 10px;
-}
-
-.sig-box.BUY {
-  border-color: var(--gn);
-  background: var(--gnb);
-}
-
-.sig-box.SELL {
-  border-color: var(--rd);
-  background: var(--rdb);
-}
-
-.sig-box.HOLD,
-.sig-box.WAIT,
-.sig-box.NO_TRADE {
-  border-color: var(--bd);
-  background: var(--bg2);
-}
-
-.sig-box .sig-label {
-  font-size: 28px;
-  font-weight: 900;
-  letter-spacing: 1px;
-}
-
-.sig-box .sig-meta {
-  font-size: 11px;
-  color: var(--tx2);
-  margin-top: 6px;
-  line-height: 1.5;
-}
-
-/* Chart */
-#labChart {
-  height: 300px;
-  border: 1px solid var(--bd);
-  border-radius: 8px;
-  overflow: hidden;
-  background: var(--bg);
-}
-
-/* Metrics */
-.lab-metrics {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-
-.lab-metrics .m {
-  background: var(--bg2);
-  border: 1px solid var(--bd);
-  border-radius: 6px;
-  padding: 6px 8px;
-}
-
-.lab-metrics .m .l {
-  font-size: 10px;
-  color: var(--tx2);
-}
-
-.lab-metrics .m .v {
-  font-size: 14px;
-  font-weight: 800;
-}
-
-/* Table */
-.lab-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 11px;
-}
-
-.lab-table th,
-.lab-table td {
-  padding: 5px 4px;
-  border-bottom: 1px solid var(--bd);
-  text-align: right;
-}
-
-.lab-table th {
-  color: var(--tx2);
-  font-weight: 700;
-  background: var(--bg2);
-}
-
-/* Run button */
-.lab-run {
-  background: var(--ac2);
-  color: #fff;
-  border: none;
-  padding: 8px 14px;
-  border-radius: 6px;
-  font-weight: 800;
-  cursor: pointer;
-  font-family: inherit;
-}
-
-.lab-run:hover { filter: brightness(1.1); }
-
-/* Note */
-.lab-note {
-  font-size: 10px;
-  color: var(--tx2);
-  line-height: 1.5;
-  margin-top: 8px;
-}
-
-/* Config rows */
-.cfg-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  margin-bottom: 4px;
-  font-size: 11px;
-}
-
-.cfg-row input[type=number] {
-  width: 60px;
-  padding: 3px 5px;
-  border-radius: 4px;
-  border: 1px solid var(--bd);
-  background: var(--bg);
-  color: var(--tx);
-  font-family: inherit;
-}
-/* ═══════════════════════════════════════════ */
-/* ─── Signal Change Alert ─── */
-/* ═══════════════════════════════════════════ */
-.sig-alert {
-  position: fixed;
-  top: 52px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 200;
-  min-width: 320px;
-  max-width: 92vw;
-  background: var(--bg2);
-  border: 2px solid var(--yl);
-  border-radius: 10px;
-  padding: 14px 20px;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, .5);
-  display: none;
-  text-align: center;
-  font-weight: 700;
-  color: var(--tx);
-}
-
-.sig-alert.show {
-  display: block;
-  animation: pulseAlert 1s ease infinite alternate;
-}
-
-.sig-alert .cd {
-  font-size: 30px;
-  font-weight: 900;
-  color: var(--yl);
-  font-variant-numeric: tabular-nums;
-  margin: 6px 0;
-}
-
-.sig-alert .fromto {
-  font-size: 13px;
-  margin-top: 6px;
-  color: var(--tx);
-}
-
-.sig-alert.flip-up {
-  border-color: var(--gn);
-}
-
-.sig-alert.flip-up .cd {
-  color: var(--gn);
-}
-
-.sig-alert.flip-dn {
-  border-color: var(--rd);
-}
-
-.sig-alert.flip-dn .cd {
-  color: var(--rd);
-}
-
-@keyframes pulseAlert {
-  from {
-    opacity: .92;
-    box-shadow: 0 8px 32px rgba(210, 153, 34, .25);
-  }
-  to {
-    opacity: 1;
-    box-shadow: 0 0 24px rgba(210, 153, 34, .5);
-  }
-}
-
-.sig-alert.flip-up.show {
-  animation: pulseAlertUp 1s ease infinite alternate;
-}
-
-@keyframes pulseAlertUp {
-  from {
-    box-shadow: 0 8px 32px rgba(63, 185, 80, .25);
-  }
-  to {
-    box-shadow: 0 0 24px rgba(63, 185, 80, .5);
-  }
-}
-
-.sig-alert.flip-dn.show {
-  animation: pulseAlertDn 1s ease infinite alternate;
-}
-
-@keyframes pulseAlertDn {
-  from {
-    box-shadow: 0 8px 32px rgba(248, 81, 73, .25);
-  }
-  to {
-    box-shadow: 0 0 24px rgba(248, 81, 73, .5);
-  }
-}
-/* ═══════════════════════════════════════════ */
-/* ─── Advanced TA v2 ─── */
-/* ═══════════════════════════════════════════ */
-#advTA {
-  max-height: none;
-}
-
-#advTA .cd-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
-  gap: 6px;
-}
-
-#advTA .cd-item {
-  background: var(--bg3);
-  border-radius: 5px;
-  padding: 6px 8px;
-}
-/* ═══════════════════════════════════════════ */
-/* ─── Trend Alert (اعلام خطر روند بزرگ) ─── */
-/* ═══════════════════════════════════════════ */
-.trend-alert {
-  position: fixed;
-  bottom: 18px;
-  left: 50%;
-  transform: translateX(-50%) translateY(120%);
-  z-index: 200;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 22px;
-  border-radius: 12px;
-  font-size: 14px;
-  font-weight: 800;
-  color: #fff;
-  background: rgba(30, 34, 44, 0.95);
-  border: 2px solid transparent;
-  box-shadow: 0 8px 28px rgba(0,0,0,.45);
-  pointer-events: none;
-  opacity: 0;
-  transition: transform .35s ease, opacity .35s ease;
-  max-width: min(520px, calc(100vw - 32px));
-  text-align: center;
-  direction: rtl;
-}
-.trend-alert.show {
-  transform: translateX(-50%) translateY(0);
-  opacity: 1;
-}
-.trend-alert.up {
-  background: linear-gradient(135deg, #0d3d24, #1a6b3c);
-  border-color: #3fb950;
-  animation: trendBlinkUp 0.7s ease-in-out infinite alternate;
-}
-.trend-alert.dn {
-  background: linear-gradient(135deg, #4a1515, #8b2222);
-  border-color: #f85149;
-  animation: trendBlinkDn 0.7s ease-in-out infinite alternate;
-}
-.trend-alert .ta-icon {
-  font-size: 20px;
-}
-@keyframes trendBlinkUp {
-  from { box-shadow: 0 0 8px rgba(63,185,80,.35); }
-  to   { box-shadow: 0 0 28px rgba(63,185,80,.85); }
-}
-@keyframes trendBlinkDn {
-  from { box-shadow: 0 0 8px rgba(248,81,73,.35); }
-  to   { box-shadow: 0 0 28px rgba(248,81,73,.85); }
-}
-
-
-
-================================================================================
-FILE: css\variables.css
-SIZE: 897
-SHA256: C2975558071D9328D956012678984BA7D9D3E76F581DE98AC67315A9A75A8E58
-================================================================================
-/**
- * css/variables.css
- * BitKing Pro Terminal — متغیرهای CSS (تم روشن/تاریک)
- */
-
-:root, [data-theme="dark"] {
-  --bg: #0d1117;
-  --bg2: #161b22;
-  --bg3: #21262d;
-  --bg4: #30363d;
-  --bd: #30363d;
-  --tx: #e6edf3;
-  --tx2: #8b949e;
-  --tx3: #6e7681;
-  --gn: #3fb950;
-  --gnb: rgba(63, 185, 80, .2);
-  --rd: #f85149;
-  --rdb: rgba(248, 81, 73, .2);
-  --yl: #d29922;
-  --ac: #58a6ff;
-  --ac2: #1f6feb;
-  --acb: rgba(88, 166, 255, .18);
-  --chart-bg: #0d1117;
-  --grid: #21262d;
-}
-
-[data-theme="light"] {
-  --bg: #f6f8fa;
-  --bg2: #ffffff;
-  --bg3: #eaeef2;
-  --bg4: #d0d7de;
-  --bd: #d0d7de;
-  --tx: #1f2328;
-  --tx2: #656d76;
-  --tx3: #8c959f;
-  --gn: #1a7f37;
-  --gnb: rgba(26, 127, 55, .15);
-  --rd: #cf222e;
-  --rdb: rgba(207, 34, 46, .12);
-  --yl: #9a6700;
-  --ac: #0969da;
-  --ac2: #0550ae;
-  --acb: rgba(9, 105, 218, .12);
-  --chart-bg: #ffffff;
-  --grid: #eaeef2;
-}
-
-
-================================================================================
-FILE: data\backtest_results\backtest_15m.json
-SIZE: 663
-SHA256: FF2DC253963968D274CED9EAF0BE5586DC6F4A257BCF8F0E9EC546657050604A
-================================================================================
-{
-  "tf": "15m",
-  "success": true,
-  "timestamp": "2026-10-04T11:36:13.611538",
-  "n_candles": 200000,
-  "test_size": 500,
-  "elapsed_sec": 2465.27574,
-  "mae_close": 0.1135188611062401,
-  "rmse_close": 0.1689330431230371,
-  "mae_high": 0.09966692079661779,
-  "mae_low": 0.10257272377363359,
-  "direction_accuracy": 0.519774011299435,
-  "direction_accuracy_strong": 0.5035460992907801,
-  "coverage": 0.35470941883767537,
-  "neutral_rate": 0.12424849699398798,
-  "hit_rate_1pct": 0.9979959919839679,
-  "hit_rate_05pct": 0.9819639278557114,
-  "hit_rate_02pct": 0.8356713426853707,
-  "avg_confidence": 39.39590161349249,
-  "n_predictions": 499
-}
-
-
-================================================================================
-FILE: data\backtest_results\backtest_1d.json
-SIZE: 659
-SHA256: 825D1EC1E0C92C979550349C39FF3C84DE7239A74189BFE8104EE83AD9EFE965
-================================================================================
-{
-  "tf": "1d",
-  "success": true,
-  "timestamp": "2026-10-04T17:14:42.776120",
-  "n_candles": 3333,
-  "test_size": 500,
-  "elapsed_sec": 332.451223,
-  "mae_close": 1.5985466175569538,
-  "rmse_close": 2.238589082446804,
-  "mae_high": 1.4223000729592625,
-  "mae_low": 1.8388593909785704,
-  "direction_accuracy": 0.5989847715736041,
-  "direction_accuracy_strong": 0.5989010989010989,
-  "coverage": 0.39478957915831664,
-  "neutral_rate": 0.1523046092184369,
-  "hit_rate_1pct": 0.40480961923847697,
-  "hit_rate_05pct": 0.23446893787575152,
-  "hit_rate_02pct": 0.09218436873747494,
-  "avg_confidence": 53.5037772616062,
-  "n_predictions": 499
-}
-
-
-================================================================================
-FILE: data\backtest_results\backtest_1h.json
-SIZE: 661
-SHA256: 9234A302DB8AFDCEAFCC2F43FBA2011E00C038F9B3B768902EB3A9B1CB7EA351
-================================================================================
-{
-  "tf": "1h",
-  "success": true,
-  "timestamp": "2026-10-04T19:59:00.961554",
-  "n_candles": 79849,
-  "test_size": 500,
-  "elapsed_sec": 935.398448,
-  "mae_close": 0.2432183657803016,
-  "rmse_close": 0.3753344513260624,
-  "mae_high": 0.23871050378600828,
-  "mae_low": 0.24888431097342015,
-  "direction_accuracy": 0.5555555555555556,
-  "direction_accuracy_strong": 0.5587188612099644,
-  "coverage": 0.5951903807615231,
-  "neutral_rate": 0.16432865731462926,
-  "hit_rate_1pct": 0.9779559118236473,
-  "hit_rate_05pct": 0.8877755511022044,
-  "hit_rate_02pct": 0.6032064128256514,
-  "avg_confidence": 46.68058241190591,
-  "n_predictions": 499
-}
-
-
-================================================================================
-FILE: data\backtest_results\backtest_1m.json
-SIZE: 636
-SHA256: 483AEEC4CE5C5120759D6DD651B10F08B12A35D6CE4BFE9922DD19D8889DF7FF
-================================================================================
-{
-  "tf": "1m",
-  "success": true,
-  "timestamp": "2026-10-04T15:44:03.599324",
-  "n_candles": 100000,
-  "test_size": 500,
-  "elapsed_sec": 1068.007556,
-  "mae_close": 0.03255623265349057,
-  "rmse_close": 0.04592119760005157,
-  "mae_high": 0.02092008861863192,
-  "mae_low": 0.02048345377212478,
-  "direction_accuracy": 0.5291479820627802,
-  "direction_accuracy_strong": 0.5283018867924528,
-  "coverage": 0.4468937875751503,
-  "neutral_rate": 0.32665330661322645,
-  "hit_rate_1pct": 1.0,
-  "hit_rate_05pct": 1.0,
-  "hit_rate_02pct": 0.9959919839679359,
-  "avg_confidence": 43.104631297817846,
-  "n_predictions": 499
-}
-
-
-================================================================================
-FILE: data\backtest_results\backtest_30m.json
-SIZE: 664
-SHA256: F699DFF1A4181DAB5EAEA6D90799C5E667F2A3272EBB3E904456A02CC1C847AE
-================================================================================
-{
-  "tf": "30m",
-  "success": true,
-  "timestamp": "2026-10-04T17:03:37.442585",
-  "n_candles": 100000,
-  "test_size": 500,
-  "elapsed_sec": 1129.91277,
-  "mae_close": 0.18390639197898048,
-  "rmse_close": 0.2846265501187704,
-  "mae_high": 0.17434639565613327,
-  "mae_low": 0.1753232672511583,
-  "direction_accuracy": 0.5352112676056338,
-  "direction_accuracy_strong": 0.5555555555555556,
-  "coverage": 0.42685370741482964,
-  "neutral_rate": 0.13627254509018036,
-  "hit_rate_1pct": 0.9919839679358717,
-  "hit_rate_05pct": 0.9478957915831663,
-  "hit_rate_02pct": 0.687374749498998,
-  "avg_confidence": 38.635605877519396,
-  "n_predictions": 499
-}
-
-
-================================================================================
-FILE: data\backtest_results\backtest_4h.json
-SIZE: 659
-SHA256: 07E9C087CE300D13941E9BD250DBF855DDDF77FE3345B86C11E7A1A133D1AB23
-================================================================================
-{
-  "tf": "4h",
-  "success": true,
-  "timestamp": "2026-10-04T15:54:18.308320",
-  "n_candles": 19979,
-  "test_size": 500,
-  "elapsed_sec": 478.174154,
-  "mae_close": 0.46730316474661465,
-  "rmse_close": 0.7202885552869825,
-  "mae_high": 0.4733075007021634,
-  "mae_low": 0.47956533672757923,
-  "direction_accuracy": 0.5804597701149425,
-  "direction_accuracy_strong": 0.5870967741935483,
-  "coverage": 0.3486973947895792,
-  "neutral_rate": 0.156312625250501,
-  "hit_rate_1pct": 0.8997995991983968,
-  "hit_rate_05pct": 0.657314629258517,
-  "hit_rate_02pct": 0.35070140280561124,
-  "avg_confidence": 42.92664177306215,
-  "n_predictions": 499
-}
-
-
-================================================================================
-FILE: data\backtest_results\backtest_5m.json
-SIZE: 665
-SHA256: 6B8939577087D83A994245B8947EAA1A0A9CC6955F2E337ECE7E8CEBDD5D8227
-================================================================================
-{
-  "tf": "5m",
-  "success": true,
-  "timestamp": "2026-10-04T12:13:41.939933",
-  "n_candles": 200000,
-  "test_size": 500,
-  "elapsed_sec": 2072.373895,
-  "mae_close": 0.07466068143243991,
-  "rmse_close": 0.11744029929266415,
-  "mae_high": 0.06108433951455599,
-  "mae_low": 0.06081709959744355,
-  "direction_accuracy": 0.5231481481481481,
-  "direction_accuracy_strong": 0.5051546391752577,
-  "coverage": 0.43286573146292584,
-  "neutral_rate": 0.4529058116232465,
-  "hit_rate_1pct": 0.9979959919839679,
-  "hit_rate_05pct": 0.9939879759519038,
-  "hit_rate_02pct": 0.9438877755511023,
-  "avg_confidence": 40.71937039288493,
-  "n_predictions": 499
-}
-
-
-================================================================================
-FILE: data\backtest_results\summary.json
-SIZE: 5492
-SHA256: 1DA4736F63C525B0368E45A72E871838AB9935DC2206FF04D7BA0A070448FF25
-================================================================================
-{
-  "timestamp": "2026-10-03T10:30:55.628363",
-  "elapsed_sec": 1444.81325,
-  "timeframes": {
-    "1m": {
-      "tf": "1m",
-      "success": true,
-      "timestamp": "2026-10-03T10:10:01.814752",
-      "n_candles": 100000,
-      "test_size": 100,
-      "elapsed_sec": 187.786043,
-      "mae_close": 0.027295471542236056,
-      "rmse_close": 0.03672396839959603,
-      "mae_high": 0.017776812128495387,
-      "mae_low": 0.015363135849344236,
-      "direction_accuracy": 0.5333333333333333,
-      "direction_accuracy_strong": 0.6666666666666666,
-      "coverage": 0.45454545454545453,
-      "neutral_rate": 0.35353535353535354,
-      "hit_rate_1pct": 1.0,
-      "hit_rate_05pct": 1.0,
-      "hit_rate_02pct": 1.0,
-      "avg_confidence": 42.973672973030254,
-      "n_predictions": 99
-    },
-    "5m": {
-      "tf": "5m",
-      "success": true,
-      "timestamp": "2026-10-03T10:16:40.024599",
-      "n_candles": 200000,
-      "test_size": 100,
-      "elapsed_sec": 396.898452,
-      "mae_close": 0.07957589483716206,
-      "rmse_close": 0.1189327694421139,
-      "mae_high": 0.06217377898139865,
-      "mae_low": 0.05993625928144885,
-      "direction_accuracy": 0.425,
-      "direction_accuracy_strong": 0.46875,
-      "coverage": 0.40404040404040403,
-      "neutral_rate": 0.3333333333333333,
-      "hit_rate_1pct": 1.0,
-      "hit_rate_05pct": 0.98989898989899,
-      "hit_rate_02pct": 0.9090909090909091,
-      "avg_confidence": 40.136880944238044,
-      "n_predictions": 99
-    },
-    "15m": {
-      "tf": "15m",
-      "success": true,
-      "timestamp": "2026-10-03T10:23:16.287611",
-      "n_candles": 200000,
-      "test_size": 100,
-      "elapsed_sec": 394.928829,
-      "mae_close": 0.13676369574364478,
-      "rmse_close": 0.21887488438746147,
-      "mae_high": 0.1259387212933663,
-      "mae_low": 0.13390944757687237,
-      "direction_accuracy": 0.47058823529411764,
-      "direction_accuracy_strong": 0.375,
-      "coverage": 0.3434343434343434,
-      "neutral_rate": 0.16161616161616163,
-      "hit_rate_1pct": 0.98989898989899,
-      "hit_rate_05pct": 0.9595959595959596,
-      "hit_rate_02pct": 0.7878787878787878,
-      "avg_confidence": 39.51868610302216,
-      "n_predictions": 99
-    },
-    "30m": {
-      "tf": "30m",
-      "success": true,
-      "timestamp": "2026-10-03T10:26:18.796087",
-      "n_candles": 100000,
-      "test_size": 100,
-      "elapsed_sec": 181.58184,
-      "mae_close": 0.17943021762688874,
-      "rmse_close": 0.28841632090313735,
-      "mae_high": 0.17500476138015253,
-      "mae_low": 0.16780230604636176,
-      "direction_accuracy": 0.46511627906976744,
-      "direction_accuracy_strong": 0.4411764705882353,
-      "coverage": 0.43434343434343436,
-      "neutral_rate": 0.12121212121212122,
-      "hit_rate_1pct": 0.98989898989899,
-      "hit_rate_05pct": 0.9494949494949495,
-      "hit_rate_02pct": 0.7171717171717171,
-      "avg_confidence": 37.530881262602904,
-      "n_predictions": 99
-    },
-    "1h": {
-      "tf": "1h",
-      "success": true,
-      "timestamp": "2026-10-03T10:28:51.921024",
-      "n_candles": 79849,
-      "test_size": 100,
-      "elapsed_sec": 152.218326,
-      "mae_close": 0.27811113883785576,
-      "rmse_close": 0.381731120416107,
-      "mae_high": 0.23416881737753167,
-      "mae_low": 0.262854132904942,
-      "direction_accuracy": 0.43902439024390244,
-      "direction_accuracy_strong": 0.40540540540540543,
-      "coverage": 0.41414141414141414,
-      "neutral_rate": 0.13131313131313133,
-      "hit_rate_1pct": 0.9797979797979798,
-      "hit_rate_05pct": 0.8484848484848485,
-      "hit_rate_02pct": 0.5151515151515151,
-      "avg_confidence": 39.33500154245696,
-      "n_predictions": 99
-    },
-    "4h": {
-      "tf": "4h",
-      "success": true,
-      "timestamp": "2026-10-03T10:29:58.573630",
-      "n_candles": 19979,
-      "test_size": 100,
-      "elapsed_sec": 66.036572,
-      "mae_close": 0.49669007404945864,
-      "rmse_close": 0.7537015267495392,
-      "mae_high": 0.5161805609755188,
-      "mae_low": 0.5220369184961666,
-      "direction_accuracy": 0.5384615384615384,
-      "direction_accuracy_strong": 0.6363636363636364,
-      "coverage": 0.3939393939393939,
-      "neutral_rate": 0.1111111111111111,
-      "hit_rate_1pct": 0.8787878787878788,
-      "hit_rate_05pct": 0.6161616161616161,
-      "hit_rate_02pct": 0.29292929292929293,
-      "avg_confidence": 43.33906462075073,
-      "n_predictions": 99
-    },
-    "1d": {
-      "tf": "1d",
-      "success": true,
-      "timestamp": "2026-10-03T10:30:55.551696",
-      "n_candles": 3333,
-      "test_size": 100,
-      "elapsed_sec": 56.38759,
-      "mae_close": 1.362667872784099,
-      "rmse_close": 1.908236535004799,
-      "mae_high": 1.3525353198648498,
-      "mae_low": 1.4658723203060362,
-      "direction_accuracy": 0.4722222222222222,
-      "direction_accuracy_strong": 0.4722222222222222,
-      "coverage": 0.36363636363636365,
-      "neutral_rate": 0.030303030303030304,
-      "hit_rate_1pct": 0.48484848484848486,
-      "hit_rate_05pct": 0.30303030303030304,
-      "hit_rate_02pct": 0.10101010101010101,
-      "avg_confidence": 49.3554091560611,
-      "n_predictions": 99
-    }
-  },
-  "averages": {
-    "direction_accuracy": 0.4776779998035546,
-    "direction_accuracy_strong": 0.49508348589230944,
-    "coverage": 0.4011544011544011,
-    "neutral_rate": 0.1774891774891775
-  }
-}
-
-
-================================================================================
-FILE: data\brain_cache\_growth.json
-SIZE: 122
-SHA256: 21513B6A695E80450A1D0BE3B878C9E3E2AD94AF0BC4CFE9B19434D4E075ABDA
-================================================================================
-{"total_added": 23997, "last": {"symbol": "BTCUSDT", "tf": "1h", "added": 2999, "ts": 1795376887376}, "bars_total": 23997}
-
-
-================================================================================
-FILE: data\research\bookt-experience.json
-SIZE: 6992
-SHA256: 3F3E05EA9513085B4FF13FA51B09D2297E6B1E46B62CB8399B8354A45CFC2008
-================================================================================
-{
-  "version": 4,
-  "source": "multi-source (binance)",
-  "samples": 2651395,
-  "bars_total": 2653003,
-  "strong_samples": 0,
-  "distribution": {},
-  "patterns": {},
-  "regimes": {},
-  "rules": [
-    {
-      "id": "highwave_avoid",
-      "when": "pattern=HighWave",
-      "action": "avoid",
-      "weight": 0.9
-    },
-    {
-      "id": "high_vol_avoid",
-      "when": "regime=high_vol",
-      "action": "avoid",
-      "weight": 0.95
-    },
-    {
-      "id": "trend_follow",
-      "when": "regime=trend",
-      "action": "follow_momentum",
-      "weight": 0.65
-    }
-  ],
-  "lessons": [
-    "آموزش از 1 منبع: binance",
-    "مجموع 2,653,003 کندل"
-  ],
-  "train_report": {
-    "1m": {
-      "rf_train_acc": 0.6265406867862986,
-      "rf_test_acc": 0.5342382429784455,
-      "n": 1224799,
-      "importances": [
-        0.060568786563397106,
-        0.0556544229655652,
-        0.051563070818441484,
-        0.05154691584504949,
-        0.06585205819812907,
-        0.051845681127003,
-        0.060704782692762194,
-        0.05215759368684453,
-        0.054051822100429865,
-        0.05374849472132647,
-        0.04949946184756391,
-        0.0016906330076154469,
-        0.051831565099121596,
-        0.056715543583871,
-        0.08845443565463976,
-        0.043341389316985585,
-        0.05080833274011124,
-        0.04578531769212093,
-        0.05417969233902216
-      ],
-      "logit_test_acc": 0.5177580013063358
-    },
-    "3m": {
-      "rf_train_acc": 0.7322437239272389,
-      "rf_test_acc": 0.5150071462601239,
-      "n": 419799,
-      "importances": [
-        0.050941678774337244,
-        0.06308665848311405,
-        0.05906035109086795,
-        0.05680639027332769,
-        0.05651875386627267,
-        0.05874340931783529,
-        0.051393231812346146,
-        0.05676500782554584,
-        0.05851474430482367,
-        0.06135699495560806,
-        0.0562303529379923,
-        0.0016903838390895632,
-        0.059287589723950374,
-        0.05585620439084015,
-        0.05963138237406711,
-        0.04656739928781457,
-        0.04692629743421789,
-        0.051888397588451644,
-        0.04873477171949778
-      ],
-      "logit_test_acc": 0.5077298713673177
-    },
-    "5m": {
-      "rf_train_acc": 0.7267917067404321,
-      "rf_test_acc": 0.5159480705097665,
-      "n": 419799,
-      "importances": [
-        0.0502255252687428,
-        0.061286029220474394,
-        0.0628088439745921,
-        0.056904401967356855,
-        0.05263242495545831,
-        0.05572342320613871,
-        0.050972519711346476,
-        0.05519158305574411,
-        0.05796883552149061,
-        0.06741642946799899,
-        0.054958442964269334,
-        0.002307415903312738,
-        0.06741729185246693,
-        0.05225007174646247,
-        0.054923487126705646,
-        0.047932175832729816,
-        0.04803320861029067,
-        0.05171426159661597,
-        0.04933362801780303
-      ],
-      "logit_test_acc": 0.4975107193901858
-    },
-    "15m": {
-      "rf_train_acc": 0.7335448118603777,
-      "rf_test_acc": 0.5261296477267439,
-      "n": 322334,
-      "importances": [
-        0.054827883675715845,
-        0.07692182339360534,
-        0.058972353580078796,
-        0.051991469437178896,
-        0.04802231187188851,
-        0.05494455772290722,
-        0.053667310956183045,
-        0.04963157153656788,
-        0.052384487280341445,
-        0.05945427585839117,
-        0.05180266616290309,
-        0.0023141436367576456,
-        0.06489369727473057,
-        0.04817251254731139,
-        0.04800522193507275,
-        0.05333200972742471,
-        0.052785387516749833,
-        0.04889473790912695,
-        0.06898157797706499
-      ],
-      "logit_test_acc": 0.519940434640979
-    },
-    "30m": {
-      "rf_train_acc": 0.774189042371566,
-      "rf_test_acc": 0.5227999379171193,
-      "n": 161075,
-      "importances": [
-        0.05994398276201952,
-        0.07224709222987143,
-        0.05469205695041726,
-        0.05109877563444087,
-        0.04918302344574798,
-        0.05589760480425594,
-        0.0632952501740233,
-        0.04933075529427937,
-        0.05324037602847098,
-        0.054871039844567024,
-        0.05190179328730411,
-        0.0020681659282796015,
-        0.05902843128072042,
-        0.049673194142355624,
-        0.0493403849799236,
-        0.05418896893819777,
-        0.052733586820524224,
-        0.05305445005276527,
-        0.0642110674018357
-      ],
-      "logit_test_acc": 0.5222101505509855
-    },
-    "1h": {
-      "rf_train_acc": 0.8000372919806703,
-      "rf_test_acc": 0.5251087632069609,
-      "n": 80447,
-      "importances": [
-        0.059033444646234584,
-        0.07425420093452519,
-        0.05787917765506822,
-        0.05141644436826168,
-        0.049136421444212396,
-        0.05498295008988868,
-        0.05690211156473047,
-        0.050553141015267984,
-        0.05254952493718964,
-        0.052443436453295716,
-        0.051698075589207144,
-        0.0021821161754504983,
-        0.05727168025569972,
-        0.05025535683135932,
-        0.048904738397295165,
-        0.054966898034182136,
-        0.05233646585987288,
-        0.05287046928875856,
-        0.07036334645949999
-      ],
-      "logit_test_acc": 0.5120571783716594
-    },
-    "4h": {
-      "rf_train_acc": 0.8414367060884801,
-      "rf_test_acc": 0.5320320320320321,
-      "n": 19977,
-      "importances": [
-        0.06218382171879394,
-        0.06008353327404314,
-        0.054659563628855636,
-        0.05132893451281854,
-        0.050677392767307164,
-        0.05313355686614484,
-        0.05873458283697123,
-        0.05285919779058326,
-        0.05394076252368195,
-        0.050152943965649614,
-        0.052856521760573025,
-        0.0023119319742177656,
-        0.0579429608540738,
-        0.05140346826201339,
-        0.05196761087022114,
-        0.05520261904568011,
-        0.054524061224769216,
-        0.05111994164642209,
-        0.0749165944771801
-      ],
-      "logit_test_acc": 0.5267767767767768
-    },
-    "1d": {
-      "rf_train_acc": 0.9119273301737757,
-      "rf_test_acc": 0.5007898894154819,
-      "n": 3165,
-      "importances": [
-        0.051015298312643016,
-        0.05326850718359942,
-        0.05330194538989301,
-        0.0541730102439476,
-        0.05556719104540118,
-        0.05839895929389593,
-        0.05818934031766203,
-        0.05795221844664977,
-        0.05480298387848007,
-        0.05175352028749021,
-        0.052273533960096284,
-        0.003362182551043613,
-        0.054104050322536686,
-        0.05381510027070209,
-        0.05735207601235741,
-        0.06913457902902949,
-        0.049773664341712764,
-        0.04705252561252864,
-        0.06470931350033098
-      ],
-      "logit_test_acc": 0.4802527646129542
-    }
-  },
-  "trained_at": "2026-11-03T20:10:09Z"
-}
-
-
-================================================================================
-FILE: data\research\knowledge_base.json
-SIZE: 7592
-SHA256: 691FE0BEB68F4644A16A8D19431AA6C90E925A6A52AEF00722D7119935E8A665
-================================================================================
-{
-  "version": 2,
-  "updatedAt": "2026-10-29T23:00:00Z",
-  "fullParseMode": "structured_lessons",
-  "note": "PDF خام در بسته نیست؛ دانش به‌صورت structured claims از منابع پروژه + bookt CSV استخراج شده. tools/ingest_books.py برای PDF محلی.",
-  "books": [
-    {
-      "id": "hudson-urquhart-2021",
-      "title": "Hudson & Urquhart — Evidence-Based Technical Analysis principles",
-      "status": "structured",
-      "parsed": true,
-      "claims": [
-        {
-          "text": "OOS ضعیف → فقط STRONG + آستانه بالاتر",
-          "action": "only_strong",
-          "weight": 0.9
-        },
-        {
-          "text": "آستانه را با Walk-Forward تنظیم کن نه با حس",
-          "action": "raise_threshold",
-          "weight": 0.7
-        },
-        {
-          "text": "نرخ برد بدون هزینه معامله معیار نیست",
-          "action": "fee_aware",
-          "weight": 0.85
-        },
-        {
-          "text": "از انتخاب پسینی بهترین بازه پرهیز کن",
-          "action": "no_p_hacking",
-          "weight": 0.8
-        }
-      ]
-    },
-    {
-      "id": "orderflow-crypto",
-      "title": "Order Flow / Volume principles for crypto",
-      "status": "structured",
-      "parsed": true,
-      "claims": [
-        {
-          "text": "ضعف جهت → وزن حجم/delta را بالا ببر",
-          "action": "prefer_volume",
-          "weight": 0.75
-        },
-        {
-          "text": "delta خلاف قیمت = واگرایی محتمل",
-          "action": "flow_divergence",
-          "weight": 0.7
-        },
-        {
-          "text": "نوسان HighWave → آستانه بالاتر / AVOID",
-          "action": "raise_threshold",
-          "weight": 0.6
-        },
-        {
-          "text": "imbalance سفارش‌کتاب کوتاه‌مدت است نه سیگنال روزانه",
-          "action": "ob_short_horizon",
-          "weight": 0.55
-        }
-      ]
-    },
-    {
-      "id": "bookt-results",
-      "title": "bookt historical decisions (CSV experience)",
-      "status": "loaded_from_csv",
-      "parsed": true,
-      "claims": [
-        {
-          "text": "Prefer 30m/1h for live edge",
-          "action": "prefer_tf_30m",
-          "weight": 0.8
-        },
-        {
-          "text": "Meta must use fee-adjusted barriers",
-          "action": "fee_aware",
-          "weight": 0.85
-        },
-        {
-          "text": "HighWave → caution / AVOID bias",
-          "action": "raise_threshold",
-          "weight": 0.65
-        },
-        {
-          "text": "AVOID majority in range regime",
-          "action": "only_strong",
-          "weight": 0.7
-        }
-      ]
-    }
-  ],
-  "sources": [
-    {
-      "id": "bookt",
-      "title": "bookt experience bot",
-      "type": "csv"
-    },
-    {
-      "id": "hudson-urquhart-2021",
-      "title": "Technical trading and cryptocurrencies",
-      "authors": [
-        "Robert Hudson",
-        "Andrew Urquhart"
-      ],
-      "year": 2021,
-      "venue": "Annals of Operations Research",
-      "doi": "10.1007/s10479-019-03357-1",
-      "status": "partially_processed",
-      "coverage_note": "Abstract + intro extracted; full 15k-rule study not fully parsed yet",
-      "key_claims": [
-        {
-          "claim": "Large sets of technical trading rules show predictability/profitability across BTC and other cryptos in sample.",
-          "type": "author_claim",
-          "implication": "Must control data-snooping; many rules inflate false discovery.",
-          "testable": true
-        },
-        {
-          "claim": "Breakeven transaction costs matter; profitability shrinks with realistic costs.",
-          "type": "author_claim",
-          "implication": "WF/backtests must include fees (already in demo terminal).",
-          "testable": true
-        }
-      ],
-      "title_fa": "معاملات تکنیکال و رمزارزها",
-      "status_fa": "جزئی پردازش‌شده"
-    },
-    {
-      "id": "orderflow-crypto-jfm",
-      "title": "Order flow and cryptocurrency returns",
-      "authors": [
-        "Anastasopoulos et al."
-      ],
-      "year": 2025,
-      "venue": "Journal of Financial Markets (Elsevier)",
-      "status": "partially_processed",
-      "coverage_note": "Abstract + intro",
-      "key_claims": [
-        {
-          "claim": "World order flow has explanatory and predictive power for crypto returns; can dominate fundamentals OOS, especially with non-linear ML.",
-          "type": "author_claim",
-          "implication": "CVD/order-flow engines in Lab are scientifically motivated; prioritize volume imbalance features.",
-          "testable": true
-        }
-      ],
-      "title_fa": "جریان سفارش و بازده رمزارز",
-      "status_fa": "جزئی پردازش‌شده"
-    }
-  ],
-  "rules": [
-    {
-      "id": "hudson-urquhart-2021_only_strong_0",
-      "from": "hudson-urquhart-2021",
-      "text": "OOS ضعیف → فقط STRONG + آستانه بالاتر",
-      "action": "only_strong",
-      "weight": 0.9
-    },
-    {
-      "id": "hudson-urquhart-2021_raise_threshold_1",
-      "from": "hudson-urquhart-2021",
-      "text": "آستانه را با Walk-Forward تنظیم کن نه با حس",
-      "action": "raise_threshold",
-      "weight": 0.7
-    },
-    {
-      "id": "hudson-urquhart-2021_fee_aware_2",
-      "from": "hudson-urquhart-2021",
-      "text": "نرخ برد بدون هزینه معامله معیار نیست",
-      "action": "fee_aware",
-      "weight": 0.85
-    },
-    {
-      "id": "hudson-urquhart-2021_no_p_hacking_3",
-      "from": "hudson-urquhart-2021",
-      "text": "از انتخاب پسینی بهترین بازه پرهیز کن",
-      "action": "no_p_hacking",
-      "weight": 0.8
-    },
-    {
-      "id": "orderflow-crypto_prefer_volume_0",
-      "from": "orderflow-crypto",
-      "text": "ضعف جهت → وزن حجم/delta را بالا ببر",
-      "action": "prefer_volume",
-      "weight": 0.75
-    },
-    {
-      "id": "orderflow-crypto_flow_divergence_1",
-      "from": "orderflow-crypto",
-      "text": "delta خلاف قیمت = واگرایی محتمل",
-      "action": "flow_divergence",
-      "weight": 0.7
-    },
-    {
-      "id": "orderflow-crypto_raise_threshold_2",
-      "from": "orderflow-crypto",
-      "text": "نوسان HighWave → آستانه بالاتر / AVOID",
-      "action": "raise_threshold",
-      "weight": 0.6
-    },
-    {
-      "id": "orderflow-crypto_ob_short_horizon_3",
-      "from": "orderflow-crypto",
-      "text": "imbalance سفارش‌کتاب کوتاه‌مدت است نه سیگنال روزانه",
-      "action": "ob_short_horizon",
-      "weight": 0.55
-    },
-    {
-      "id": "bookt-results_prefer_tf_30m_0",
-      "from": "bookt-results",
-      "text": "Prefer 30m/1h for live edge",
-      "action": "prefer_tf_30m",
-      "weight": 0.8
-    },
-    {
-      "id": "bookt-results_fee_aware_1",
-      "from": "bookt-results",
-      "text": "Meta must use fee-adjusted barriers",
-      "action": "fee_aware",
-      "weight": 0.85
-    },
-    {
-      "id": "bookt-results_raise_threshold_2",
-      "from": "bookt-results",
-      "text": "HighWave → caution / AVOID bias",
-      "action": "raise_threshold",
-      "weight": 0.65
-    },
-    {
-      "id": "bookt-results_only_strong_3",
-      "from": "bookt-results",
-      "text": "AVOID majority in range regime",
-      "action": "only_strong",
-      "weight": 0.7
-    }
-  ],
-  "booksParsed": 3,
-  "claimsCount": 12
-}
-
-
-================================================================================
-FILE: data\research\train_million\summary.json
-SIZE: 712
-SHA256: 9E86695E1B20018DD67DCD2E52300DA64DC2B8C9B075F512B1876E1350003482
-================================================================================
-{
-  "bars_total": 48000,
-  "by_tf": {
-    "1m": 15000,
-    "5m": 10000,
-    "15m": 10000,
-    "1h": 8000,
-    "4h": 5000
-  },
-  "train_report": {
-    "1m": {
-      "train_acc": 0.5218371607515657,
-      "test_acc": 0.5257181028724115,
-      "n": 14969
-    },
-    "5m": {
-      "train_acc": 0.5058307210031348,
-      "test_acc": 0.5125376128385155,
-      "n": 9969
-    },
-    "15m": {
-      "train_acc": 0.5082131661442006,
-      "test_acc": 0.49498495486459376,
-      "n": 9969
-    },
-    "1h": {
-      "train_acc": 0.5019607843137255,
-      "test_acc": 0.5037641154328732,
-      "n": 7969
-    },
-    "4h": {
-      "train_acc": 0.4920754716981132,
-      "test_acc": 0.482897384305835,
-      "n": 4969
-    }
-  }
-}
-
-
-================================================================================
-FILE: data\research\train_multi\summary.json
-SIZE: 6447
-SHA256: A54C52B73B14CCF01C7246AD442EF70A08CF9F91C68AFA3EF80B429C5E3743EE
-================================================================================
-{
-  "bars_total": 2653003,
-  "by_tf": {
-    "1m": 1225000,
-    "3m": 420000,
-    "5m": 420000,
-    "15m": 322535,
-    "30m": 161276,
-    "1h": 80648,
-    "4h": 20178,
-    "1d": 3366
-  },
-  "train_report": {
-    "1m": {
-      "rf_train_acc": 0.6265406867862986,
-      "rf_test_acc": 0.5342382429784455,
-      "n": 1224799,
-      "importances": [
-        0.060568786563397106,
-        0.0556544229655652,
-        0.051563070818441484,
-        0.05154691584504949,
-        0.06585205819812907,
-        0.051845681127003,
-        0.060704782692762194,
-        0.05215759368684453,
-        0.054051822100429865,
-        0.05374849472132647,
-        0.04949946184756391,
-        0.0016906330076154469,
-        0.051831565099121596,
-        0.056715543583871,
-        0.08845443565463976,
-        0.043341389316985585,
-        0.05080833274011124,
-        0.04578531769212093,
-        0.05417969233902216
-      ],
-      "logit_test_acc": 0.5177580013063358
-    },
-    "3m": {
-      "rf_train_acc": 0.7322437239272389,
-      "rf_test_acc": 0.5150071462601239,
-      "n": 419799,
-      "importances": [
-        0.050941678774337244,
-        0.06308665848311405,
-        0.05906035109086795,
-        0.05680639027332769,
-        0.05651875386627267,
-        0.05874340931783529,
-        0.051393231812346146,
-        0.05676500782554584,
-        0.05851474430482367,
-        0.06135699495560806,
-        0.0562303529379923,
-        0.0016903838390895632,
-        0.059287589723950374,
-        0.05585620439084015,
-        0.05963138237406711,
-        0.04656739928781457,
-        0.04692629743421789,
-        0.051888397588451644,
-        0.04873477171949778
-      ],
-      "logit_test_acc": 0.5077298713673177
-    },
-    "5m": {
-      "rf_train_acc": 0.7267917067404321,
-      "rf_test_acc": 0.5159480705097665,
-      "n": 419799,
-      "importances": [
-        0.0502255252687428,
-        0.061286029220474394,
-        0.0628088439745921,
-        0.056904401967356855,
-        0.05263242495545831,
-        0.05572342320613871,
-        0.050972519711346476,
-        0.05519158305574411,
-        0.05796883552149061,
-        0.06741642946799899,
-        0.054958442964269334,
-        0.002307415903312738,
-        0.06741729185246693,
-        0.05225007174646247,
-        0.054923487126705646,
-        0.047932175832729816,
-        0.04803320861029067,
-        0.05171426159661597,
-        0.04933362801780303
-      ],
-      "logit_test_acc": 0.4975107193901858
-    },
-    "15m": {
-      "rf_train_acc": 0.7335448118603777,
-      "rf_test_acc": 0.5261296477267439,
-      "n": 322334,
-      "importances": [
-        0.054827883675715845,
-        0.07692182339360534,
-        0.058972353580078796,
-        0.051991469437178896,
-        0.04802231187188851,
-        0.05494455772290722,
-        0.053667310956183045,
-        0.04963157153656788,
-        0.052384487280341445,
-        0.05945427585839117,
-        0.05180266616290309,
-        0.0023141436367576456,
-        0.06489369727473057,
-        0.04817251254731139,
-        0.04800522193507275,
-        0.05333200972742471,
-        0.052785387516749833,
-        0.04889473790912695,
-        0.06898157797706499
-      ],
-      "logit_test_acc": 0.519940434640979
-    },
-    "30m": {
-      "rf_train_acc": 0.774189042371566,
-      "rf_test_acc": 0.5227999379171193,
-      "n": 161075,
-      "importances": [
-        0.05994398276201952,
-        0.07224709222987143,
-        0.05469205695041726,
-        0.05109877563444087,
-        0.04918302344574798,
-        0.05589760480425594,
-        0.0632952501740233,
-        0.04933075529427937,
-        0.05324037602847098,
-        0.054871039844567024,
-        0.05190179328730411,
-        0.0020681659282796015,
-        0.05902843128072042,
-        0.049673194142355624,
-        0.0493403849799236,
-        0.05418896893819777,
-        0.052733586820524224,
-        0.05305445005276527,
-        0.0642110674018357
-      ],
-      "logit_test_acc": 0.5222101505509855
-    },
-    "1h": {
-      "rf_train_acc": 0.8000372919806703,
-      "rf_test_acc": 0.5251087632069609,
-      "n": 80447,
-      "importances": [
-        0.059033444646234584,
-        0.07425420093452519,
-        0.05787917765506822,
-        0.05141644436826168,
-        0.049136421444212396,
-        0.05498295008988868,
-        0.05690211156473047,
-        0.050553141015267984,
-        0.05254952493718964,
-        0.052443436453295716,
-        0.051698075589207144,
-        0.0021821161754504983,
-        0.05727168025569972,
-        0.05025535683135932,
-        0.048904738397295165,
-        0.054966898034182136,
-        0.05233646585987288,
-        0.05287046928875856,
-        0.07036334645949999
-      ],
-      "logit_test_acc": 0.5120571783716594
-    },
-    "4h": {
-      "rf_train_acc": 0.8414367060884801,
-      "rf_test_acc": 0.5320320320320321,
-      "n": 19977,
-      "importances": [
-        0.06218382171879394,
-        0.06008353327404314,
-        0.054659563628855636,
-        0.05132893451281854,
-        0.050677392767307164,
-        0.05313355686614484,
-        0.05873458283697123,
-        0.05285919779058326,
-        0.05394076252368195,
-        0.050152943965649614,
-        0.052856521760573025,
-        0.0023119319742177656,
-        0.0579429608540738,
-        0.05140346826201339,
-        0.05196761087022114,
-        0.05520261904568011,
-        0.054524061224769216,
-        0.05111994164642209,
-        0.0749165944771801
-      ],
-      "logit_test_acc": 0.5267767767767768
-    },
-    "1d": {
-      "rf_train_acc": 0.9119273301737757,
-      "rf_test_acc": 0.5007898894154819,
-      "n": 3165,
-      "importances": [
-        0.051015298312643016,
-        0.05326850718359942,
-        0.05330194538989301,
-        0.0541730102439476,
-        0.05556719104540118,
-        0.05839895929389593,
-        0.05818934031766203,
-        0.05795221844664977,
-        0.05480298387848007,
-        0.05175352028749021,
-        0.052273533960096284,
-        0.003362182551043613,
-        0.054104050322536686,
-        0.05381510027070209,
-        0.05735207601235741,
-        0.06913457902902949,
-        0.049773664341712764,
-        0.04705252561252864,
-        0.06470931350033098
-      ],
-      "logit_test_acc": 0.4802527646129542
-    }
-  }
-}
-
-
-================================================================================
-FILE: env_loader.py
-SIZE: 790
-SHA256: 9D918AB87627E0FF1801940D71DD6F557A275A5EAE8A1BE871EC430D234D4D45
-================================================================================
-"""Small dependency-free .env loader for local bridge processes."""
-from __future__ import annotations
-import os
-from pathlib import Path
-
-
-def load_dotenv(path: str | Path | None = None) -> dict[str, str]:
-    file_path = Path(path or (Path(__file__).resolve().parent / ".env"))
-    loaded: dict[str, str] = {}
-    if not file_path.exists():
-        return loaded
-    for raw in file_path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip().strip('"').strip("'")
-        if key:
-            loaded[key] = value
-            os.environ.setdefault(key, value)
-    return loaded
-
-
-load_dotenv()
-
-
-
-================================================================================
-FILE: FIX_PROXY.bat
-SIZE: 542
-SHA256: C0DFF86860DD356D6C97FA3D0468C51BE14EB3ECE65B6152976F614563006C35
-================================================================================
-@echo off
-chcp 65001 >nul
-cd /d "%~dp0"
-echo Fixing proxy.py for Windows console...
-py -3 -c "from pathlib import Path;p=Path('proxy.py');t=p.read_text(encoding='utf-8');t=t.replace(chr(0x1F680),'');t=t.replace('\u2192','->');p.write_text(t,encoding='utf-8');print('proxy.py cleaned')"
-if errorlevel 1 python -c "from pathlib import Path;p=Path('proxy.py');t=p.read_text(encoding='utf-8');t=t.replace(chr(0x1F680),'');t=t.replace('\u2192','->');p.write_text(t,encoding='utf-8');print('proxy.py cleaned')"
-echo Done. Now run: py main.py
-pause
-
-
-
-================================================================================
-FILE: index.html
-SIZE: 62295
-SHA256: 1828AD3B173D7709364C5F082EAC342883C5C870628EF2EA076D717AE80FDB8E
-================================================================================
-<!DOCTYPE html>
-<html lang="fa" dir="rtl" data-theme="dark">
-<head>
-  <link rel="icon" href="favicon.ico" type="image/x-icon">
-  <meta charset="UTF-8"/>
-  <meta name="viewport" content="width=device-width,initial-scale=1"/>
-  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate"/>
-  <meta http-equiv="Pragma" content="no-cache"/>
-  <title>♛ BitKing Pro · اسپات + فیوچرز</title>
-
-  <link rel="stylesheet" href="css/main.css?v=1202">
-  
-
-  <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-  <script>
-    if (typeof LightweightCharts === 'undefined') {
-      document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/4.2.0/lightweight-charts.standalone.production.js"><\/script>');
-    }
-    if (typeof LightweightCharts === 'undefined') {
-      document.write('<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"><\/script>');
-    }
-  </script>
-
-  <style id="hdr-fix">
-    header.app-header{height:auto!important;min-height:78px!important;overflow:visible!important;display:flex!important;flex-direction:column!important}
-    header.app-header .hdr-row{display:flex!important;flex-wrap:wrap!important;width:100%!important}
-    header.app-header .hdr-tools{display:flex!important;border-top:1px solid rgba(255,255,255,.1);padding-top:6px;gap:6px}
-    .layout{height:calc(100vh - 88px)!important}
-  
-@keyframes fcTimerBlink { 0%,100%{opacity:1} 50%{opacity:.35} }
-#fcCandleTimerGlass.up { color:#22c55e; border-color:rgba(34,197,94,.45); }
-#fcCandleTimerGlass.down { color:#ef4444; border-color:rgba(239,68,68,.45); }
-#fcCandleTimerGlass.blink #fcDirDot { animation: fcTimerBlink .8s ease-in-out infinite; }
-#fcCandleTimerGlass.warning #fcCandleTimer { color:#fbbf24; animation: fcTimerBlink .6s ease-in-out infinite; }
-</style>
-
-  <!-- ═══ Veto Menu Styles (اصلاح شده) ═══ -->
-  <style>
-  .veto-menu{
-    position:fixed !important; 
-    z-index: 999999 !important;
-    min-width:320px; max-width:380px;
-    background: #141928 !important; /* پس‌زمینه کاملاً مات */
-    border: 2px solid #6a5a9c !important;
-    border-radius:14px; 
-    box-shadow:0 20px 50px rgba(0,0,0,0.9) !important;
-    color:#e8eef7; font-family:inherit; overflow:hidden;
-    animation:vetoIn .18s ease-out;
-  }
-  @keyframes vetoIn{from{opacity:0;transform:translateY(-6px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
-  .veto-menu-head{
-    display:flex;align-items:center;justify-content:space-between;
-    padding:10px 14px;font-weight:800;font-size:13px;
-    background:rgba(90,70,160,.5);border-bottom:1px solid rgba(140,120,220,.5);
-  }
-  .veto-menu-body{padding:8px 10px;max-height:60vh;overflow-y:auto}
-  .veto-row{
-    display:flex;align-items:center;justify-content:space-between;gap:10px;
-    padding:9px 10px;border-radius:10px;margin-bottom:6px;
-    background:#1e2536;border:1px solid #3a4555;
-    transition:background .15s;
-  }
-  .veto-row:hover{background:#2a3348}
-  .veto-row .info{flex:1;min-width:0}
-  .veto-row .title{font-size:12.5px;font-weight:800;color:#e8eef7}
-  .veto-row .sub{font-size:10.5px;color:#8a93b0;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .veto-switch{
-    flex-shrink:0;width:46px;height:26px;border-radius:13px;border:none;cursor:pointer;
-    background:#3a2a2a;position:relative;transition:background .2s;
-  }
-  .veto-switch::after{
-    content:'';position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;
-    background:#c4b5fd;transition:transform .2s, background .2s;
-  }
-  .veto-switch.on{background:#1f5c3a}
-  .veto-switch.on::after{transform:translateX(20px);background:#66ffa6}
-  .veto-menu-foot{
-    display:flex;gap:6px;padding:8px 10px;border-top:1px solid rgba(140,120,220,.25);
-    background:rgba(90,70,160,.12);
-  }
-  .veto-btn-mini{
-    flex:1;padding:6px;font-size:11px;font-weight:800;border-radius:8px;cursor:pointer;
-    border:1px solid rgba(140,120,220,.4);background:rgba(255,255,255,.04);color:#c4b5fd;
-  }
-  .veto-btn-mini.on{background:#1f5c3a;color:#66ffa6;border-color:#2a7a4a}
-
-  /* 🆕 دکمه پروفایل هوشمند */
-  .veto-smart-btn{
-    width:100%; padding:8px; margin-bottom:8px;
-    background: linear-gradient(135deg, #1f5c3a, #2a7a4a);
-    color:#66ffa6; border:1px solid #2a7a4a; border-radius:8px;
-    font-size:11px; font-weight:800; cursor:pointer;
-    display:flex; align-items:center; justify-content:center; gap:6px;
-    transition: all .2s;
-  }
-  .veto-smart-btn:hover{ background: linear-gradient(135deg, #2a7a4a, #3a9a6a); transform:translateY(-1px); }
-  .veto-smart-btn.off{ background:#2a2a2a; color:#8a93b0; border-color:#3a3a3a; }
-
-  /* 🆕 استایل منوهای شیشه‌ای کوچک */
-  .mini-menu {
-    position: fixed;
-    z-index: 999999;
-    min-width: 220px;
-    background: #141928; /* مات */
-    border: 2px solid #4a4a5a;
-    border-radius: 12px;
-    box-shadow: 0 10px 30px rgba(0,0,0,0.8);
-    color: #e8eef7;
-    font-family: inherit;
-    display: none;
-    animation: miniMenuIn 0.18s ease-out;
-  }
-  @keyframes miniMenuIn { from { opacity: 0; transform: translateY(-5px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
-
-  .mini-menu-head {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 8px 12px; font-weight: 800; font-size: 12px;
-    background: rgba(255,255,255,0.05); border-bottom: 1px solid rgba(255,255,255,0.1);
-    border-radius: 10px 10px 0 0;
-  }
-  .mini-menu-head button { background: none; border: none; color: #a0a8c0; font-size: 14px; cursor: pointer; }
-  
-  .mini-menu-body { padding: 10px; font-size: 11px; color: #a0a8c0; line-height: 1.6; }
-  
-  .mini-badge {
-    display: inline-block; padding: 2px 6px; border-radius: 4px; font-weight: 800; font-size: 10px; margin-left: 4px;
-  }
-  .mini-badge.on { background: rgba(38, 166, 154, 0.2); color: #26a69a; }
-  .mini-badge.off { background: rgba(239, 83, 80, 0.2); color: #ef5350; }
-
-  /* ═══ 🆕 استایل تایمر و پیش‌بینی شیشه‌ای ═══ */
-    /* ═══ 🆕 استایل تایمر و پیش‌بینی شیشه‌ای ═══ */
-  .glass-widget {
-    background: rgba(20, 25, 35, 0.6);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 12px;
-    padding: 6px 14px;
-    display: inline-flex;
-    align-items: center;
-    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.3);
-    font-family: inherit;
-    direction: rtl;
-    /* 🆕 اصلاح موقعیت دقیق در سمت چپ */
-    position: absolute;
-    top: 14px;
-    left: 14px; /* ← تغییر از right به left */
-    z-index: 100; /* ← اطمینان از اینکه روی چارت قرار می‌گیرد */
-    transition: all 0.3s ease;
-  }
-  .glass-content { display: flex; align-items: center; gap: 12px; }
-  .timer-section { display: flex; flex-direction: column; align-items: center; justify-content: center; }
-  .timer-label { font-size: 10px; color: #8b949e; margin-bottom: 2px; }
-  .timer-value { font-size: 18px; font-weight: bold; font-variant-numeric: tabular-nums; color: #fff; letter-spacing: 1px; transition: color 0.3s ease; }
-  .glass-divider { width: 1px; height: 30px; background: linear-gradient(to bottom, transparent, rgba(255,255,255,0.2), transparent); }
-  .prediction-section { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; min-width: 80px; }
-  .pred-label { font-size: 10px; color: #8b949e; margin-bottom: 2px; }
-  .pred-value { font-size: 16px; font-weight: bold; transition: all 0.3s ease; }
-
-  @keyframes pulse-green {
-    0% { box-shadow: 0 0 0 0 rgba(38, 166, 154, 0.4); border-color: rgba(38, 166, 154, 0.5); }
-    70% { box-shadow: 0 0 0 10px rgba(38, 166, 154, 0); border-color: rgba(38, 166, 154, 0.8); }
-    100% { box-shadow: 0 0 0 0 rgba(38, 166, 154, 0); border-color: rgba(255, 255, 255, 0.1); }
-  }
-  @keyframes pulse-red {
-    0% { box-shadow: 0 0 0 0 rgba(239, 83, 80, 0.4); border-color: rgba(239, 83, 80, 0.5); }
-    70% { box-shadow: 0 0 0 10px rgba(239, 83, 80, 0); border-color: rgba(239, 83, 80, 0.8); }
-    100% { box-shadow: 0 0 0 0 rgba(239, 83, 80, 0); border-color: rgba(255, 255, 255, 0.1); }
-  }
-  .glass-widget.bullish { animation: pulse-green 2s infinite; border-color: rgba(38, 166, 154, 0.4); }
-  .glass-widget.bullish .pred-value { color: var(--gn); text-shadow: 0 0 8px rgba(38,166,154,0.5); }
-  .glass-widget.bearish { animation: pulse-red 2s infinite; border-color: rgba(239, 83, 80, 0.4); }
-  .glass-widget.bearish .pred-value { color: var(--rd); text-shadow: 0 0 8px rgba(239,83,80,0.5); }
-  .timer-value.warning { color: var(--rd); }
-  </style>
-</head>
-<body>
-
-<header class="app-header">
-  <!-- ردیف ۱: برند + وضعیت -->
-  <div class="hdr-row hdr-status">
-    <div class="logo">
-      <span class="brand">♛ BitKing</span> Pro
-      <span class="badge fut" id="modeBadgeLabel">فیوچرز</span>
-    </div>
-    <span class="mode-b mode-demo" id="modeBadge">دمو</span>
-    <span id="stratEvoBadge" class="evo-badge" title="بهترین استراتژی · کلیک=جزئیات">🧬 EVO</span>
-    <span class="bt-sticker" id="btSticker" title="بک‌تست Walk-forward" onclick="openWalkForwardPanel()">
-      <span class="bt-dot" id="btDot"></span>
-      <span class="bt-label" id="btLabel">BT</span>
-      <span class="bt-meta" id="btMeta">—</span>
-    </span>
-    <button type="button" class="bt-scan-btn off" id="btScanBtn" onclick="toggleBTScan()" title="اسکنر بک‌تست همه TFها">
-      <span class="bt-scan-dot"></span>
-      <span class="bt-scan-label">BT SCAN</span>
-      <span class="bt-scan-meta" id="btScanMeta"></span>
-    </button>
-    <button type="button" class="btn smart-boot-btn" id="btnSmartBoot"
-      onclick="window.runSmartBootstrap && window.runSmartBootstrap()"
-      title="یک‌کلیک: BT SCAN + SmartBT + بهترین TF (auto) + Worker — بدون VETO"
-      style="font-weight:900;background:linear-gradient(135deg,#1a4a3a,#2a6a4a);color:#9ff5c8;border:1px solid #3a9a6a;padding:4px 10px;border-radius:8px;cursor:pointer">
-      ⚡ SMART
-    </button>
-    <span id="smartTfBadge" class="smart-tf-badge" title="بهترین TF · کلیک=سوییچ · راست‌کلیک=روشن/خاموش">
-      <span class="stf-lab">بهترین TF</span>
-      <span class="stf-val">—</span>
-    </span>
-    <button type="button" class="rw-learn-btn off" id="rwLearnBtn" onclick="toggleWorkerLearning()" title="Worker یادگیری">
-      <span class="rw-learn-dot"></span>
-      <span class="rw-learn-label">WORKER</span>
-      <span class="rw-learn-pct" id="rwLearnPct">0%</span>
-    </button>
-    <button type="button" class="det-light green" id="detLight" onclick="openDetectivePanel()" title="کارآگاه سیستم">
-      <span class="det-spin"></span>
-      <span class="det-label" id="detLightLabel">سالم</span>
-    </button>
-    <div class="mkt-toggle">
-      <button id="btnFut" class="on" onclick="setMarket('futures')">فیوچرز</button>
-      <button id="btnSpot" onclick="setMarket('spot')">اسپات</button>
-    </div>
-  </div>
-
-  <!-- ردیف ۲: ابزارها -->
-  
-  <div class="hdr-row hdr-tools">
-    <button class="btn" id="btnDemoMode" onclick="switchToDemo()" title="بازگشت به دمو"
-      style="display:none;font-weight:900;background:#5c4a1a;color:#ffd666;border:1px solid #a08030">دمو</button>
-    <button class="btn" id="btnRefreshBal" onclick="refreshTdBalance()" title="به‌روزرسانی موجودی" style="display:none">🔄 موجودی</button>
-    <button class="btn" onclick="openFocusChart()" title="چارت">📈</button>
-    <button class="btn" onclick="openAnalysis()" title="تحلیل" style="background:var(--yl);color:#000;font-weight:800">🔍</button>
-    <button class="btn" onclick="openLab()" title="Lab" style="font-weight:800;background:var(--ac2);color:#fff">🔬</button>
-
-    <button type="button" class="btn" id="btnVetoMenu" onclick="window.toggleVetoMenu && window.toggleVetoMenu(event)"
-      title="فیلترهای وتو" style="font-weight:800;background:#3a2a5c;color:#c4b5fd;border:1px solid #6a5a9c">
-      🛡️ VETO <span id="vetoCount" style="font-size:10px;opacity:.8">(0/4)</span>
-    </button>
-
-    <button type="button" class="btn" id="btnOrderFlow" onclick="window.openOrderFlowPanel&&window.openOrderFlowPanel()" title="Order Flow · هشدار صوتی/چشمک"
-      style="font-weight:800;background:#1a3a5c;color:#7ec8ff;border:1px solid #3a7ab0">OFLOW</button>
-
-    <!-- TOOLS: AI AUTO AUTO MINI Q + بقیه -->
-    <div class="tools-dd" id="toolsDropdown" style="position:relative;display:inline-flex;align-items:center">
-      <button type="button" class="btn" id="btnToolsMenu" onclick="window.toggleToolsDropdown&&window.toggleToolsDropdown(event)"
-        title="ابزارها" style="font-weight:800;background:#1e2a3a;color:#c5d4e8;border:1px solid #3a4a5c">
-        TOOLS ▾
-      </button>
-      <div id="toolsDropdownPanel" class="tools-dd-panel" style="display:none;position:absolute;top:calc(100% + 6px);right:0;min-width:220px;max-height:70vh;overflow:auto;background:#0f1720;border:1px solid #2a3a4a;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.55);padding:8px;z-index:99999;flex-direction:column;gap:4px">
-        <div style="font-size:11px;color:#8899aa;padding:4px 8px 6px;font-weight:700">ترید و هوش</div>
-        <button type="button" class="btn tools-item" id="btnAutoTrade" onclick="window.openAutoTradePanel&&window.openAutoTradePanel();window.closeToolsDropdown&&window.closeToolsDropdown()" title="ترید اتومات" style="width:100%;text-align:right;font-weight:800;background:#3a1a4a;color:#f0a;border:1px solid #a3f;margin:0;padding:10px 12px;border-radius:8px">AUTO</button>
-        <button type="button" class="btn tools-item" id="btnAutoMini" onclick="window.openAutoMiniPanel&&window.openAutoMiniPanel();window.closeToolsDropdown&&window.closeToolsDropdown()" title="ترید کوتاه‌مدت" style="width:100%;text-align:right;font-weight:800;background:#075985;color:#7dd3fc;border:1px solid #0ea5e9;margin:0;padding:10px 12px;border-radius:8px">AUTO MINI</button>
-        <button type="button" class="btn tools-item" id="btnAIOps" onclick="typeof openAIOpsPanel==='function'&&openAIOpsPanel();window.closeToolsDropdown&&window.closeToolsDropdown()" title="AI Ops" style="width:100%;text-align:right;font-weight:800;background:#1a3a5c;color:#9cf;margin:0;padding:10px 12px;border-radius:8px">AI</button>
-        <button type="button" class="btn tools-item" id="qualityBadgeBtn" onclick="(function(){var q=document.getElementById('qualityBadge'); if(q)q.click(); else if(window.toggleQualityMode)toggleQualityMode(); window.closeToolsDropdown&&window.closeToolsDropdown();})()" title="حالت کیفیت Q" style="width:100%;text-align:right;font-weight:800;background:#2a2a1a;color:#ffd666;border:1px solid #6a5a2a;margin:0;padding:10px 12px;border-radius:8px">Q · کیفیت <span id="qualityBadge" class="quality-badge off" style="margin-right:6px">off</span></button>
-
-        <div style="font-size:11px;color:#8899aa;padding:10px 8px 6px;font-weight:700;border-top:1px solid #1a2a3a;margin-top:4px">تحلیل و بک‌تست</div>
-        <button type="button" class="btn tools-item" onclick="openWalkForwardPanel();window.closeToolsDropdown&&window.closeToolsDropdown()" style="width:100%;text-align:right;font-weight:800;background:#1a3a5c;color:#7ec8ff;border:1px solid #3a6a9c;margin:0;padding:10px 12px;border-radius:8px">WF · Walk-forward</button>
-        <button type="button" class="btn tools-item" onclick="openResearchPanel();window.closeToolsDropdown&&window.closeToolsDropdown()" style="width:100%;text-align:right;font-weight:800;background:#2a1a4a;color:#c4b5fd;border:1px solid #5b4a8a;margin:0;padding:10px 12px;border-radius:8px">RW · Research</button>
-        <button type="button" class="btn tools-item" id="btnAdvanced" onclick="typeof openAdvancedPanel==='function'&&openAdvancedPanel();window.closeToolsDropdown&&window.closeToolsDropdown()" style="width:100%;text-align:right;font-weight:800;margin:0;padding:10px 12px;border-radius:8px">ADV</button>
-        <button type="button" class="btn tools-item" id="btnStats" onclick="openStatsDashboard();window.closeToolsDropdown&&window.closeToolsDropdown()" style="width:100%;text-align:right;font-weight:800;background:#1a4a2a;color:#66ffa6;border:1px solid #2a7a4a;margin:0;padding:10px 12px;border-radius:8px">STATS</button>
-
-        <div style="font-size:11px;color:#8899aa;padding:10px 8px 6px;font-weight:700;border-top:1px solid #1a2a3a;margin-top:4px">وضعیت</div>
-        <button type="button" class="btn tools-item" id="btnUiOnMenu" onclick="window.toggleUiOnMenu&&window.toggleUiOnMenu(event);window.closeToolsDropdown&&window.closeToolsDropdown()" style="width:100%;text-align:right;font-weight:800;background:#1a4a2a;color:#66ffa6;border:1px solid #2a7a4a;margin:0;padding:10px 12px;border-radius:8px">🟢 UI <span id="uiOnCount" style="font-size:10px;opacity:.8">ON</span></button>
-        <button type="button" class="btn tools-item" id="btnTestNoMenu" onclick="window.toggleTestNoMenu&&window.toggleTestNoMenu(event);window.closeToolsDropdown&&window.closeToolsDropdown()" style="width:100%;text-align:right;font-weight:800;background:#4a1a1a;color:#ff6666;border:1px solid #7a2a2a;margin:0;padding:10px 12px;border-radius:8px">🔴 TEST <span id="testNoCount" style="font-size:10px;opacity:.8">NO</span></button>
-      </div>
-    </div>
-
-    <button class="btn" onclick="openBalanceModal()" title="موجودی دمو">💰</button>
-    <span class="ui-zoom-group" title="بزرگ‌نمایی UI">
-      <button type="button" class="btn" id="btnUiZoomOut" onclick="uiZoomStep(-1)" title="کوچک‌تر">➖</button>
-      <button type="button" class="btn" id="btnUiZoom" onclick="uiZoomReset()" title="ریست زوم">🔍 <span id="uiZoomLabel">100%</span></button>
-      <button type="button" class="btn" id="btnUiZoomIn" onclick="uiZoomStep(1)" title="بزرگ‌تر">➕</button>
-    </span>
-    <button class="btn" onclick="resetDemo()" title="ریست">ریست</button>
-    <input type="password" id="apiKey" style="display:none" autocomplete="off" />
-    <input type="password" id="apiSecret" style="display:none" autocomplete="off" />
-  </div>
-</header>
-
-<!-- 🆕 باکس شیشه‌ای تایمر و پیش‌بینی -->
-<div id="candleWidget" class="glass-widget">
-  <div class="glass-content">
-    <div class="timer-section">
-      <span class="timer-label">کندل فعلی</span>
-      <span id="candleTimer" class="timer-value">15:00</span>
-    </div>
-    <div class="glass-divider"></div>
-    <div class="prediction-section" id="nextCandlePrediction">
-      <span class="pred-label">کندل بعدی:</span>
-      <span id="predPercentage" class="pred-value">--%</span>
-    </div>
-  </div>
-</div>
-
-<div class="layout">
-
-  <!-- ═══ Ticker ═══ -->
-  <div class="ticker">
-    <div class="sym-search-wrap" id="symSearchWrap">
-      <input type="text" id="symbolSearch" class="sym-search-input" placeholder="🔍 جستجو… BTC ETH SOL" autocomplete="off" spellcheck="false" />
-      <input type="hidden" id="symbolSelect" value="BTCUSDT"/>
-      <div class="sym-dropdown" id="symDropdown" style="display:none"></div>
-    </div>
-
-    <span class="price up" id="lastPrice">—</span>
-    <span class="chg up" id="priceChg">—</span>
-
-    <div class="meta">
-      <span>Mark <b id="markPrice">—</b></span>
-      <span>۲۴س <b id="high24">—</b> / <b id="low24">—</b></span>
-      <span>Vol <b id="vol24">—</b></span>
-      <span id="fundWrap">Fund <b id="funding">—</b></span>
-      <span id="oiWrap">OI <b id="oi">—</b></span>
-
-      <span style="border-right:1px solid var(--bd);padding-right:12px;margin-right:4px">
-        <span style="color:var(--tx2);font-weight:600">موجودی:</span>
-        <b id="walletBalance" style="color:var(--ac)">10,000.00</b>
-      </span>
-      <span>
-        <span style="color:var(--tx2);font-weight:600">قابل‌استفاده:</span>
-        <b id="availableBalance">10,000.00</b>
-      </span>
-      <span class="hide-fut" data-fut>
-        <span style="color:var(--tx2);font-weight:600">PnL:</span>
-        <b id="unrealizedPnl">0.00</b>
-      </span>
-      <span class="hide-fut" data-fut>
-        <span style="color:var(--tx2);font-weight:600">مارجین:</span>
-        <b id="usedMargin">0.00</b>
-      </span>
-
-      <span class="smart-tf-badge" id="smartTfBadge" title="بهترین تایم‌فریم — کلیک: سوئیچ">
-        <span class="stf-lab">بهترین TF</span>
-        <span class="stf-val">—</span>
-      </span>
-      <span><span class="dot" id="priceDot"></span> <span id="priceStatus">اتصال...</span></span>
-    </div>
-  </div>
-
-  <!-- ═══ Orderbook ═══ -->
-  <div class="panel">
-    <div class="ptitle">اردربوک <span id="obStatus" style="font-size:11px;font-weight:500"></span></div>
-    <div class="ob-h"><span>قیمت</span><span>مقدار</span><span>مجموع</span></div>
-    <div id="asks" style="overflow:auto;flex:1;min-height:0"></div>
-    <div class="ob-mid" id="obMid">—</div>
-    <div id="bids" style="overflow:auto;flex:1;min-height:0"></div>
-  </div>
-
-  <!-- ═══ Chart ═══ -->
-  <div class="panel">
-    <div class="ctool" id="tfBar">
-      <button data-tf="1m"  onclick="setTF('1m', this)">1m</button>
-      <button data-tf="3m"  onclick="setTF('3m', this)">3m</button>
-      <button data-tf="5m"  onclick="setTF('5m', this)">5m</button>
-      <button class="on" data-tf="15m" onclick="setTF('15m', this)">15m</button>
-      <button data-tf="30m" onclick="setTF('30m', this)">30m</button>
-      <button data-tf="1h"  onclick="setTF('1h', this)">1H</button>
-      <button data-tf="4h"  onclick="setTF('4h', this)">4H</button>
-      <button data-tf="1d"  onclick="setTF('1d', this)">1D</button>
-      <span style="flex:1"></span>
-      <span style="color:var(--tx2);font-size:11px;font-weight:600" id="chartStatus">...</span>
-    </div>
-
-    <div class="ind-bar" id="indBar">
-      <span>اندیکاتور:</span>
-      <button class="on" data-ind="ma" onclick="toggleInd('ma', this)">MA</button>
-      <button data-ind="ema" onclick="toggleInd('ema', this)">EMA</button>
-      <button data-ind="bb" onclick="toggleInd('bb', this)">Bollinger</button>
-      <button data-ind="rsi" onclick="toggleInd('rsi', this)">RSI</button>
-      <button data-ind="macd" onclick="toggleInd('macd', this)">MACD</button>
-      <button data-ind="stoch" onclick="toggleInd('stoch', this)">Stoch</button>
-      <button data-ind="atr" onclick="toggleInd('atr', this)">ATR</button>
-      <button data-ind="vol" onclick="toggleInd('vol', this)">Volume</button>
-      <button data-ind="frvp" onclick="toggleInd('frvp', this)" title="Fixed Range Volume Profile · POC/VAH/VAL">FRVP</button>
-      <button onclick="openAnalysis()" style="background:var(--yl);color:#000;border-color:var(--yl);font-weight:800">پیش‌بینی</button>
-    </div>
-
-    <div id="chartBox"><div class="cload" id="chartLoading">بارگذاری کندل‌ها...</div></div>
-    <div class="rsi-box" id="rsiBox"></div>
-    <div class="macd-box" id="macdBox"></div>
-    <div class="rsi-box" id="stochBox"></div>
-    <div class="rsi-box" id="atrBox"></div>
-    <div class="pred-box" id="predBox"></div>
-  </div>
-
-  <!-- ═══ Right Panel: Order Form ═══ -->
-  <div class="panel" style="display:flex;flex-direction:column;overflow:hidden">
-    <div class="oform" style="flex:1;min-height:0;border-top:none">
-      <div class="oform-top">
-        <div class="ptitle" style="margin:-8px -10px 8px;padding:7px 10px" id="accTitle">ثبت سفارش فیوچرز</div>
-        <div class="side-t">
-          <button class="on buy" id="btnBuy" onclick="setSide('BUY')">خرید / Long</button>
-          <button id="btnSell" onclick="setSide('SELL')">فروش / Short</button>
-        </div>
-        <div class="type-t" id="typeTabs">
-          <button class="on" onclick="setType('LIMIT', this)">Limit</button>
-          <button onclick="setType('MARKET', this)">Market</button>
-          <button class="hide-fut" data-fut onclick="setType('STOP_MARKET', this)">Stop Mkt</button>
-          <button class="hide-fut" data-fut onclick="setType('STOP', this)">Stop Limit</button>
-        </div>
-      </div>
-
-      <div class="oform-body">
-        <div class="hide-fut" data-fut>
-          <div class="tog-row">
-            <button class="on" id="mCross" onclick="setMargin('cross')">Cross</button>
-            <button id="mIso" onclick="setMargin('isolated')">Isolated</button>
-            <button class="on" id="pOne" onclick="setPosMode('oneway')">One-Way</button>
-            <button id="pHedge" onclick="setPosMode('hedge')">Hedge</button>
-          </div>
-          <div class="lev-row">
-            <span style="color:var(--tx2);font-size:12px;font-weight:600">اهرم</span>
-            <input type="number" id="leverage" value="10" min="1" max="125" onchange="updLev()"/>
-            <div class="lev-btns">
-              <button onclick="setLev(1)">1x</button>
-              <button onclick="setLev(5)">5x</button>
-              <button class="on" onclick="setLev(10)">10x</button>
-              <button onclick="setLev(20)">20x</button>
-              <button onclick="setLev(50)">50x</button>
-              <button onclick="setLev(75)">75x</button>
-              <button onclick="setLev(100)">100x</button>
-              <button onclick="setLev(125)">125x</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="fg" id="priceGroup">
-          <label>قیمت (USDT)</label>
-          <input type="number" id="orderPrice" step="any"/>
-        </div>
-
-        <div class="fg" id="stopGroup" style="display:none">
-          <label>قیمت تریگر</label>
-          <input type="number" id="stopPrice" step="any"/>
-        </div>
-
-        <div class="fg">
-          <label>مقدار</label>
-          <input type="number" id="orderQty" step="any" value="0.0001"/>
-        </div>
-
-        <div class="pct-row">
-          <button onclick="setPct(0.1)">10%</button>
-          <button onclick="setPct(0.25)">25%</button>
-          <button onclick="setPct(0.5)">50%</button>
-          <button onclick="setPct(0.75)">75%</button>
-          <button onclick="setPct(1)">100%</button>
-        </div>
-
-        <div class="row2 hide-fut" data-fut>
-          <div class="fg">
-            <label>Take Profit</label>
-            <input type="number" id="tpPrice" step="any" placeholder="اختیاری"/>
-          </div>
-          <div class="fg">
-            <label>Stop Loss</label>
-            <input type="number" id="slPrice" step="any" placeholder="اختیاری"/>
-          </div>
-        </div>
-
-        <div class="chk-row hide-fut" data-fut>
-          <label><input type="checkbox" id="reduceOnly"/> Reduce Only</label>
-          <label><input type="checkbox" id="postOnly"/> Post Only</label>
-          <label><input type="checkbox" id="closePos"/> بستن پوزیشن</label>
-        </div>
-
-        <div class="notional" id="notional">≈ — USDT</div>
-      </div>
-
-      <div class="oform-foot">
-        <button class="btn btn-gn" id="submitBtn" style="width:100%;padding:12px;font-size:15px;font-weight:800" onclick="placeOrder()">
-          خرید / Long
-        </button>
-      </div>
-    </div>
-  </div>
-
-  <!-- ═══ Bottom: tabs ═══ -->
-  <div class="bot">
-    <div class="tabs">
-      <button class="on" id="tabPosBtn" onclick="showTab('pos', this)">پوزیشن‌ها</button>
-      <button onclick="showTab('ord', this)">سفارشات باز</button>
-      <button onclick="showTab('his', this)">تاریخچه</button>
-      <button class="hide-fut" data-fut id="tabTpslBtn" onclick="showTab('tpsl', this)">TP / SL</button>
-    </div>
-
-    <div id="tab-pos" class="tc on">
-      <table>
-        <thead><tr><th>نماد</th><th>سایز</th><th>ورود</th><th>مارک</th><th>Liq</th><th>PnL</th><th>ROE%</th><th>اهرم</th><th>TP</th><th>SL</th><th>عملیات</th></tr></thead>
-        <tbody id="posBody"></tbody>
-      </table>
-    </div>
-
-    <div id="tab-ord" class="tc">
-      <table>
-        <thead><tr><th>نماد</th><th>بازار</th><th>نوع</th><th>ساید</th><th>قیمت</th><th>تریگر</th><th>مقدار</th><th>وضعیت</th><th></th></tr></thead>
-        <tbody id="ordBody"></tbody>
-      </table>
-    </div>
-
-    <div id="tab-his" class="tc">
-      <table>
-        <thead><tr><th>زمان</th><th>نماد</th><th>بازار</th><th>ساید</th><th>قیمت</th><th>مقدار</th><th>PnL / مبلغ</th></tr></thead>
-        <tbody id="hisBody"></tbody>
-      </table>
-    </div>
-
-    <div id="tab-tpsl" class="tc">
-      <table>
-        <thead><tr><th>نماد</th><th>نوع</th><th>تریگر</th><th>ساید</th><th>مقدار</th><th></th></tr></thead>
-        <tbody id="tpslBody"></tbody>
-      </table>
-    </div>
-  </div>
-
-</div>
-
-<!-- ═══ Analysis Modal ═══ -->
-<div class="modal-overlay" id="analysisModal" onclick="if(event.target===this)closeAnalysis()">
-  <div class="modal full" onclick="event.stopPropagation()">
-    <div class="modal-head">
-      <h2>🔍 تحلیل و پیش‌بینی · <span id="anSymbol">BTCUSDT</span></h2>
-      <button class="modal-close" onclick="closeAnalysis()">بستن ✕</button>
-    </div>
-    <div class="modal-body">
-      <div class="an-summary" id="anSummary"></div>
-      <div class="an-grid">
-        <div>
-          <h3 style="font-size:13px;margin-bottom:8px;font-weight:800">جدول سیگنال اندیکاتورها</h3>
-          <table class="an-table">
-            <thead>
-              <tr><th>اندیکاتور</th><th>مقدار</th><th>سیگنال</th><th>قدرت</th><th>توضیح</th></tr>
-            </thead>
-            <tbody id="anTableBody"></tbody>
-          </table>
-        </div>
-        <div>
-          <div class="candle-detail" id="advTA"></div>
-        </div>
-      </div>
-    </div>
-  </div>
-</div>
-
-<!-- ═══ Balance Modal ═══ -->
-<div class="modal-overlay" id="balanceModal" onclick="if(event.target===this)closeBalanceModal()">
-  <div class="modal" style="width:min(500px, 94vw)" onclick="event.stopPropagation()">
-    <div class="modal-head">
-      <h2>💰 ویرایش موجودی دمو</h2>
-      <button class="modal-close" onclick="closeBalanceModal()">✕</button>
-    </div>
-    <div class="modal-body">
-      <div style="color:var(--tx2);font-size:12px;margin-bottom:8px">
-        موجودی فعلی: <b style="color:var(--ac);font-size:14px" id="balCurrent">10,000.00</b> USDT
-      </div>
-      <input type="number" id="balInput" step="any" placeholder="مثلاً 1000"
-        style="width:100%;padding:14px 16px;font-size:24px;font-weight:800;text-align:center;background:var(--bg3);border:2px solid var(--bd);border-radius:8px;color:var(--tx);font-variant-numeric:tabular-nums;margin-bottom:14px;font-family:inherit" />
-      <div style="font-size:12px;font-weight:700;color:var(--tx2);margin-bottom:8px">⚡ انتخاب سریع:</div>
-      <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-bottom:14px">
-        <button class="btn" onclick="setBalPreset(10)" style="padding:8px 4px;font-size:12px">10</button>
-        <button class="btn" onclick="setBalPreset(100)" style="padding:8px 4px;font-size:12px">100</button>
-        <button class="btn" onclick="setBalPreset(500)" style="padding:8px 4px;font-size:12px">500</button>
-        <button class="btn" onclick="setBalPreset(1000)" style="padding:8px 4px;font-size:12px">1K</button>
-        <button class="btn" onclick="setBalPreset(5000)" style="padding:8px 4px;font-size:12px">5K</button>
-        <button class="btn" onclick="setBalPreset(10000)" style="padding:8px 4px;font-size:12px">10K</button>
-        <button class="btn" onclick="setBalPreset(50000)" style="padding:8px 4px;font-size:12px">50K</button>
-        <button class="btn" onclick="setBalPreset(100000)" style="padding:8px 4px;font-size:12px">100K</button>
-        <button class="btn" onclick="setBalPreset(500000)" style="padding:8px 4px;font-size:12px">500K</button>
-        <button class="btn" onclick="setBalPreset(1000000)" style="padding:8px 4px;font-size:12px">1M</button>
-      </div>
-      <div style="font-size:12px;font-weight:700;color:var(--tx2);margin-bottom:8px">➕ / ➖ تنظیم دقیق:</div>
-      <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:4px;margin-bottom:14px">
-        <button class="btn" onclick="adjustBal(-10000)" style="padding:6px 4px;font-size:11px">-10K</button>
-        <button class="btn" onclick="adjustBal(-1000)" style="padding:6px 4px;font-size:11px">-1K</button>
-        <button class="btn" onclick="adjustBal(-100)" style="padding:6px 4px;font-size:11px">-100</button>
-        <button class="btn" onclick="adjustBal(100)" style="padding:6px 4px;font-size:11px">+100</button>
-        <button class="btn" onclick="adjustBal(1000)" style="padding:6px 4px;font-size:11px">+1K</button>
-        <button class="btn" onclick="adjustBal(10000)" style="padding:6px 4px;font-size:11px">+10K</button>
-      </div>
-      <div class="info-box" style="font-size:11px;line-height:1.6">
-        💡 <b>راهنما:</b><br>
-        • عدد دلخواه بزن → Enter<br>
-        • دکمه‌های آماده برای تغییر سریع<br>
-        • <b>Esc</b> برای بستن بدون ذخیره<br>
-        • <b>Ctrl+Shift+M</b> برای باز کردن مودال
-      </div>
-    </div>
-    <div class="oform-foot" style="display:flex;gap:8px">
-      <button class="btn" style="flex:1;padding:10px" onclick="closeBalanceModal()">لغو</button>
-      <button class="btn btn-gn" style="flex:2;padding:10px;font-size:14px;font-weight:800" onclick="applyBalanceModal()">ذخیره ✓</button>
-    </div>
-  </div>
-</div>
-
-<!-- ═══ Focus Chart ═══ -->
-<div class="modal-overlay" id="focusModal" onclick="if(event.target===this)closeFocusChart()">
-  <div class="modal full" onclick="event.stopPropagation()">
-    <div class="modal-head">
-      <h2>📈 نمای کندل · <span id="fcSymbol">BTCUSDT</span></h2>
-      <div class="focus-tools">
-        <button onclick="fcZoom(1)" title="بزرگ‌نمایی">＋</button>
-        <button onclick="fcZoom(-1)" title="کوچک‌نمایی">－</button>
-        <button onclick="fcReset()" title="بازنشانی">بازنشانی</button>
-        <button id="fcPredBtn" class="on" onclick="fcTogglePred()">پیش‌بینی: روشن</button>
-        <button type="button" onclick="window.openPredTesterPanel && window.openPredTesterPanel()" title="تستر دقت پیش‌بینی"
-          style="padding:4px 8px;border-radius:8px;border:1px solid rgba(56,189,248,.4);background:rgba(14,165,233,.15);color:#7dd3fc;font-size:11px;cursor:pointer">تستر پیش‌بینی</button>
-        <button type="button" id="fcMultiTfBtn" onclick="window.toggleMultiTfTester && window.toggleMultiTfTester()"
-          title="تست خودکار همه تایم‌فریم‌ها برای آپدیت تستر (مناسب شبانه)"
-          style="padding:4px 8px;border-radius:8px;border:1px solid rgba(148,163,184,.35);background:rgba(30,41,59,.6);color:#94a3b8;font-size:11px;cursor:pointer">○ همه TF: خاموش</button>
-        <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--tx2)">
-          سرعت
-          <select id="fcLiveSpeed" onchange="window.setFocusLiveSpeed && window.setFocusLiveSpeed(this.value)"
-            style="padding:3px 6px;border-radius:6px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);font-size:11px">
-            <option value="50">50 ms</option>
-            <option value="33">33 ms</option>
-            <option value="16" selected>16 ms</option>
-            <option value="8">8 ms</option>
-            <option value="4">4 ms</option>
-          </select>
-        </label>
-        <button onclick="fcSetTF('1m')">1m</button>
-        <button onclick="fcSetTF('3m')">3m</button>
-        <button onclick="fcSetTF('5m')">5m</button>
-        <button onclick="fcSetTF('15m')">15m</button>
-        <button onclick="fcSetTF('30m')">30m</button>
-        <button onclick="fcSetTF('1h')">1H</button>
-        <button onclick="fcSetTF('4h')">4H</button>
-        <button class="modal-close" onclick="closeFocusChart()">بستن ✕</button>
-      </div>
-    </div>
-    <div class="modal-body" style="padding:8px">
-      <div class="focus-ind-bar" id="fcIndBar" aria-label="منوی اندیکاتورهای چارت بزرگ">
-        <span>اندیکاتورهای این چارت:</span>
-        <button type="button" data-ind="ma" onclick="fcToggleInd('ma', this)">MA</button>
-        <button type="button" data-ind="ema" onclick="fcToggleInd('ema', this)">EMA</button>
-        <button type="button" data-ind="bb" onclick="fcToggleInd('bb', this)">Bollinger</button>
-        <button type="button" data-ind="vol" onclick="fcToggleInd('vol', this)">Volume</button>
-        <button type="button" data-ind="frvp" onclick="fcToggleInd('frvp', this)" title="Fixed Range Volume Profile">FRVP</button>
-        <small>خط‌چین = پیش‌بینی آینده</small>
-        <div id="fcCandleTimerGlass" style="margin-right:auto;display:inline-flex;align-items:center;gap:8px;padding:4px 12px;border-radius:12px;background:rgba(15,23,42,.55);backdrop-filter:blur(10px);border:1px solid rgba(148,163,184,.25);font-size:12px;font-weight:700">
-          <span id="fcDirArrow" style="font-size:14px">↔</span>
-          <span id="fcDirDot" style="width:8px;height:8px;border-radius:50%;background:#94a3b8;display:inline-block;box-shadow:0 0 8px currentColor"></span>
-          <span style="opacity:.75;font-weight:600">کندل</span>
-          <span id="fcCandleTimer" style="font-variant-numeric:tabular-nums;letter-spacing:1px;min-width:48px">--:--</span>
-        </div>
-      </div>
-      <div id="focusChartBox"></div>
-    </div>
-  </div>
-</div>
-
-<!-- ═══ Debug Panel ═══ -->
-<button id="debugBtn" onclick="toggleDebugPanel()" title="وضعیت سیستم (F9)"
-  style="position:fixed;bottom:14px;left:14px;z-index:150;width:46px;height:46px;border-radius:50%;background:var(--ac2);color:#fff;border:none;font-size:22px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.4);transition:transform .15s"
-  onmouseover="this.style.transform='scale(1.1)'" onmouseout="this.style.transform='scale(1)'">🐛</button>
-
-<div id="debugPanel" style="position:fixed;bottom:72px;left:14px;z-index:150;background:var(--bg2);border:1px solid var(--bd);border-radius:10px;box-shadow:0 8px 32px rgba(0,0,0,.5);width:360px;max-width:calc(100vw - 28px);display:none;overflow:hidden;font-size:12px">
-  <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;background:var(--bg3);border-bottom:1px solid var(--bd)">
-    <b style="color:var(--tx)">🐛 وضعیت سیستم</b>
-    <div style="display:flex;gap:6px;align-items:center">
-      <span id="debugLive" style="font-size:10px;color:var(--gn);font-weight:800">● زنده</span>
-      <button onclick="toggleDebugPanel()" style="background:none;border:none;color:var(--tx2);cursor:pointer;font-size:16px;padding:0 4px">✕</button>
-    </div>
-  </div>
-  <div id="debugContent" style="padding:10px 12px;max-height:55vh;overflow-y:auto;font-family:ui-monospace,monospace;font-size:11px;line-height:1.7;color:var(--tx)">در حال بارگذاری...</div>
-  <div style="padding:8px 10px;border-top:1px solid var(--bd);background:var(--bg3);display:flex;gap:6px">
-    <button class="btn" style="flex:1;font-size:11px;padding:6px" onclick="debugClearAll()">🗑 پاک کردن</button>
-    <button class="btn" style="flex:1;font-size:11px;padding:6px" onclick="debugQuickTest()">⚡ تست سریع</button>
-  </div>
-</div>
-
-<!-- ═══ Lab Modal ═══ -->
-<div class="lab-overlay" id="labModal" onclick="if(event.target===this)closeLab()">
-  <div class="lab" onclick="event.stopPropagation()">
-    <div class="lab-head">
-      <h2 id="labTitle">🔬 آزمایشگاه پیش‌بینی</h2>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        <select id="labTF" onchange="labRun()" style="padding:5px 8px;border-radius:5px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);font-weight:700;font-family:inherit">
-          <option value="1m">1m</option>
-          <option value="3m">3m</option>
-          <option value="5m">5m</option>
-          <option value="15m" selected>15m</option>
-          <option value="30m">30m</option>
-          <option value="1h">1H</option>
-          <option value="4h">4H</option>
-          <option value="1d">1D</option>
-        </select>
-        <button class="lab-run" onclick="labRun()">🔬 اجرای موتورها</button>
-        <button class="lab-run" onclick="openWalkForwardPanel()" style="background:#1a3a5c">📊 Walk-forward</button>
-        <button id="strictQualityBtn" class="lab-run" onclick="toggleStrictQuality(); refreshMetaStatus && refreshMetaStatus();" style="background:#2a2030" title="حالت کیفیت سخت‌گیرانه">Strict OFF</button>
-        <span id="strictQualityBadge" style="display:none;font-size:10px;padding:2px 6px;border-radius:4px;background:#5c1a2a;color:#ffb4b4;font-weight:700">STRICT</span>
-        <button class="modal-close" onclick="closeLab()">بستن ✕</button>
-      </div>
-    </div>
-    <div class="lab-body">
-      <div class="lab-col">
-        <div class="lab-sec">
-          <h3>موتورهای فعال</h3>
-          <div id="labEngines">—</div>
-        </div>
-        <div class="lab-sec">
-          <h3>⚙️ تنظیمات سیگنال</h3>
-          <div class="cfg-row"><span>حداقل توافق</span><input type="number" id="labMinAgree" value="0.50" min="0.40" max="0.95" step="0.05"/></div>
-          <div class="cfg-row"><span>حداقل احتمال</span><input type="number" id="labMinProb" value="0.52" min="0.50" max="0.95" step="0.01"/></div>
-          <div class="cfg-row"><span>افق کندل</span><input type="number" id="labHorizon" value="8" min="1" max="24" step="1"/></div>
-        </div>
-        <div class="lab-sec">
-          <h3>کیفیت داده</h3>
-          <div id="labDataQuality" class="eng-card" style="font-size:11px">—</div>
-        </div>
-      </div>
-      <div class="lab-col">
-        <div id="labChart"></div>
-        <div class="lab-sec" style="margin-top:10px">
-          <h3>پیش‌بینی OHLC (افق آینده)</h3>
-          <table class="lab-table">
-            <thead><tr><th>#</th><th>O</th><th>H</th><th>L</th><th>C</th><th>جهت</th></tr></thead>
-            <tbody id="labOHLC"></tbody>
-          </table>
-        </div>
-        <div class="lab-sec" style="margin-top:10px">
-          <h3>🎯 نواحی لیکوییدیشن (Liquidation Zones)</h3>
-          <table class="lab-table" id="labLiqTable">
-            <thead>
-              <tr>
-                <th>نوع</th>
-                <th>قیمت</th>
-                <th>فاصله</th>
-                <th>حجم (USD)</th>
-                <th>قدرت</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr><td colspan="5" style="text-align:center; opacity:0.6;">در انتظار داده...</td></tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="lab-note" id="labDisclaimer">
-          اطمینان = امتیاز ۰–۱۰۰ (توافق+روند+OOS). امتیاز مدل در جهت سیگنال کالیبره‌نشده است. OOS از Walk-forward واقعی می‌آید — تضمین سود نیست.
-        </div>
-      </div>
-      <div class="lab-col">
-        <div id="labSignal" class="sig-box HOLD">
-          <div class="sig-label">HOLD</div>
-          <div class="sig-meta">در انتظار اجرا</div>
-        </div>
-        <div class="lab-sec" id="metaStatusSec">
-          <h3>🧠 Meta-Ensemble Status</h3>
-          <div id="metaStatusBox" class="eng-card" style="font-size:11px;line-height:1.55;padding:10px 12px">
-            <div>وضعیت: <b id="metaReady">—</b></div>
-            <div>OOS Precision: <b id="metaOosPrec">—</b></div>
-            <div>نمونه‌های OOS: <b id="metaOosN">—</b></div>
-            <div>یادگیری آنلاین: <b id="metaOnlineN">—</b></div>
-            <div style="margin-top:6px;opacity:.75;font-size:10px" id="metaGateHint">Gate: precision ≥ 54.5٪</div>
-            <div style="margin-top:4px;font-size:10px" id="strictStatusLine">Strict Quality: <b id="strictStatusVal">OFF</b></div>
-            <button onclick="refreshMetaStatus()" style="margin-top:8px;padding:4px 10px;font-size:11px;border-radius:5px;border:1px solid var(--bd);background:var(--bg2,#1a2030);color:var(--tx);cursor:pointer">بروزرسانی وضعیت</button>
-          </div>
-        </div>
-        <div class="lab-sec">
-          <h3>معیارهای Walk-Forward</h3>
-          <div class="lab-metrics" id="labMetrics"></div>
-        </div>
-        <div class="lab-sec">
-          <h3>📜 دفتر پیش‌بینی</h3>
-          <table class="lab-table">
-            <thead><tr><th>زمان</th><th>سیگنال</th><th>احتمال</th><th>نتیجه</th></tr></thead>
-            <tbody id="labLedger"></tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  </div>
-</div>
-
-
-<!-- ═══ Walk-forward Backtesting & Leakage Control ═══ -->
-<div class="lab-overlay" id="wfModal" style="display:none" onclick="if(event.target===this)closeWalkForwardPanel()">
-  <div class="lab" onclick="event.stopPropagation()" style="max-width:980px;width:95vw;max-height:92vh;overflow:auto">
-    <div class="lab-head">
-      <h2>📊 Walk-forward Backtesting &amp; Leakage Control</h2>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        <button class="lab-run" onclick="executeWalkForwardFromUI()">▶ اجرای Walk-forward</button>
-        <button class="modal-close" onclick="closeWalkForwardPanel()">بستن ✕</button>
-      </div>
-    </div>
-    <div class="lab-body" style="display:block">
-      <div class="lab-sec" style="margin-bottom:12px">
-        <h3>تنظیمات آزمایش</h3>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;font-size:12px">
-          <label>تایم‌فریم
-            <select id="wfTF" style="width:100%;padding:6px;border-radius:6px;border:1px solid var(--bd);background:var(--bg);color:var(--tx);font-weight:700">
-              <option value="1m">1m</option>
-              <option value="3m">3m</option>
-              <option value="5m">5m</option>
-              <option value="15m" selected>15m</option>
-              <option value="30m">30m</option>
-              <option value="1h">1h</option>
-              <option value="4h">4h</option>
-              <option value="1d">1d</option>
-            </select>
-          </label>
-          <label>افق (کندل)
-            <input id="wfHorizon" type="number" value="1" min="1" max="20" style="width:100%;padding:6px;border-radius:6px;border:1px solid var(--bd);background:var(--bg);color:var(--tx)"/>
-          </label>
-          <label>طول Train
-            <input id="wfTrain" type="number" value="60" min="40" max="200" style="width:100%;padding:6px;border-radius:6px;border:1px solid var(--bd);background:var(--bg);color:var(--tx)"/>
-          </label>
-          <label>طول Test
-            <input id="wfTest" type="number" value="12" min="5" max="50" style="width:100%;padding:6px;border-radius:6px;border:1px solid var(--bd);background:var(--bg);color:var(--tx)"/>
-          </label>
-          <label>گام (Step)
-            <input id="wfStep" type="number" value="12" min="1" max="50" style="width:100%;padding:6px;border-radius:6px;border:1px solid var(--bd);background:var(--bg);color:var(--tx)"/>
-          </label>
-        </div>
-        <div id="wfStatus" style="margin-top:8px;font-size:12px;font-weight:700;color:var(--tx2)">آماده اجرا</div>
-      </div>
-      <div class="lab-sec">
-        <h3>نتایج خارج از نمونه + ممیزی نشت</h3>
-        <div id="wfResults" style="font-size:12px">
-          <div style="opacity:.7">روی «اجرای Walk-forward» بزن. ترتیب زمانی حفظ می‌شود؛ بدون shuffle.</div>
-        </div>
-      </div>
-      <div class="lab-note" style="margin-top:12px">
-        این بخش ارزیابی <b>خارج از نمونه</b> روی سیگنال heuristic ترمینال است.
-        Diffusion Transformer هنوز در این نسخه پیاده‌سازی نشده و اینجا ادعا نمی‌شود.
-        نتیجه مثبت ≠ سود آینده. Baseline برای سنجش لبه واقعی نمایش داده می‌شود.
-      </div>
-    </div>
-  </div>
-</div>
-
-<!-- ═══ رادار نوسان ═══ -->
-<button id="volRadarBtn" onclick="toggleVolRadar()" title="رادار نوسان (F10)"
-  style="position:fixed;bottom:14px;left:72px;z-index:150;width:46px;height:46px;border-radius:50%;background:var(--bg3);color:var(--tx);border:2px solid var(--yl);font-size:22px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.4);transition:transform .15s"
-  onmouseover="this.style.transform='scale(1.1)'" onmouseout="this.style.transform='scale(1)'">
-  📡
-  <span id="volRadarLamp" style="position:absolute;top:-2px;right:-2px;width:12px;height:12px;border-radius:50%;background:var(--tx3);border:2px solid var(--bg)"></span>
-</button>
-
-<div class="vol-radar" id="volRadar" style="bottom:72px;left:14px;display:none">
-  <div class="vr-head">
-    <span class="vr-lamp" id="volLamp"></span>
-    <span class="vr-title">📡 رادار نوسان</span>
-    <span class="vr-badge" id="volBadge">اسکن…</span>
-    <span class="vr-toggle" onclick="toggleVolRadar()" title="بستن">✕</span>
-  </div>
-  <div class="vr-body" id="volBody">
-    <select class="vr-select" id="volSelect" onchange="onVolSelect()">
-      <option>در حال بارگذاری…</option>
-    </select>
-    <div class="vr-meta" id="volMeta">در حال پایش بازار…</div>
-    <div class="vr-actions">
-      <button onclick="volScanNow()">🔄 اسکن فوری</button>
-      <button onclick="volTradeSelected()">⚡ معامله این نماد</button>
-    </div>
-  </div>
-</div>
-
-<!-- ═══ هشدار سیگنال ═══ -->
-<div class="sig-alert" id="sigAlert">
-  <div id="sigAlertTitle">⚠ سیگنال در حال تغییر</div>
-  <div class="cd" id="sigAlertCD">02:00</div>
-  <div class="fromto" id="sigAlertBody">—</div>
-</div>
-
-<!-- ═══ Position Drawer ═══ -->
-<div class="drawer" id="drawer">
-  <div class="drawer-head">
-    <h3>مدیریت پوزیشن · <span id="drawerSym">BTCUSDT</span></h3>
-    <button class="modal-close" onclick="closeDrawer()">✕</button>
-  </div>
-  <div class="drawer-body">
-    <div class="cd-grid">
-      <div class="cd-item"><div class="lb">جهت</div><div class="vl" id="drawerSide">—</div></div>
-      <div class="cd-item"><div class="lb">مقدار</div><div class="vl" id="drawerQty">—</div></div>
-      <div class="cd-item"><div class="lb">ورود</div><div class="vl" id="drawerEntry">—</div></div>
-      <div class="cd-item"><div class="lb">مارک</div><div class="vl" id="drawerMark">—</div></div>
-      <div class="cd-item"><div class="lb">اهرم</div><div class="vl" id="drawerLev">—</div></div>
-      <div class="cd-item"><div class="lb">PnL</div><div class="vl" id="drawerPnl">—</div></div>
-      <div class="cd-item"><div class="lb">ROE%</div><div class="vl" id="drawerRoe">—</div></div>
-    </div>
-
-    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--bd)">
-      <div class="fg">
-        <label>Take Profit (قیمت)</label>
-        <input type="number" id="drawerTP" step="any" placeholder="اختیاری" />
-      </div>
-      <div class="fg">
-        <label>Stop Loss (قیمت)</label>
-        <input type="number" id="drawerSL" step="any" placeholder="اختیاری" />
-      </div>
-      <button class="btn btn-gn" id="drawerApplyTPSL" style="width:100%;padding:10px;font-weight:800">ذخیره TP/SL</button>
-    </div>
-  </div>
-  <div class="drawer-foot">
-    <button class="btn" id="drawerPartialBtn" style="flex:1">بستن جزئی</button>
-    <button class="btn btn-rd" id="drawerCloseBtn" style="flex:1">بستن کامل</button>
-  </div>
-</div>
-
-<!-- اعلام خطر روند بزرگ -->
-<div id="trendAlert" class="trend-alert" aria-live="assertive">
-  <span class="ta-icon">⚡</span>
-  <span class="ta-text" id="trendAlertText">—</span>
-</div>
-
-<div class="toast" id="toast"></div>
-
-
-<!-- Research Worker -->
-<div class="lab-overlay" id="researchModal" style="display:none" onclick="if(event.target===this)closeResearchPanel()">
-  <div class="lab-modal" style="max-width:920px;max-height:90vh;overflow:auto" onclick="event.stopPropagation()">
-    <div class="lab-head">
-      <h2>کارگر پژوهشی هوش مصنوعی · فاز ۱</h2>
-      <div>
-        <button class="lab-run" id="btnRwRefresh" onclick="typeof refreshResearchUI==='function'&&refreshResearchUI()">به‌روزرسانی</button>
-        <button class="modal-close" onclick="closeResearchPanel()">بستن ✕</button>
-      </div>
-    </div>
-    <div style="padding:12px 16px">
-      <div id="rwStatus" style="font-size:12px;font-weight:700;margin-bottom:10px;color:var(--tx2)">—</div>
-      <div class="rw-grid">
-        <div>
-          <h3 style="margin:0 0 8px">کتابخانه دانش</h3>
-          <div id="rwLibrary"></div>
-        </div>
-        <div>
-          <h3 style="margin:0 0 8px">استراتژی‌ها / فرضیه‌ها</h3>
-          <div id="rwStrategies"></div>
-          <h3 style="margin:16px 0 8px">آزمایش</h3>
-          <div id="rwExperiment"><div style="opacity:.7;font-size:12px">آزمایش واقعی روی کندل‌های فعلی — بدون نتیجه جعلی</div></div>
-        </div>
-      </div>
-      <p style="font-size:11px;opacity:.7;margin-top:12px">اصل: هیچ روشی به‌خاطر شهرت پذیرفته نمی‌شود. فقط آزمایش خارج‌از‌نمونه + هزینه + کنترل نشت.</p>
-    </div>
-  </div>
-</div>
-
-
-<!-- کارآگاه سیستم -->
-<div class="lab-overlay" id="detectiveModal" style="display:none" onclick="if(event.target===this)closeDetectivePanel()">
-  <div class="lab-modal" style="max-width:720px;max-height:88vh;overflow:auto" onclick="event.stopPropagation()">
-    <div class="lab-head">
-      <h2>کارآگاه سیستم · نظارت کیفیت</h2>
-      <div>
-        <button class="lab-run" onclick="runDetectiveAudit();renderDetectivePanel()">ممیزی الآن</button>
-        <button class="lab-run" onclick="downloadIntegrityReport()" style="background:#0d47a1">گزارش TXT</button>
-        <button class="lab-run" onclick="exportLearningLog()" style="background:#1a3a5c">دانلود آموزش‌ها</button>
-        <button class="lab-run" onclick="clearDetectiveIssues()" style="background:#5c1a1a">پاک کردن لیست</button>
-        <button class="modal-close" onclick="closeDetectivePanel()">بستن ✕</button>
-      </div>
-    </div>
-    <div style="padding:12px 16px">
-      <div id="detStatusLine" style="font-size:12px;font-weight:700;margin-bottom:10px;color:var(--tx2)">—</div>
-      <p style="font-size:12px;opacity:.85;line-height:1.5">کارآگاه مسئول تذکر نقایص است: یادگیری ضعیف، بک‌تست مشکوک، داده ناکافی، توابع لودنشده. چراغ سبز=سالم · زرد=هشدار · قرمز=بحرانی.</p>
-      <div id="detIssues"></div>
-    </div>
-  </div>
-</div>
-
-<!-- PERF قبل از ماژول‌ها -->
-<script>
-window.__TABDEAL_PERF = {
-  GAP_MS: 10000,
-  GAP_HIDDEN_MS: 60000,
-  POP_SIZE: 12,
-  SCAN_GAP_MS: 15000,
-  ROUND_PAUSE_MS: 30000,
-  VOL_MS: 60000
-};
-</script>
-<script type="module" src="js/main.js?v=1204-of2"></script>
-
-<!-- 🆕 منوی VETO (شیشه‌ای) -->
-<div id="vetoMenu" class="veto-menu" style="display:none">
-  <div class="veto-menu-head">
-    <span>🛡️ فیلترهای وتو</span>
-    <button type="button" onclick="window.closeVetoMenu && window.closeVetoMenu()"
-      style="background:none;border:none;color:#c4b5fd;font-size:16px;cursor:pointer;padding:0 4px">✕</button>
-  </div>
-  <div class="veto-menu-body" id="vetoMenuBody">
-    <!-- با JS پر می‌شود -->
-  </div>
-  <div class="veto-menu-foot">
-    <button type="button" class="veto-btn-mini" onclick="window.vetoAllOff && window.vetoAllOff()">همه خاموش</button>
-    <button type="button" class="veto-btn-mini on" onclick="window.vetoAllOn && window.vetoAllOn()">همه روشن</button>
-  </div>
-</div>
-
-<!-- 🆕 منوی UI ON -->
-<div id="uiOnMenu" class="mini-menu">
-  <div class="mini-menu-head">
-    <span>🟢 وضعیت UI</span>
-    <button onclick="document.getElementById('uiOnMenu').style.display='none'">✕</button>
-  </div>
-  <div class="mini-menu-body">
-    <div>سیستم رابط کاربری فعال است.</div>
-    <div style="margin-top:8px;">
-      وضعیت فعلی: <span class="mini-badge on">ON</span>
-    </div>
-  </div>
-</div>
-
-<!-- 🆕 منوی TEST NO -->
-<div id="testNoMenu" class="mini-menu">
-  <div class="mini-menu-head">
-    <span>🔴 وضعیت تست</span>
-    <button onclick="document.getElementById('testNoMenu').style.display='none'">✕</button>
-  </div>
-  <div class="mini-menu-body">
-    <div>وضعیت تست خودکار بازار.</div>
-    <div style="margin-top:8px;">
-      وضعیت فعلی: <span class="mini-badge off">NO TRADE</span>
-    </div>
-  </div>
-</div>
-
-<!-- 🆕 اسکریپت‌های منوی وتو -->
-<script type="module">
-  import './js/lab/veto-ui.js';
-</script>
-
-<!-- 🆕 اسکریپت داشبورد آمار -->
-<script type="module">
-  import './js/bot-stats-dashboard.js';
-</script>
-
-<!-- مودال API غیرفعال -->
-<div class="lab-overlay" id="apiConnectModal" style="display:none!important;pointer-events:none;visibility:hidden" onclick="if(event.target===this)closeApiConnectPanel()">
-  <div class="lab-modal" style="max-width:420px" onclick="event.stopPropagation()">
-    <div class="lab-head">
-      <h2>🔌 اتصال API · تب‌دیل</h2>
-      <button class="modal-close" onclick="closeApiConnectPanel()">بستن ✕</button>
-    </div>
-    <div style="padding:16px;display:flex;flex-direction:column;gap:12px">
-      <p style="font-size:12px;color:#9ab;margin:0;line-height:1.5">کلید و Secret فیوچرز را از پنل تب‌دیل وارد کن. پروکسی محلی (پورت 8787) باید روشن باشد.</p>
-      <label style="font-size:12px;color:#9ab;display:flex;flex-direction:column;gap:4px">API Key
-        <input type="password" id="apiKeyModal" placeholder="API Key" autocomplete="off"
-          style="background:#0a1018;border:1px solid #2a3a50;color:#e8eef7;border-radius:8px;padding:10px;font-size:14px" />
-      </label>
-      <label style="font-size:12px;color:#9ab;display:flex;flex-direction:column;gap:4px">API Secret
-        <input type="password" id="apiSecretModal" placeholder="API Secret" autocomplete="off"
-          style="background:#0a1018;border:1px solid #2a3a50;color:#e8eef7;border-radius:8px;padding:10px;font-size:14px" />
-      </label>
-      <button type="button" id="apiSaveBtn" onclick="saveApiKeysFromModal()"
-        style="background:#3a4555;color:#fff;font-weight:700;padding:11px;border-radius:8px;border:none;cursor:pointer">💾 ذخیره API</button>
-      <button type="button" id="apiConnectBtn" onclick="connectAPIFromModal()"
-        style="background:#1b5e20;color:#fff;font-weight:800;padding:12px;border-radius:8px;border:none;cursor:pointer;font-size:15px">🔌 اتصال API</button>
-      <p id="apiModalHint" style="font-size:11px;color:#7dffa6;margin:0;min-height:16px"></p>
-    </div>
-  </div>
-</div>
-
-
-<script>
-(function(){
-  function killBars(){
-    document.querySelectorAll('#advTestBadge,#aiOpsBadge,#advTestBadge_DISABLED,#aiOpsBadge_DISABLED').forEach(function(e){ e.remove(); });
-    // هر دکمه‌ای که متنش TEST · یا AI · باشد و داخل header باشد
-    try {
-      document.querySelectorAll('header button, header span, body > button, body > span').forEach(function(el){
-        var t = (el.textContent || '').trim();
-        if (/^TEST\s*·/.test(t) || /^AI\s*·\s*(GO|ON|…)/.test(t)) {
-          if (el.id === 'btnAIOps' || el.id === 'btnTestNoMenu' || el.id === 'btnAdvanced') return;
-          el.remove();
-        }
-      });
-    } catch(e) {}
-  }
-  killBars();
-  setInterval(killBars, 800);
-  document.addEventListener('DOMContentLoaded', killBars);
-  window.addEventListener('load', killBars);
-})();
-</script>
-
-<script type="module" src="js/lab/orderflow/of-boot.js?v=8"></script>
-
-<script>
-(function(){
-  window.toggleToolsDropdown = function(ev){
-    if(ev){ ev.preventDefault(); ev.stopPropagation(); }
-    var p = document.getElementById('toolsDropdownPanel');
-    if(!p) return;
-    p.style.display = (p.style.display === 'flex') ? 'none' : 'flex';
-  };
-  window.closeToolsDropdown = function(){
-    var p = document.getElementById('toolsDropdownPanel');
-    if(p) p.style.display = 'none';
-  };
-  document.addEventListener('click', function(e){
-    var wrap = document.getElementById('toolsDropdown');
-    var p = document.getElementById('toolsDropdownPanel');
-    if(!wrap || !p || p.style.display==='none') return;
-    if(wrap.contains(e.target)) return;
-    p.style.display = 'none';
-  });
-})();
-</script>
-
-</body>
-</html>
-
-
-
-================================================================================
-FILE: js\api\tabdeal-account.js
-SIZE: 9359
-SHA256: 4F031E98005CE7D6767688061A51401FAB8A8E1F1480B6895F0B56F98E090F17
-================================================================================
-/**
- * js/api/tabdeal-account.js
- * Tabdeal Pro Terminal — موجودی + پوزیشن از Tabdeal
- *
- * ⚠️ نکته مهم:
- * Tabdeal endpoint های /r/fapi/v1/balance و /r/fapi/v1/positionRisk ندارند (404).
- * فقط /r/fapi/v3/account معتبر است و همان موجودی و پوزیشن‌ها را برمی‌گرداند.
+ * js/chart/focus-chart.js
+ * Tabdeal Pro Terminal — چارت تمام‌صفحه (نسخه 6.2 - رفع خطای نمایش اندیکاتورها)
  */
 
 import { S } from '../core/state.js';
-import { tdSigned, TD } from './tabdeal-client-v2.js';
-
-// ─── فیلتر نام دارایی‌های معتبر ───
-function isRealAssetName(name) {
-  if (!name) return false;
-  const a = String(name).toUpperCase().trim();
-  const BAD = /^(MAKER|TAKER|COMMISSION|UPDATE|TIME|UID|ID|STATUS|TYPE|LEVEL|PERMISSION|CAN[A-Z]+|FEE|RATE|MARGIN|LEVERAGE|POSITION|TRADE|DEPOSIT|WITHDRAW|ACCOUNT|TOTAL|AVAILABLE|WALLET|CROSS|ISOLATED|MAX|MIN|FLAG|MODE|BOOLEAN|TRUE|FALSE|NULL|UNDEFINED|SUCCESS|CODE|MSG|MESSAGE|ERROR|RESULT|DATA|LIST)/i;
-  if (BAD.test(a)) return false;
-  if (/^\d+$/.test(a)) return false;
-  if (!/^[A-Z][A-Z0-9]{1,11}$/.test(a)) return false;
-  return true;
-}
-
-// ─── لیست دارایی‌های Tabdeal (اختیاری) ───
-let assetWhitelist = null;
-export async function loadAssetsWhitelist() {
-  // Tabdeal endpoint /r/fapi/v1/assets ندارد (404)
-  console.log('ℹ️ [assets] Tabdeal assets endpoint نداره — skip');
-  return null;
-}
-
-// ─── استخراج USDT از پاسخ ───
-function pickBal(row) {
-  return row.availableBalance ?? row.available ?? row.crossWalletBalance ??
-         row.walletBalance ?? row.balance ?? row.free ?? row.amount ??
-         row.equity ?? 0;
-}
-
-// ─── همگام‌سازی پوزیشن لایو از Tabdeal ───
-function importLivePositions(rows) {
-  if (!Array.isArray(rows) || !rows.length) return;
-  if (!Array.isArray(S.positions)) S.positions = [];
-  const live = [];
-  rows.forEach(r => {
-    const amt = parseFloat(r.positionAmt ?? r.positionAmount ?? r.qty ?? 0) || 0;
-    if (Math.abs(amt) < 1e-12) return;
-    const sym = String(r.symbol || '').toUpperCase();
-    if (!sym) return;
-    live.push({
-      id: 'LIVE_' + sym + '_' + (amt > 0 ? 'L' : 'S'),
-      symbol: sym,
-      qty: amt,
-      entry: parseFloat(r.entryPrice || r.avgPrice || 0) || 0,
-      leverage: parseFloat(r.leverage || 10) || 10,
-      margin: Math.abs(amt * parseFloat(r.entryPrice || 0)) / (parseFloat(r.leverage || 10) || 10),
-      liquidationPrice: parseFloat(r.liquidationPrice || 0) || null,
-      live: true,
-      openedAt: Date.now()
-    });
-  });
-  if (live.length) {
-    const local = S.positions.filter(p => !p.live && !String(p.id || '').startsWith('LIVE_'));
-    S.positions = local.concat(live);
-    console.log('[account] live positions:', live.length);
-  }
-}
-
-// ─── پردازش حساب ───
-function processAccount(acc, source) {
-  if (!acc) return false;
-  if (!S.assets) S.assets = {};
-  let found = false;
-
-  function put(asset, free, locked, src, extra) {
-    if (assetWhitelist && !assetWhitelist.has(asset)) return;
-    if (!isRealAssetName(asset)) return;
-
-    const a = String(asset).toUpperCase().trim();
-    const f = parseFloat(String(free ?? 0).replace(/,/g, '')) || 0;
-    const l = parseFloat(String(locked ?? 0).replace(/,/g, '')) || 0;
-
-    if (!S.assets[a]) {
-      S.assets[a] = { free: 0, locked: 0, total: 0, spot: 0, futures: 0 };
-    }
-    const x = S.assets[a];
-
-    if (extra && typeof extra === 'object') {
-      ['walletBalance', 'availableBalance', 'crossWalletBalance', 'marginBalance', 'unrealizedProfit']
-        .forEach(k => {
-          if (extra[k] != null) {
-            const n = parseFloat(extra[k]);
-            if (!isNaN(n)) x[k] = n;
-          }
-        });
-    }
-
-    if (src === 'futures') {
-      if (f > 0 || x.futures === 0) x.futures = f;
-    } else if (src === 'spot') {
-      if (f > 0 || x.spot === 0) x.spot = f;
-    } else {
-      if (f > 0) x.free = Math.max(x.free || 0, f);
-    }
-
-    const spotN = Number(x.spot) || 0;
-    const futN  = Number(x.futures) || 0;
-    if (src === 'spot' || src === 'futures') {
-      x.free = spotN + futN;
-    }
-    x.total = (Number(x.free) || 0) + (Number(x.locked) || 0);
-    if (x.total > 0 || x.free > 0) found = true;
-  }
-
-  function walk(obj, src) {
-    if (!obj) return;
-    if (Array.isArray(obj)) {
-      obj.forEach(row => {
-        if (!row || typeof row !== 'object') return;
-        const asset = row.asset || row.coin || row.currency || row.assetName;
-        if (!asset) return;
-        put(asset, pickBal(row), row.locked ?? row.freeze ?? 0, src, row);
-      });
-      return;
-    }
-    if (typeof obj !== 'object') return;
-
-    if (Array.isArray(obj.assets)) walk(obj.assets, src);
-    if (Array.isArray(obj.balances)) walk(obj.balances, src);
-    if (Array.isArray(obj.data)) walk(obj.data, src);
-    if (obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)) walk(obj.data, src);
-    if (Array.isArray(obj.list)) walk(obj.list, src);
-
-    // پوزیشن‌ها — از همان پاسخ account
-    if (Array.isArray(obj.positions)) {
-      importLivePositions(obj.positions);
-    }
-
-    // فیلد مستقیم موجودی
-    if (obj.availableBalance != null || obj.totalWalletBalance != null) {
-      const u = obj.availableBalance ?? obj.maxWithdrawAmount ?? obj.totalWalletBalance;
-      if (u != null) put('USDT', u, 0, src || 'futures');
-    }
-
-    // فلت
-    Object.keys(obj).forEach(k => {
-      if (['assets','balances','data','list','positions','canTrade','canDeposit','canWithdraw',
-           'feeTier','updateTime','makerCommission','takerCommission'].includes(k)) return;
-      if (!isRealAssetName(k)) return;
-      const item = obj[k];
-      if (typeof item === 'number' || typeof item === 'string') {
-        const n = parseFloat(item);
-        if (!isNaN(n)) put(k, n, 0, src);
-      } else if (item && typeof item === 'object') {
-        put(k, pickBal(item), item.locked ?? 0, src);
-      }
-    });
-  }
-
-  walk(acc, source);
-
-  // مجوزهای ترید
-  if (acc && typeof acc === 'object') {
-    if (!S.permissions) S.permissions = {};
-    if (acc.canTrade != null) S.permissions.canTrade = !!acc.canTrade;
-    if (acc.canDeposit != null) S.permissions.canDeposit = !!acc.canDeposit;
-    if (acc.canWithdraw != null) S.permissions.canWithdraw = !!acc.canWithdraw;
-    if (acc.data && typeof acc.data === 'object') {
-      if (acc.data.canTrade != null) S.permissions.canTrade = !!acc.data.canTrade;
-      if (acc.data.canDeposit != null) S.permissions.canDeposit = !!acc.data.canDeposit;
-      if (acc.data.canWithdraw != null) S.permissions.canWithdraw = !!acc.data.canWithdraw;
-    }
-  }
-
-  // اطمینان از USDT
-  if (S.assets.USDT) {
-    const x = S.assets.USDT;
-    const mx = Math.max(
-      Number(x.free) || 0,
-      Number(x.total) || 0,
-      Number(x.spot) || 0,
-      Number(x.futures) || 0,
-      Number(x.availableBalance) || 0
-    );
-    if (!x.futures || x.futures === 0) x.futures = mx;
-    if (!x.spot || x.spot === 0) x.spot = mx;
-    x.free = Math.max(x.free || 0, mx);
-    x.total = x.free + (Number(x.locked) || 0);
-  }
-
-  return found;
-}
-
-// ─── Refresh Account ───
-export async function refreshAccount() {
-  if (!TD.connected) throw new Error('اتصال API برقرار نیست');
-
-  S.assets = {};
-  let ok = false;
-  let fapiOk = false;
-  const errors = [];
-
-  // ═══ فقط endpoint معتبر Tabdeal ═══
-  // GET /r/fapi/v3/account  → موجودی + پوزیشن‌ها + مجوزها
-
-  // ۱) حساب فیوچرز (منبع اصلی همه داده‌ها)
-  try {
-    const res = await tdSigned('GET', '/r/fapi/v3/account', {});
-    console.log('[account] /r/fapi/v3/account',
-      res && (res.canTrade != null ? 'canTrade=' + res.canTrade : typeof res));
-
-    if (processAccount(res, 'futures')) {
-      ok = true;
-      fapiOk = true;
-    }
-
-    // پوزیشن‌های باز از پاسخ account
-    if (res && Array.isArray(res.positions)) {
-      importLivePositions(res.positions);
-    }
-
-    // مجوزها
-    if (res && typeof res === 'object') {
-      S.permissions = S.permissions || {};
-      if (res.canTrade != null) S.permissions.canTrade = !!res.canTrade;
-    }
-  } catch (e) {
-    errors.push('v3/account: ' + String(e.message || e));
-    console.warn('[account] v3 fail', e.message || e);
-  }
-
-  // ۲) Spot — اختیاری، خطا را نادیده بگیر
-  try {
-    const res = await tdSigned('GET', '/r/api/v1/account', {});
-    if (processAccount(res, 'spot')) ok = true;
-  } catch (e) { /* silent */ }
-
-  // ─── محاسبه نهایی Futures Avail برای USDT ───
-  const u = S.assets.USDT || {};
-  const fut = Math.max(
-    Number(u.futures) || 0,
-    Number(u.availableBalance) || 0,
-    Number(u.walletBalance) || 0,
-    Number(u.crossWalletBalance) || 0,
-    Number(u.marginBalance) || 0
-  );
-  const spot = Number(u.spot) || 0;
-  if (fut > 0 || spot > 0) {
-    u.futures = Math.max(Number(u.futures) || 0, fut);
-    u.free = (Number(u.futures) || 0) + spot;
-    u.total = u.free + (Number(u.locked) || 0);
-    S.assets.USDT = u;
-  }
-
-  if (!ok && fapiOk) ok = true;
-
-  return {
-    ok: true,
-    futures: fapiOk,
-    usdt: u,
-    errors,
-    soft: !fapiOk
-  };
-}
-
-// ─── API exports ───
-Object.assign(window, {
-  tdRefreshAccount: refreshAccount
-});
-
-
-================================================================================
-FILE: js\api\tabdeal-client.js
-SIZE: 4640
-SHA256: B86DDCDCAB2411A8786DB90C6A740A1B697E200C5F68356CE540CD70038F6FCF
-================================================================================
-/**
- * js/api/tabdeal-client.js
- * Tabdeal Pro Terminal — کلاینت API (فقط از پروکسی)
- * 
- * ⚠️ Tabdeal CORS رو برای هدر x-mbx-apikey بلاک می‌کنه
- * پس فقط از پروکسی محلی استفاده می‌کنیم
- */
-
-const PROXY_BASE = 'http://127.0.0.1:8787';
-
-const TD = {
-  base: PROXY_BASE,
-  activeBase: PROXY_BASE,
-  connected: false,
-  lastError: null,
-  keys: { key: '', secret: '' }
-};
-
-// ─── کلیدها ───
-export function saveKeys() {
-  try {
-    localStorage.setItem('td_api_key', TD.keys.key);
-    localStorage.setItem('td_api_secret', TD.keys.secret);
-    return true;
-  } catch (e) { return false; }
-}
-
-export function loadKeys() {
-  try {
-    TD.keys.key = localStorage.getItem('td_api_key') || '';
-    TD.keys.secret = localStorage.getItem('td_api_secret') || '';
-    return TD.keys;
-  } catch (e) {
-    return { key: '', secret: '' };
-  }
-}
-
-export function clearKeys() {
-  try {
-    localStorage.removeItem('td_api_key');
-    localStorage.removeItem('td_api_secret');
-    TD.keys = { key: '', secret: '' };
-  } catch (e) {}
-}
-
-export function setKeys(key, secret) {
-  TD.keys.key = (key || '').trim();
-  TD.keys.secret = (secret || '').trim();
-}
-
-// ─── HMAC SHA256 ───
-async function hmacSHA256(secret, message) {
-  const enc = new TextEncoder();
-  const cryptoKey = await crypto.subtle.importKey(
-    'raw', enc.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false, ['sign']
-  );
-  const sig = await crypto.subtle.sign('HMAC', cryptoKey, enc.encode(message));
-  return Array.from(new Uint8Array(sig))
-    .map(b => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-function buildQS(params) {
-  return Object.keys(params)
-    .filter(k => params[k] !== undefined && params[k] !== null && params[k] !== '')
-    .sort()
-    .map(k => encodeURIComponent(k) + '=' + encodeURIComponent(params[k]))
-    .join('&');
-}
-
-// ─── Signed Request (فقط از پروکسی) ───
-export async function tdSigned(method, path, params) {
-  if (!TD.keys.key || !TD.keys.secret) {
-    throw new Error('API Key/Secret تنظیم نشده');
-  }
-
-  params = Object.assign({}, params || {});
-  params.timestamp = Date.now();
-  Object.keys(params).forEach(k => {
-    if (params[k] === undefined || params[k] === null || params[k] === '') {
-      delete params[k];
-    }
-  });
-
-  const qs = buildQS(params);
-  const signature = await hmacSHA256(TD.keys.secret, qs);
-  const signed = qs + '&signature=' + signature;
-
-  // برای GET و DELETE، پارامترها در URL
-  // برای POST و PUT، در body
-  let url = PROXY_BASE + path;
-  const opt = {
-    method,
-    headers: { 'X-MBX-APIKEY': TD.keys.key }
-  };
-
-  if (method === 'GET' || method === 'DELETE') {
-    url += (path.includes('?') ? '&' : '?') + signed;
-  } else {
-    opt.headers['Content-Type'] = 'application/x-www-form-urlencoded';
-    opt.body = signed;
-  }
-
-  try {
-    const r = await fetch(url, opt);
-    const text = await r.text();
-    let data;
-    try { data = JSON.parse(text); } catch (e) { data = { raw: text }; }
-
-    if (!r.ok) {
-      const msg = (data && (data.msg || data.message || data.detail || data.code)) || ('HTTP ' + r.status);
-      throw new Error(String(msg));
-    }
-
-    if (data && typeof data === 'object' && !Array.isArray(data) &&
-        data.code != null && Number(data.code) !== 0 && data.msg) {
-      throw new Error(data.msg + ' (code ' + data.code + ')');
-    }
-
-    TD.activeBase = PROXY_BASE;
-    TD.lastError = null;
-    return data;
-  } catch (e) {
-    TD.lastError = String(e.message || e);
-    throw e;
-  }
-}
-
-// ─── Public Request (فقط از پروکسی) ───
-export async function tdPublic(path, params) {
-  const qs = params ? ('?' + buildQS(params)) : '';
-  const url = PROXY_BASE + path + qs;
-
-  try {
-    const r = await fetch(url);
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const data = await r.json();
-    TD.activeBase = PROXY_BASE;
-    return data;
-  } catch (e) {
-    TD.lastError = String(e.message || e);
-    throw e;
-  }
-}
-
-// ─── Ping ───
-export async function tdPing() {
-  try {
-    await tdPublic('/r/fapi/v1/ping');
-    return { ok: true, base: PROXY_BASE, type: 'fapi' };
-  } catch (e1) {
-    try {
-      await tdPublic('/r/api/v1/ping');
-      return { ok: true, base: PROXY_BASE, type: 'spot' };
-    } catch (e2) {
-      return { ok: false, error: String(e2.message || e2) };
-    }
-  }
-}
-
-export { TD };
-
-
-================================================================================
-FILE: js\api\tabdeal-client-v2.js
-SIZE: 6156
-SHA256: 14B08A59BE91798B729E568E4F4DDA6BB13A18187C95CD0AD3263FC351DF7836
-================================================================================
-/**
- * js/api/tabdeal-client-v2.js
- * Tabdeal Pro Terminal — کلاینت API (فقط از پروکسی)
- * 
- * ⚠️ Tabdeal CORS رو برای هدر x-mbx-apikey بلاک می‌کنه
- * پس فقط از پروکسی محلی استفاده می‌کنیم
- */
-
-const PROXY_BASE = 'http://127.0.0.1:8787';
-
-const TD = {
-  base: PROXY_BASE,
-  activeBase: PROXY_BASE,
-  connected: false,
-  lastError: null,
-  keys: { key: '', secret: '' }
-};
-
-// ─── کلیدها ───
-export function saveKeys() {
-  try {
-    localStorage.setItem('td_api_key', TD.keys.key);
-    localStorage.setItem('td_api_secret', TD.keys.secret);
-    return true;
-  } catch (e) { return false; }
-}
-
-export function loadKeys() {
-  try {
-    TD.keys.key = localStorage.getItem('td_api_key') || '';
-    TD.keys.secret = localStorage.getItem('td_api_secret') || '';
-    return TD.keys;
-  } catch (e) {
-    return { key: '', secret: '' };
-  }
-}
-
-export function clearKeys() {
-  try {
-    localStorage.removeItem('td_api_key');
-    localStorage.removeItem('td_api_secret');
-    TD.keys = { key: '', secret: '' };
-  } catch (e) {}
-}
-
-export function setKeys(key, secret) {
-  TD.keys.key = (key || '').trim();
-  TD.keys.secret = (secret || '').trim();
-}
-
-// ─── HMAC SHA256 ───
-async function hmacSHA256(secret, message) {
-  const enc = new TextEncoder();
-  const cryptoKey = await crypto.subtle.importKey(
-    'raw', enc.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false, ['sign']
-  );
-  const sig = await crypto.subtle.sign('HMAC', cryptoKey, enc.encode(message));
-  return Array.from(new Uint8Array(sig))
-    .map(b => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-function buildQS(params) {
-  return Object.keys(params)
-    .filter(k => params[k] !== undefined && params[k] !== null && params[k] !== '')
-    .sort()
-    .map(k => encodeURIComponent(k) + '=' + encodeURIComponent(params[k]))
-    .join('&');
-}
-
-// ─── Signed Request (فقط از پروکسی) ───
-export async function tdSigned(method, path, params, opts) {
-  if (!TD.keys.key || !TD.keys.secret) {
-    throw new Error('API Key/Secret تنظیم نشده');
-  }
-  opts = opts || {};
-  const retries = opts.retries != null ? opts.retries : 2;
-
-  let lastErr = null;
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    try {
-      const p = Object.assign({}, params || {});
-      p.timestamp = Date.now();
-      if (p.recvWindow == null) p.recvWindow = 60000;
-      Object.keys(p).forEach(k => {
-        if (p[k] === undefined || p[k] === null || p[k] === '') delete p[k];
-      });
-
-      const qs = buildQS(p);
-      const signature = await hmacSHA256(TD.keys.secret, qs);
-      const signed = qs + '&signature=' + signature;
-
-      const url = PROXY_BASE + path + (method === 'GET' || method === 'DELETE'
-        ? (path.includes('?') ? '&' : '?') + signed
-        : '');
-
-      const opt = {
-        method,
-        headers: { 'X-MBX-APIKEY': TD.keys.key },
-        signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined
-      };
-      if (method === 'POST' || method === 'PUT') {
-        opt.headers['Content-Type'] = 'application/x-www-form-urlencoded';
-        opt.body = signed;
-      }
-
-      const r = await fetch(url, opt);
-      const text = await r.text();
-      let data;
-      try { data = JSON.parse(text); } catch (e) { data = { raw: text }; }
-
-      if (!r.ok) {
-        const msg = (data && (data.msg || data.message || data.detail || data.code)) || ('HTTP ' + r.status);
-        // timestamp drift → یک بار دوباره
-        if (/timestamp|recvWindow|ahead|behind/i.test(String(msg)) && attempt < retries) {
-          lastErr = new Error(String(msg));
-          await new Promise(res => setTimeout(res, 200));
-          continue;
-        }
-        throw new Error(String(msg));
-      }
-
-      if (data && typeof data === 'object' && !Array.isArray(data) &&
-          data.code != null && Number(data.code) !== 0 && data.msg) {
-        throw new Error(data.msg + ' (code ' + data.code + ')');
-      }
-
-      TD.activeBase = PROXY_BASE;
-      TD.lastError = null;
-      TD.connected = true;
-      return data;
-    } catch (e) {
-      lastErr = e;
-      TD.lastError = String(e.message || e);
-      if (attempt < retries && /Failed to fetch|NetworkError|timeout|AbortError/i.test(String(e.message || e))) {
-        await new Promise(res => setTimeout(res, 400 * (attempt + 1)));
-        continue;
-      }
-      throw e;
-    }
-  }
-  throw lastErr || new Error('tdSigned failed');
-}
-
-// ─── Public Request (فقط از پروکسی) ───
-export async function tdPublic(path, params) {
-  const qs = params ? ('?' + buildQS(params)) : '';
-  const url = PROXY_BASE + path + qs;
-
-  try {
-    const r = await fetch(url);
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const data = await r.json();
-    TD.activeBase = PROXY_BASE;
-    return data;
-  } catch (e) {
-    TD.lastError = String(e.message || e);
-    throw e;
-  }
-}
-
-// ─── Ping ───
-export async function tdPing() {
-  // اول خود پروکسی زنده است؟
-  try {
-    const r = await fetch(PROXY_BASE + '/r/fapi/v1/ping', { method: 'GET', signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined });
-    if (r.ok || r.status === 200) {
-      return { ok: true, base: PROXY_BASE, type: 'fapi' };
-    }
-  } catch (e0) {}
-  const paths = ['/r/fapi/v1/ping', '/fapi/v1/ping', '/r/api/v1/ping', '/api/v1/ping'];
-  for (let i = 0; i < paths.length; i++) {
-    try {
-      await tdPublic(paths[i]);
-      return { ok: true, base: PROXY_BASE, type: paths[i].indexOf('fapi') >= 0 ? 'fapi' : 'spot', path: paths[i] };
-    } catch (e) {}
-  }
-  return {
-    ok: false,
-    error: 'پروکسی پاسخ نداد · در پوشه ترمینال اجرا کن: py proxy.py  (پورت 8787)'
-  };
-}
-
-/** تشخیص وضعیت پروکسی برای UI */
-export async function checkProxyHealth() {
-  try {
-    const p = await tdPing();
-    return p;
-  } catch (e) {
-    return { ok: false, error: String(e.message || e) };
-  }
-}
-
-export { TD };
-window.TD = TD;
-window.tdPing = tdPing;
-window.checkProxyHealth = checkProxyHealth;
-
-
-================================================================================
-FILE: js\api\tabdeal-market-v2.js
-SIZE: 4562
-SHA256: E340CAD3CA2D83574F41EE42DAEA4493089FDEC69F057DBAF647185F172C7628
-================================================================================
-/**
- * js/api/tabdeal-market-v2.js
- * Tabdeal Pro Terminal — داده بازار از Tabdeal
- * 
- * ⭐ فیوچرز: /r/fapi/v1/depth (limit مجاز)
- * ⭐ اسپات: /r/api/v3/depth (limit مجاز)
- */
-
-import { S } from '../core/state.js';
-import { fmt } from '../core/utils.js';
-import { tdPublic, TD } from './tabdeal-client-v2.js';
-
-// ─── کش نمادها ───
-let symbolMap = null;
-
-export async function loadSymbols() {
-  try {
-    let info = null;
-    try {
-      info = await tdPublic('/r/fapi/v1/exchangeInfo');
-    } catch (e) {
-      info = await tdPublic('/r/api/v1/exchangeInfo');
-    }
-    if (!info || !info.symbols) return null;
-
-    symbolMap = {};
-    info.symbols.forEach(sym => {
-      const name = sym.symbol || sym.name;
-      if (!name) return;
-      const parts = name.split('_');
-      const base = (parts[0] || '').toUpperCase();
-      const quote = (parts[1] || 'USDT').toUpperCase();
-      const binanceName = base + quote;
-
-      let tickSize = 0.01, stepSize = 0.0001;
-      if (sym.filters) {
-        const pf = sym.filters.find(f => f.filterType === 'PRICE_FILTER');
-        const lf = sym.filters.find(f => f.filterType === 'LOT_SIZE');
-        if (pf && pf.tickSize) tickSize = parseFloat(pf.tickSize);
-        if (lf && lf.stepSize) stepSize = parseFloat(lf.stepSize);
-      }
-
-      symbolMap[binanceName] = {
-        tabdealSymbol: name,
-        base, quote, tickSize, stepSize,
-        minQty: parseFloat(sym.minQty || 0) || stepSize,
-        minNotional: parseFloat(sym.minNotional || 0) || 1
-      };
-    });
-
-    TD._symbolMap = symbolMap;
-    // نمادهای رادار فقط پس از تأیید exchangeInfo فعال محسوب می‌شوند.
-    window.__TABDEAL_AVAILABLE_SYMBOLS = Object.keys(symbolMap);
-    window.__TABDEAL_SYMBOL_STATUS = {
-      available: Object.keys(symbolMap),
-      checkedAt: Date.now(),
-      source: 'tabdeal-exchangeInfo'
-    };
-    return symbolMap;
-  } catch (e) {
-    console.warn('loadSymbols fail:', e);
-    return null;
-  }
-}
-
-export function toTabdealSymbol(sym) {
-  if (symbolMap && symbolMap[sym]) return symbolMap[sym].tabdealSymbol;
-  const base = sym.replace('USDT', '');
-  return base + '_USDT';
-}
-
-export function getSymbolInfo(sym) {
-  if (symbolMap && symbolMap[sym]) return symbolMap[sym];
-  return null;
-}
-
-// ─── ساخت مسیر بر اساس بازار ───
-// ─── ساخت مسیر بر اساس بازار ───
-function getMarketPaths(market) {
-  if (market === 'spot') {
-    // ⚠️ Tabdeal اسپات: limit نمی‌پذیره!
-    return {
-      depth: ['/r/api/v3/depth'],
-      useLimit: false
-    };
-  }
-  // futures (پیش‌فرض)
-  return {
-    depth: ['/r/fapi/v1/depth'],
-    useLimit: true
-  };
-}
-
-// ⭐ ⭐ ⭐ قیمت دقیق از depth
-export async function fetchTabdealTicker(sym, market) {
-  const tdSym = toTabdealSymbol(sym);
-  const mkt = market || S.market || 'futures';
-  const paths = getMarketPaths(mkt);
-
-  for (const path of paths.depth) {
-    try {
-      const params = paths.useLimit
-        ? { symbol: tdSym, limit: 5 }
-        : { symbol: tdSym };
-
-      const d = await tdPublic(path, params);
-      if (!d || !d.bids || !d.asks || !d.bids.length || !d.asks.length) {
-        continue;
-      }
-      const bid = parseFloat(d.bids[0][0]) || 0;
-      const ask = parseFloat(d.asks[0][0]) || 0;
-      const mid = (bid + ask) / 2;
-      if (mid <= 0) continue;
-
-      return {
-        last: mid,
-        bid, ask,
-        spread: ask - bid,
-        spreadPct: ((ask - bid) / mid) * 100,
-        chg: 0, hi: mid, lo: mid, vol: 0,
-        src: 'tabdeal-' + mkt
-      };
-    } catch (e) {
-      console.warn('fetchTabdealTicker', path, 'fail:', e.message);
-    }
-  }
-  return null;
-}
-
-// ─── اردربوک ───
-export async function fetchTabdealDepth(sym, limit, market) {
-  const tdSym = toTabdealSymbol(sym);
-  limit = limit || 20;
-  const mkt = market || S.market || 'futures';
-  const paths = getMarketPaths(mkt);
-
-  for (const path of paths.depth) {
-    try {
-      const params = paths.useLimit
-        ? { symbol: tdSym, limit }
-        : { symbol: tdSym };
-
-      const d = await tdPublic(path, params);
-      if (d && d.bids && d.asks) return d;
-    } catch (e) {}
-  }
-  return null;
-}
-
-Object.assign(window, {
-  tdLoadSymbols: loadSymbols,
-  tdGetSymbolInfo: getSymbolInfo,
-  tdFetchTicker: fetchTabdealTicker
-});
-
-
-
-================================================================================
-FILE: js\api\tabdeal-order.js
-SIZE: 5087
-SHA256: 8649D473565B9C5421DC3B2697F6228BF1CC52BEA0A87A706087AC367D2FEC4F
-================================================================================
-/**
- * js/api/tabdeal-order.js
- * بر اساس مستندات رسمی Tabdeal FAPI:
- *   POST https://api1.tabdeal.org/fapi/v1/order
- *   POST https://api1.tabdeal.org/fapi/v1/leverage
- * نماد: BTCUSDT (بدون _)
- * نوع: فقط LIMIT / MARKET
- * reduceOnly: فعلاً فقط false پشتیبانی می‌شود
- */
-
-import { S } from '../core/state.js';
-import { tdSigned, TD } from './tabdeal-client-v2.js';
-import { getSymbolInfo } from './tabdeal-market-v2.js';
-
-function defaultTick(sym) {
-  const base = (sym || '').replace('USDT', '').replace('_', '');
-  if (['BTC', 'ETH'].includes(base)) return 0.1;
-  if (['BNB', 'SOL', 'AVAX', 'LINK'].includes(base)) return 0.01;
-  return 0.0001;
-}
-
-function defaultStep(sym) {
-  const base = (sym || '').replace('USDT', '').replace('_', '');
-  if (base === 'BTC') return 0.001;
-  if (base === 'ETH') return 0.01;
-  if (['BNB', 'SOL'].includes(base)) return 0.1;
-  return 0.001;
-}
-
-function decimalsOf(step) {
-  const s = String(step);
-  if (/e-/i.test(s)) return parseInt(s.split(/e-/i)[1], 10) || 0;
-  const idx = s.indexOf('.');
-  return idx >= 0 ? s.length - idx - 1 : 0;
-}
-
-function roundToStep(val, step) {
-  if (!step || step <= 0) return val;
-  const d = decimalsOf(step);
-  return +(Math.floor((val / step) + 1e-12) * step).toFixed(d);
-}
-
-function roundPriceToTick(price, tick) {
-  if (!tick || tick <= 0) return price;
-  const d = decimalsOf(tick);
-  return +(Math.round(price / tick) * tick).toFixed(d);
-}
-
-/** نماد FAPI طبق docs: BTCUSDT */
-function fapiSymbol(sym) {
-  return String(sym || 'BTCUSDT').replace('_', '').toUpperCase();
-}
-
-export function fmtQty(qty, sym) {
-  qty = Number(qty);
-  if (!isFinite(qty) || qty <= 0) return '0';
-  const info = getSymbolInfo(sym);
-  const step = (info && info.stepSize) ? Number(info.stepSize) : defaultStep(sym);
-  const q = roundToStep(qty, step);
-  if (q <= 0) return '0';
-  const d = decimalsOf(step);
-  return q.toFixed(d).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '') || '0';
-}
-
-export function fmtPrice(price, sym) {
-  price = Number(price);
-  if (!isFinite(price) || price <= 0) return '0';
-  const info = getSymbolInfo(sym);
-  const tick = (info && info.tickSize) ? Number(info.tickSize) : defaultTick(sym || S.symbol);
-  const p = roundPriceToTick(price, tick);
-  const d = decimalsOf(tick);
-  return p.toFixed(d).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '') || '0';
-}
-
-/**
- * تنظیم اهرم — مسیر رسمی بدون /r/
- * POST /fapi/v1/leverage
- */
-export async function setLeverage(sym, lev) {
-  const params = {
-    symbol: fapiSymbol(sym),
-    leverage: String(Math.max(1, Math.min(125, Number(lev) || 1)))
-  };
-  try {
-    return await tdSigned('POST', '/fapi/v1/leverage', params);
-  } catch (e1) {
-    try {
-      return await tdSigned('POST', '/r/fapi/v1/leverage', params);
-    } catch (e2) {
-      throw e1;
-    }
-  }
-}
-
-export async function setMarginType(sym, type) {
-  console.log('[setMarginType] در docs اهرم حرفه‌ای endpoint جدا ندارد — نادیده');
-  return { ok: true, skipped: true };
-}
-
-/**
- * ثبت سفارش FAPI
- * POST /fapi/v1/order
- * فقط LIMIT و MARKET
- */
-export async function placeOrder(o) {
-  const type = (o.type === 'MARKET' || o.type === 'LIMIT') ? o.type : 'LIMIT';
-  const qtyStr = fmtQty(o.qty, o.symbol);
-  if (!qtyStr || qtyStr === '0') {
-    throw new Error('مقدار سفارش نامعتبر است (step size)');
-  }
-
-  const params = {
-    symbol: fapiSymbol(o.symbol),
-    side: String(o.side || 'BUY').toUpperCase(),
-    type,
-    quantity: qtyStr
-  };
-
-  if (type === 'LIMIT') {
-    const px = o.price || S.last || S.mark;
-    if (!px || px <= 0) throw new Error('قیمت سفارش نامعتبر است');
-    params.price = fmtPrice(px, o.symbol);
-    if (!params.price || params.price === '0') {
-      throw new Error('قیمت سفارش نامعتبر است');
-    }
-    params.timeInForce = 'GTC';
-  }
-
-  // فقط سفارش‌های بستن صریح، reduceOnly دریافت می‌کنند؛ سفارش‌های بازکننده بدون آن ارسال می‌شوند.
-  // این از بازشدن پوزیشن معکوس هنگام چرخش Auto Mini جلوگیری می‌کند.
-  if (o.reduceOnly) params.reduceOnly = 'true';
-
-  console.log('[td order official]', params);
-
-  try {
-    return await tdSigned('POST', '/fapi/v1/order', params);
-  } catch (e1) {
-    const msg = String(e1.message || e1);
-    if (/404|Not Found|path/i.test(msg)) {
-      console.warn('[td order] fallback /r/fapi/v1/order');
-      return await tdSigned('POST', '/r/fapi/v1/order', params);
-    }
-    throw e1;
-  }
-}
-
-export async function cancelOrder(sym, orderId) {
-  const params = {
-    symbol: fapiSymbol(sym),
-    orderId: String(orderId)
-  };
-  try {
-    return await tdSigned('DELETE', '/fapi/v1/order', params);
-  } catch (e1) {
-    return await tdSigned('DELETE', '/r/fapi/v1/order', params);
-  }
-}
-
-Object.assign(window, {
-  tdPlaceOrder: placeOrder,
-  tdCancelOrder: cancelOrder,
-  tdSetLeverage: setLeverage,
-  tdSetMarginType: setMarginType
-});
-
-
-
-================================================================================
-FILE: js\bots\auto-mini.js
-SIZE: 40254
-SHA256: FB6787DC5D7B546354BEFDEAF2FAB9529BEC3325D0846A2B4F295AF4F628367B
-================================================================================
-/**
- * js/bots/auto-mini.js
- * Auto Mini: Fixed Margin & Fixed TP/SL Strategy.
- */
-import { S } from '../core/state.js';
+import { toast } from '../core/utils.js';
+import { loadCandles } from '../market/candles.js';
+import { sma, ema, bollinger } from './indicators.js';
 import { TF_SEC } from '../config/constants.js';
-import { predictCandlesAdvanced } from '../chart/prediction.js';
-import { VETO_DEFS, VETO_SWITCHES, setAll } from '../lab/veto-switches.js';
-import { toast } from '../core/utils.js';
+import { predictCandlesAdvanced } from './prediction.js';
+import { recordPredictionSnapshot, applyCalToForecast, startPredTesterLoop } from './pred-tester.js';
 
-const CFG_KEY = 'tabdeal_auto_mini_cfg_v1';
-const HISTORY_KEY = 'tabdeal_auto_mini_history_v1';
-const STATS_KEY = 'tabdeal_auto_mini_stats_v1';
-const TF_OPTIONS = ['1m', '3m', '5m', '15m'];
-const CFG = {
-  tf: '1m',
-  leverage: 100,
-  maxPos: 5,       
-  fixedMargin: 100, 
-  tpUsdt: 4,        
-  slUsdt: 6,        
-  pollMs: 300,
-  forecastMs: 1200
-};
 
-let running = false;
-let paused = false; 
-let pollTimer = null;
-let forecastTimer = null;
-let lastForecastAt = 0;
-let lastBarTime = null;
-let forecast = null;
-let logLines = [];
-let savedVetoState = null;
-let vetoOwned = false;
-let minimized = false;
-let stats = loadStats();
-let history = loadHistory();
-const trackedPositions = new Map();
-let lastEntryBarTime = null;
-
-function loadCfg() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(CFG_KEY) || '{}');
-    if (TF_OPTIONS.includes(saved.tf)) CFG.tf = saved.tf;
-    if (saved.leverage != null) CFG.leverage = Math.max(1, Math.min(125, Number(saved.leverage) || 100));
-    if (saved.maxPos != null) CFG.maxPos = Math.max(1, Math.min(50, parseInt(saved.maxPos, 10) || 5));
-    if (saved.fixedMargin != null) CFG.fixedMargin = Math.max(1, Number(saved.fixedMargin) || 100);
-    if (saved.tpUsdt != null) CFG.tpUsdt = Math.max(1, Number(saved.tpUsdt) || 4);
-    if (saved.slUsdt != null) CFG.slUsdt = Math.max(1, Number(saved.slUsdt) || 6);
-  } catch (e) {}
-}
-function saveCfg() {
-  try { localStorage.setItem(CFG_KEY, JSON.stringify({ tf: CFG.tf, leverage: CFG.leverage, maxPos: CFG.maxPos, fixedMargin: CFG.fixedMargin, tpUsdt: CFG.tpUsdt, slUsdt: CFG.slUsdt })); } catch (e) {}
-}
-function loadStats() {
-  try {
-    const s = JSON.parse(localStorage.getItem(STATS_KEY) || '{}');
-    return { wins: Number(s.wins) || 0, losses: Number(s.losses) || 0, pnl: Number(s.pnl) || 0 };
-  } catch (e) { return { wins: 0, losses: 0, pnl: 0 }; }
-}
-function saveStats() {
-  try { localStorage.setItem(STATS_KEY, JSON.stringify(stats)); } catch (e) {}
-}
-function loadHistory() {
-  try {
-    return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
-  } catch (e) { return []; }
-}
-function saveHistory() {
-  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history)); } catch (e) {}
-}
-
-// **اصلاح کلیدی**: پاک کردن کامل حافظه
-function resetStats() {
-  if (!confirm('آیا مطمئن هستید که می‌خواهید آمار سود/ضرر، برد/باخت و تاریخچه را کاملاً پاک کنید؟')) return;
-  
-  stats = { wins: 0, losses: 0, pnl: 0 };
-  history = [];
-  saveStats();
-  saveHistory();
-  
-  updateUI();
-  log('🔄 آمار و تاریخچه با موفقیت پاک شد.', true);
-  toast('آمار و تاریخچه پاک شد', 'ok');
-}
-
-function generateReport() {
-  if (history.length === 0) {
-    toast('تاریخچه‌ای برای گزارش وجود ندارد', 'er');
-    return;
-  }
-
-  let report = `📊 گزارش معاملات Auto Mini\n`;
-  report += `تاریخ تولید گزارش: ${new Date().toLocaleString('fa-IR')}\n`;
-  report += `--------------------------------------------------\n\n`;
-
-  const sortedHistory = [...history].reverse();
-
-  sortedHistory.forEach((h, index) => {
-    const time = new Date(h.time).toLocaleString('fa-IR');
-    const side = h.side === 'BUY' ? '🟢 LONG' : '🔴 SHORT';
-    const result = h.pnl >= 0 ? '✅ سود' : '❌ ضرر';
-    const pnlStr = (h.pnl >= 0 ? '+' : '') + h.pnl.toFixed(2);
-    
-    report += `${index + 1}. تاریخ: ${time}\n`;
-    report += `   نماد: ${h.symbol} | جهت: ${side} | اهرم: ${h.leverage}x\n`;
-    report += `   قیمت ورود: ${h.entry} | قیمت خروج: ${h.exitPrice}\n`;
-    report += `   TP: ${h.tp || '-'} | SL: ${h.sl || '-'} | Liquidation: ~${h.liq || '-'}\n`;
-    report += `   سود/ضرر: ${pnlStr} USDT | نتیجه: ${result}\n`;
-    report += `   دلیل بسته شدن: ${h.reason}\n`;
-    report += `--------------------------------------------------\n`;
-  });
-
-  report += `\nخلاصه کل:\n`;
-  report += `کل معاملات: ${history.length}\n`;
-  report += `برد: ${stats.wins} | باخت: ${stats.losses}\n`;
-  report += `سود/ضرر کل: ${(stats.pnl >= 0 ? '+' : '') + stats.pnl.toFixed(2)} USDT\n`;
-
-  const blob = new Blob([report], { type: 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `AutoMini_Report_${new Date().toISOString().slice(0,10)}.txt`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-  
-  log('📄 گزارش معاملات دانلود شد.', true);
-  toast('گزارش دانلود شد', 'ok');
-}
-
-function recordResult(pos, price, reason) {
-  if (!pos || trackedPositions.has(String(pos.id)) === false) return;
-  
-  const entry = Number(pos.entry) || Number(pos.price) || 0; 
-  const qty = Math.abs(Number(pos.qty) || 0);
-  
-  if (entry === 0 || qty === 0) {
-      trackedPositions.delete(String(pos.id));
-      return;
-  }
-
-  const pnl = pos.qty > 0 ? qty * (price - entry) : qty * (entry - price);
-  
-  stats.pnl += pnl;
-  if (pnl >= 0) stats.wins++;
-  else stats.losses++;
-  
-  const liq = pos.qty > 0 ? entry * (1 - 1/(pos.leverage||CFG.leverage)) : entry * (1 + 1/(pos.leverage||CFG.leverage));
-
-  history.push({
-    time: Date.now(),
-    symbol: pos.symbol,
-    side: pos.qty > 0 ? 'BUY' : 'SELL',
-    entry: entry,
-    exitPrice: price,
-    tp: pos.tp || null,
-    sl: pos.sl || null,
-    liq: +liq.toFixed(2),
-    pnl: pnl,
-    leverage: pos.leverage || CFG.leverage,
-    reason: reason
-  });
-  saveHistory();
-  
-  trackedPositions.delete(String(pos.id));
-  saveStats();
-  
-  updateUI(); 
-  
-  log('نتیجه ثبت شد: ' + (pnl >= 0 ? 'برد' : 'باخت') + ' (' + pnl.toFixed(2) + ' USDT)');
-}
-function reconcileClosedPositions(price) {
-  const openIds = new Set(miniPositions().map(p => String(p.id)));
-  trackedPositions.forEach((pos, id) => {
-    if (!openIds.has(id)) recordResult(pos, price, 'بسته شده در صرافی/داشبورد');
-  });
-}
-function log(message, force = false) {
-  const text = new Date().toLocaleTimeString('fa-IR') + ' · ' + message;
-  if (!force && logLines[0] && logLines[0].endsWith(message)) return;
-  logLines.unshift(text);
-  logLines = logLines.slice(0, 35);
-  const el = document.getElementById('amiLog');
-  if (el) el.innerHTML = logLines.map(x => '<div>' + x + '</div>').join('');
-  console.log('[AUTO-MINI]', message);
-}
-function direction(candle) {
-  if (!candle) return '';
-  const open = Number(candle.open);
-  const close = Number(candle.close);
-  if (!(open > 0 && close > 0)) return '';
-  return close >= open ? 'BUY' : 'SELL';
-}
-function currentCandle() {
-  const list = S.candles || [];
-  return list.length ? list[list.length - 1] : null;
-}
-function predictedCandle() {
-  return forecast && forecast.forecast && forecast.forecast.length ? forecast.forecast[0] : null;
-}
-function signalConfidence() {
-  const value = Number(forecast && forecast.acc);
-  return Number.isFinite(value) ? Math.round(value) : 0;
-}
-function snapshotVetoAndForceAllOn() {
-  if (vetoOwned) return;
-  savedVetoState = Object.assign({}, VETO_SWITCHES);
-  setAll(true);
-  vetoOwned = true;
-  log('VETO: هر ۴ فیلتر فقط برای Auto Mini روشن شد', true);
-}
-function restoreVeto() {
-  if (!vetoOwned) return;
-  VETO_DEFS.forEach(def => { VETO_SWITCHES[def.id] = !!savedVetoState[def.id]; });
-  try { window.saveVetoSwitches && window.saveVetoSwitches(); } catch (e) {}
-  savedVetoState = null;
-  vetoOwned = false;
-  log('VETO: وضعیت قبل از Auto Mini بازگردانده شد', true);
-}
-
-// ---------------------------------------------------------
-// مدیریت موجودی
-// ---------------------------------------------------------
-function totalFreeBalance() {
-  if (S.mode === 'live' && S.assets && S.assets.USDT) {
-    const u = S.assets.USDT;
-    return Math.max(Number(u.availableBalance) || 0, Number(u.free) || 0, Number(u.futures) || 0);
-  }
-  const used = (S.positions || []).reduce((sum, p) => sum + Math.abs(p.qty * p.entry) / (p.leverage || CFG.leverage), 0);
-  return Math.max(0, (Number(S.wallet) || 1000) - used);
-}
-
-function calculateFloatingPnL() {
-  const openPositions = (S.positions || []).filter(p => p.symbol === S.symbol);
-  
-  return openPositions.reduce((sum, p) => {
-    if (p.pnl != null) {
-        return sum + Number(p.pnl);
-    }
-    const qty = Math.abs(Number(p.qty) || 0);
-    const entry = Number(p.entry) || 0;
-    const currentPrice = Number(S.last) || entry;
-    
-    if (qty === 0 || entry === 0) return sum;
-    
-    if (p.qty > 0) {
-      return sum + (currentPrice - entry) * qty;
-    } else {
-      return sum + (entry - currentPrice) * qty;
-    }
-  }, 0);
-}
-
-function qtyFor(price) {
-  const available = totalFreeBalance();
-  
-  if (available < CFG.fixedMargin) {
-      return 0;
-  }
-  
-  if (!(price > 0 && CFG.leverage > 0)) return 0;
-  
-  const qty = CFG.fixedMargin * CFG.leverage / price;
-  return qty >= 1 ? +qty.toFixed(3) : qty >= 0.01 ? +qty.toFixed(4) : +qty.toFixed(6);
-}
-
-// ---------------------------------------------------------
-// محاسبه TP و SL بر اساس تتر
-// ---------------------------------------------------------
-function calculateTpSl(side, entry, qty) {
-  if (qty <= 0) return null;
-  
-  const tpPriceDiff = CFG.tpUsdt / qty;
-  const slPriceDiff = CFG.slUsdt / qty;
-  
-  let tp, sl;
-  
-  if (side === 'BUY') {
-    tp = entry + tpPriceDiff;
-    sl = entry - slPriceDiff;
-  } else {
-    tp = entry - tpPriceDiff;
-    sl = entry + slPriceDiff;
-  }
-  
-  return { tp: +tp.toFixed(2), sl: +sl.toFixed(2) };
-}
-
-function miniPositions() {
-  return (S.positions || []).filter(p => p.symbol === S.symbol && p.autoMini);
-}
-function findPosition(side) {
-  return miniPositions().find(p => (p.qty > 0 ? 'BUY' : 'SELL') === side) || null;
-}
-async function doFill(order) {
-  if (typeof window.fillFut === 'function') return window.fillFut(order);
-  const mod = await import('../trading/positions.js');
-  return mod.fillFut(order);
-}
-
-async function openPosition(side, price) {
-  if (paused) {
-    log('⏸ ربات در حالت توقف موقت است؛ پوزیشن جدید باز نمی‌شود.');
-    return false;
-  }
-  
-  const qty = qtyFor(price);
-  if (!(qty > 0)) { 
-      log('ورود رد شد: موجودی آزاد کمتر از مارجین ثابت (' + CFG.fixedMargin + ' تتر) است.'); 
-      return false; 
-  }
-  
-  try {
-    const res = calculateTpSl(side, price, qty);
-    if (!res) return false;
-    const { tp, sl } = res;
-
-    if (S.mode === 'live') {
-      const { placeOrder, setLeverage } = await import('../api/tabdeal-order.js');
-      try { await setLeverage(S.symbol, CFG.leverage); } catch (e) { log('اهرم لایو تنظیم نشد؛ سفارش ادامه یافت'); }
-      const result = await placeOrder({ symbol: S.symbol, side, type: 'MARKET', qty, reduceOnly: false });
-      const fillPx = Number(result?.avgPrice || result?.price || price) || price;
-      const fillQty = Number(result?.executedQty || qty) || qty;
-      
-      const actualRes = calculateTpSl(side, fillPx, fillQty);
-      const actualTp = actualRes ? actualRes.tp : tp;
-      const actualSl = actualRes ? actualRes.sl : sl;
-      
-      const newPos = { id: result?.orderId || ('AMI' + Date.now()), symbol: S.symbol, side, type: 'MARKET', entry: fillPx, price: fillPx, qty: fillQty, leverage: CFG.leverage, tp: actualTp, sl: actualSl, status: 'FILLED', autoMini: true, time: Date.now() };
-      await doFill(newPos);
-      trackedPositions.set(String(newPos.id), newPos);
-      
-      log((side === 'BUY' ? 'خرید' : 'فروش') + ' · TP: ' + actualTp + ' | SL: ' + actualSl, true);
-    } else {
-      const newPos = { id: 'AMI' + Date.now(), symbol: S.symbol, side, type: 'MARKET', entry: price, price: price, qty, leverage: CFG.leverage, tp, sl, status: 'FILLED', autoMini: true, time: Date.now() };
-      await doFill(newPos);
-      trackedPositions.set(String(newPos.id), newPos);
-      
-      log((side === 'BUY' ? 'خرید' : 'فروش') + ' · TP: ' + tp + ' | SL: ' + sl, true);
-      const targetEl = document.getElementById('amiTarget');
-      if (targetEl) targetEl.textContent = (side === 'BUY' ? 'BUY → ' : 'SELL → ') + tp;
-      log((side === 'BUY' ? '🟢 LONG' : '🔴 SHORT') + ' باز شد @ ' + price + ' · TP=' + tp + ' · SL=' + sl, true);
-      if (typeof window.renderAll === 'function') window.renderAll();
-      lastEntryBarTime = currentCandle()?.time; 
-      return true;
-    }
-    const actualPosition = (S.positions || []).find(p => p.autoMini && p.symbol === S.symbol && ((p.qty > 0 ? 'BUY' : 'SELL') === side));
-    const actualTp = actualPosition?.tp || tp;
-    const actualSl = actualPosition?.sl || sl;
-    const targetEl = document.getElementById('amiTarget');
-    if (targetEl) targetEl.textContent = (side === 'BUY' ? 'BUY → ' : 'SELL → ') + actualTp;
-    log((side === 'BUY' ? '🟢 LONG' : '🔴 SHORT') + ' باز شد @ ' + price + ' · TP=' + actualTp + ' · SL=' + actualSl, true);
-    if (typeof window.renderAll === 'function') window.renderAll();
-    lastEntryBarTime = currentCandle()?.time;
-    return true;
-  } catch (e) {
-    log('خطای ورود: ' + (e.message || e), true);
-    toast('Auto Mini: خطای ورود', 'er');
-    return false;
-  }
-}
-
-async function closePosition(pos, price, reason) {
-  if (!pos) return false;
-  const side = pos.qty > 0 ? 'BUY' : 'SELL';
-  const closeSide = side === 'BUY' ? 'SELL' : 'BUY';
-  const qty = Math.abs(pos.qty);
-  try {
-    if (S.mode === 'live') {
-      const { placeOrder } = await import('../api/tabdeal-order.js');
-      await placeOrder({ symbol: S.symbol, side: closeSide, type: 'MARKET', qty, reduceOnly: true });
-    }
-    await doFill({ id: 'AMI-CLOSE' + Date.now(), symbol: S.symbol, side: closeSide, type: 'MARKET', price, qty, leverage: pos.leverage || CFG.leverage, reduceOnly: true, closePos: true, posId: pos.id, status: 'FILLED', autoMini: true, time: Date.now() });
-    
-    recordResult(pos, price, reason);
-    
-    log('پوزیشن ' + side + ' بسته شد · ' + reason, true);
-    if (typeof window.renderAll === 'function') window.renderAll();
-    return true;
-  } catch (e) {
-    log('خطای بستن: ' + (e.message || e), true);
-    toast('Auto Mini: بستن پوزیشن ناموفق بود', 'er');
-    return false;
-  }
-}
-function refreshForecast(force = false) {
-  const data = S.candles || [];
-  if (data.length < 50) {
-    forecast = null;
-    return;
-  }
-  if (!force && Date.now() - lastForecastAt < CFG.forecastMs) return;
-  lastForecastAt = Date.now();
-  try { forecast = predictCandlesAdvanced(data, 1); } catch (e) { forecast = null; }
-  const pred = predictedCandle();
-  const live = currentCandle();
-  const liveDir = direction(live);
-  const predDir = direction(pred);
-  const el = document.getElementById('amiSignal');
-  if (el) el.textContent = 'زنده: ' + (liveDir || 'خنثی') + ' · پیش‌بینی: ' + (predDir || 'خنثی');
-}
-
-// **بررسی دقیق TP/SL به تتر**
-async function checkTpSlHits() {
-  if (!running) return;
-  const positions = miniPositions();
-  const currentPrice = Number(S.last);
-  if (!currentPrice) return;
-  
-  for (const pos of positions) {
-    const qty = Math.abs(Number(pos.qty) || 0);
-    const entry = Number(pos.entry) || 0;
-    if (qty === 0 || entry === 0) continue;
-    
-    // محاسبه سود/ضرر لحظه‌ای به تتر
-    const pnl = pos.qty > 0 ? qty * (currentPrice - entry) : qty * (entry - currentPrice);
-    
-    // نکته: اگر PnL خود پوزیشن در دسترس است، از آن استفاده کن (دقیق‌تر)
-    const actualPnl = pos.pnl != null ? Number(pos.pnl) : pnl;
-    
-    if (actualPnl >= CFG.tpUsdt) {
-      log('🎯 سود به ' + actualPnl.toFixed(2) + ' تتر رسید (TP). بستن پوزیشن...', true);
-      await closePosition(pos, currentPrice, 'برخورد با حد سود (TP)');
-    } else if (actualPnl <= -CFG.slUsdt) {
-      log('🛑 ضرر به ' + actualPnl.toFixed(2) + ' تتر رسید (SL). بستن پوزیشن...', true);
-      await closePosition(pos, currentPrice, 'برخورد با حد ضرر (SL)');
-    }
-  }
-}
-
-async function step() {
-  if (!running) return;
-  
-  if (paused) {
-    const openPositions = miniPositions();
-    if (openPositions.length > 0) {
-      const live = currentCandle();
-      const barTime = Number(live?.time);
-      const newBar = lastBarTime != null && barTime !== lastBarTime;
-      if (newBar) {
-          for (const p of openPositions.slice()) await closePosition(p, S.last, 'رسیدن به کندل بعدی (در حالت توقف موقت)');
-      }
-      lastBarTime = barTime;
-      const badge = document.getElementById('amiStatus');
-      if (badge) badge.textContent = '⏸ توقف موقت (منتظر بسته شدن پوزیشن)';
-      updateLiveInfo();
-      return; 
-    } else {
-      paused = false;
-      log('▶ توقف موقت پایان یافت (همه پوزیشن‌ها بسته شدند). ربات به حالت عادی بازگشت.', true);
-      updateUI();
-    }
-  }
-
-  // **چک کردن TP/SL قبل از هر چیز**
-  await checkTpSlHits();
-
-  refreshForecast();
-  const live = currentCandle();
-  if (!live || !(S.last > 0)) return;
-  
-  reconcileClosedPositions(S.last);
-  miniPositions().forEach(pos => trackedPositions.set(String(pos.id), { ...pos }));
-  
-  const barTime = Number(live.time);
-  const newBar = lastBarTime != null && barTime !== lastBarTime;
-  const predDir = direction(predictedCandle()); 
-  const positions = miniPositions();
-  const confidence = signalConfidence();
-  const confidenceMessage = 'در این تایم‌فریم بخاطر سیگنال کم معامله نمی‌شود؛ صبر کنید تا سیگنال بالای ۶۰٪ بیاید';
-  const confidenceEl = document.getElementById('amiConfidence');
-  if (confidenceEl) confidenceEl.textContent = confidence + '%';
-  
-  if (confidence < 60) {
-    const notice = document.getElementById('amiNotice');
-    if (notice) notice.textContent = confidenceMessage;
-    if (!positions.length) log('⏳ ' + confidenceMessage, false);
-  } else {
-    const notice = document.getElementById('amiNotice');
-    if (notice) notice.textContent = 'سیگنال مناسب است؛ آماده بررسی ورود';
-  }
-
-  if (newBar && positions.length) {
-    for (const p of positions.slice()) await closePosition(p, S.last, 'رسیدن به کندل بعدی');
-  }
-  lastBarTime = barTime;
-  
-  const current = findPosition(predDir) || miniPositions()[0];
-  const openCount = miniPositions().length;
-  
-  const availableM = totalFreeBalance(); 
-  const canOpenNew = availableM >= CFG.fixedMargin;
-  
-  const canEnterThisBar = lastEntryBarTime !== barTime;
-
-  if (predDir && confidence >= 60 && openCount < CFG.maxPos && canOpenNew && canEnterThisBar) {
-    if (current && newBar && predDir !== (current.qty > 0 ? 'BUY' : 'SELL')) {
-       await closePosition(current, S.last, 'تغییر جهت پیش‌بینی در کندل جدید');
-    }
-    
-    if (!findPosition(predDir)) {
-        await openPosition(predDir, S.last);
-    }
-  } else if (predDir && openCount >= CFG.maxPos) {
-    const notice = document.getElementById('amiNotice');
-    if (notice) notice.textContent = 'سقف تعداد پوزیشن‌های مجاز پر است؛ پس از بسته‌شدن یکی، ورود جدید آزاد می‌شود';
-  } else if (predDir && !canOpenNew) {
-    const notice = document.getElementById('amiNotice');
-    if (notice) notice.textContent = 'موجودی آزاد کمتر از مارجین ثابت (' + CFG.fixedMargin + ' تتر) است.';
-  }
-  
-  const badge = document.getElementById('amiStatus');
-  if (badge) badge.textContent = running ? 'در حال اجرا · ' + CFG.tf : 'متوقف';
-
-  updateLiveInfo(); 
-}
-
-function updateTpSlProjection() {
-  const el = document.getElementById('amiTpSlProjection');
-  if (!el) return;
-
-  const price = Number(S.last);
-  if (!price) {
-    el.innerHTML = '<span style="color:#94a3b8">قیمت فعلی نامشخص است</span>';
-    return;
-  }
-
-  const available = totalFreeBalance();
-  
-  if (available < CFG.fixedMargin) {
-    el.innerHTML = '<span style="color:#94a3b8">موجودی کافی برای باز کردن پوزیشن وجود ندارد (نیاز به ' + CFG.fixedMargin + ' تتر)</span>';
-    return;
-  }
-
-  el.innerHTML = `
-    <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
-      <span style="color:#94a3b8">مارجین هر پوزیشن:</span>
-      <span style="font-weight:bold; color:#38bdf8">${CFG.fixedMargin.toFixed(2)} USDT</span>
-    </div>
-    <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
-      <span style="color:#94a3b8">سود هدف (TP):</span>
-      <span style="font-weight:bold; color:#10b981">+${CFG.tpUsdt.toFixed(2)} USDT</span>
-    </div>
-    <div style="display:flex; justify-content:space-between;">
-      <span style="color:#94a3b8">ضرر هدف (SL):</span>
-      <span style="font-weight:bold; color:#ef4444">-${CFG.slUsdt.toFixed(2)} USDT</span>
-    </div>
-    <div style="font-size:10px; color:#64748b; margin-top:4px; text-align:left;">
-      * موجودی آزاد: ${available.toFixed(1)} | اهرم: ${CFG.leverage}x
-    </div>
-  `;
-}
-
-function updateLiveInfo() {
-  const el = document.getElementById('amiLiveInfo');
-  if (!el) return;
-
-  const floatingPnl = calculateFloatingPnL();
-  const totalPnl = stats.pnl + floatingPnl;
-  const initialWallet = Number(S.wallet) || 1000;
-  const equity = initialWallet + totalPnl;
-
-  const color = totalPnl >= 0 ? '#10b981' : '#ef4444';
-  const sign = totalPnl >= 0 ? '+' : '';
-
-  el.innerHTML = `
-    <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
-      <span style="color:#94a3b8">موجودی کل:</span>
-      <span style="font-weight:bold; color:#f8fafc">${equity.toFixed(2)} USDT</span>
-    </div>
-    <div style="display:flex; justify-content:space-between;">
-      <span style="color:#94a3b8">سود/ضرر شناور:</span>
-      <span style="font-weight:bold; color:${color}">${sign}${floatingPnl.toFixed(2)} USDT</span>
-    </div>
-    <div style="display:flex; justify-content:space-between; margin-top:2px; padding-top:2px; border-top:1px solid #334155;">
-      <span style="color:#94a3b8">سود/ضرر کل:</span>
-      <span style="font-weight:bold; color:${totalPnl >= 0 ? '#10b981' : '#ef4444'}">${sign}${totalPnl.toFixed(2)} USDT</span>
-    </div>
-  `;
-
-  updateTpSlProjection();
-}
-
-export async function selectAutoMiniTf(tf) {
-  if (!TF_OPTIONS.includes(tf)) return;
-  CFG.tf = tf;
-  saveCfg();
-  const sel = document.getElementById('amiTf');
-  if (sel) sel.value = tf;
-  if (typeof window.setTF === 'function' && S.tf !== tf) {
-    window.setTF(tf);
-    await new Promise(resolve => setTimeout(resolve, 350));
-  } else {
-    S.tf = tf;
-  }
-  refreshForecast(true);
-  log('تایم‌فریم انتخاب شد: ' + tf, true);
-  updateUI();
-}
-function readForm() {
-  const lev = Number(document.getElementById('amiLev')?.value);
-  if (lev > 0 && lev <= 125) CFG.leverage = lev;
-  
-  const marginInput = Number(document.getElementById('amiFixedMargin')?.value);
-  if (marginInput > 0) CFG.fixedMargin = marginInput;
-
-  const tpInput = Number(document.getElementById('amiTpUsdt')?.value);
-  if (tpInput > 0) CFG.tpUsdt = tpInput;
-
-  const slInput = Number(document.getElementById('amiSlUsdt')?.value);
-  if (slInput > 0) CFG.slUsdt = slInput;
-
-  saveCfg();
-  updateTpSlProjection();
-}
-function updateUI() {
-  const run = document.getElementById('amiRun');
-  if (run) { 
-    run.textContent = running ? '⏹ توقف کامل' : '▶ اجرا'; 
-    run.style.background = running ? 'linear-gradient(135deg, #ef4444, #b91c1c)' : 'linear-gradient(135deg, #10b981, #047857)';
-    run.style.boxShadow = running ? '0 4px 15px rgba(239, 68, 68, 0.4)' : '0 4px 15px rgba(16, 185, 129, 0.4)';
-  }
-  
-  const pauseBtn = document.getElementById('amiPause');
-  if (pauseBtn) {
-    pauseBtn.style.display = running ? 'block' : 'none';
-    pauseBtn.textContent = paused ? '▶ ادامه (لغو توقف)' : '⏸ توقف موقت (منتظر بسته شدن پوزیشن‌ها)';
-    pauseBtn.style.background = paused ? 'linear-gradient(135deg, #f59e0b, #d97706)' : 'linear-gradient(135deg, #334155, #1e293b)';
-  }
-
-  const status = document.getElementById('amiStatus');
-  if (status) {
-    if (!running) status.textContent = 'غیرفعال';
-    else if (paused) status.textContent = '⏸ توقف موقت';
-    else status.textContent = 'در حال اجرا · ' + CFG.tf;
-  }
-  
-  const count = document.getElementById('amiPos');
-  if (count) count.textContent = String(miniPositions().length);
-  
-  const mode = document.getElementById('amiMode');
-  if (mode) mode.textContent = S.mode === 'live' ? 'لایو' : 'دمو';
-  
-  const pnlEl = document.getElementById('amiPnl');
-  if (pnlEl) {
-    pnlEl.textContent = (stats.pnl >= 0 ? '+' : '') + stats.pnl.toFixed(2) + ' USDT';
-    pnlEl.style.color = stats.pnl >= 0 ? '#10b981' : '#ef4444';
-  }
-  const wlEl = document.getElementById('amiWinLoss');
-  if (wlEl) wlEl.textContent = stats.wins + ' / ' + stats.losses;
-
-  updateLiveInfo(); 
-}
-
-export function startAutoMini() {
-  if (running) return;
-  readForm();
-  if (S.tf !== CFG.tf && typeof window.setTF === 'function') window.setTF(CFG.tf);
-  snapshotVetoAndForceAllOn();
-  running = true;
-  paused = false;
-  lastBarTime = null;
-  lastEntryBarTime = null;
-  refreshForecast(true);
-  log('▶ شروع · ' + CFG.tf + ' · پیش‌بینی ۱ کندل · ' + (S.mode === 'live' ? 'LIVE' : 'DEMO'), true);
-  toast('Auto Mini شروع شد · VETO 4/4', 'ok');
-  updateUI();
-  step();
-  pollTimer = setInterval(step, CFG.pollMs);
-  forecastTimer = setInterval(() => refreshForecast(true), CFG.forecastMs);
-}
-
-export async function stopAutoMini() {
-  if (!running) return;
-  running = false;
-  paused = false;
-  if (pollTimer) clearInterval(pollTimer);
-  if (forecastTimer) clearInterval(forecastTimer);
-  pollTimer = forecastTimer = null;
-  for (const p of miniPositions().slice()) await closePosition(p, S.last || p.entry, 'توقف کامل Auto Mini');
-  reconcileClosedPositions(S.last || 0);
-  restoreVeto();
-  log('⏹ توقف کامل و بستن پوزیشن‌های Auto Mini', true);
-  toast('Auto Mini متوقف شد', 'ok');
-  updateUI();
-}
-
-export function togglePauseAutoMini() {
-  if (!running) return;
-  paused = !paused;
-  if (paused) {
-    log('⏸ توقف موقت فعال شد. تا بسته شدن پوزیشن‌های فعلی، پوزیشن جدید باز نمی‌شود.', true);
-    toast('توقف موقت فعال شد', 'ok');
-  } else {
-    log('▶ توقف موقت لغو شد. ربات به حالت عادی بازگشت.', true);
-    toast('توقف موقت لغو شد', 'ok');
-  }
-  updateUI();
-}
-
-export function toggleAutoMini() { return running ? stopAutoMini() : startAutoMini(); }
-export function minimizeAutoMiniPanel() {
-  const panel = document.getElementById('autoMiniPanel');
-  if (!panel) return;
-  panel.style.display = 'none';
-  minimized = true;
-  const btn = document.getElementById('btnAutoMini');
-  if (btn) {
-    btn.classList.add('on');
-    btn.title = 'بازکردن پنل Auto Mini';
-  }
-  toast('Auto Mini کوچک شد؛ برای بازگشت دوباره AUTO MINI را بزن', 'ok');
-}
-
-export function openAutoMiniPanel() {
-  let panel = document.getElementById('autoMiniPanel');
-  if (!panel) {
-    const savedLev = CFG.leverage;
-    panel = document.createElement('div');
-    panel.id = 'autoMiniPanel';
-    
-    panel.style.cssText = `
-      position: fixed; top: 80px; left: 20px; width: 380px;
-      background: linear-gradient(145deg, #0f172a, #1e293b);
-      border: 1px solid #334155; border-radius: 16px;
-      box-shadow: 0 20px 50px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.1);
-      color: #f8fafc; font-family: 'Segoe UI', Tahoma, sans-serif; direction: rtl;
-      z-index: 9999; display: none; flex-direction: column; overflow: hidden;
-      backdrop-filter: blur(10px);
-    `;
-
-    panel.innerHTML = `
-      <div style="display:flex; align-items:center; justify-content:space-between; padding:12px 16px; background:rgba(255,255,255,0.03); border-bottom:1px solid #334155;">
-        <div style="display:flex; align-items:center; gap:8px;">
-          <span style="font-size:20px;">⚡</span>
-          <b style="font-size:15px; letter-spacing:0.5px;">Auto Mini</b>
-          <span id="amiMode" style="font-size:10px; background:#334155; padding:2px 8px; border-radius:20px; color:#94a3b8;">دمو</span>
-        </div>
-        <div style="display:flex; gap:6px;">
-          <button id="amiMin" style="background:transparent; border:none; color:#94a3b8; cursor:pointer; font-size:16px;">−</button>
-          <button id="amiClose" style="background:transparent; border:none; color:#ef4444; cursor:pointer; font-size:16px;">✕</button>
-        </div>
-      </div>
-
-      <div style="padding:16px; display:flex; flex-direction:column; gap:14px; overflow-y:auto; max-height:80vh;">
-        
-        <div style="background:rgba(0,0,0,0.3); padding:12px; border-radius:12px; border:1px solid #334155;">
-           <div style="font-size:11px; color:#94a3b8; margin-bottom:8px; display:flex; justify-content:space-between;">
-               <span>💼 وضعیت لحظه‌ای حساب</span>
-               <span style="color:#10b981; font-size:10px;">● زنده</span>
-           </div>
-           <div id="amiLiveInfo" style="font-size:13px; line-height:1.8;">
-           </div>
-        </div>
-
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-          <div style="background:rgba(255,255,255,0.03); padding:10px; border-radius:10px; border:1px solid #334155;">
-            <div style="font-size:11px; color:#94a3b8; margin-bottom:4px;">وضعیت</div>
-            <b id="amiStatus" style="font-size:13px; color:#38bdf8;">غیرفعال</b>
-          </div>
-          <div style="background:rgba(255,255,255,0.03); padding:10px; border-radius:10px; border:1px solid #334155;">
-            <div style="font-size:11px; color:#94a3b8; margin-bottom:4px;">پوزیشن باز</div>
-            <b id="amiPos" style="font-size:13px; color:#38bdf8;">0</b>
-          </div>
-        </div>
-
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-          <div style="background:rgba(255,255,255,0.03); padding:10px; border-radius:10px; border:1px solid #334155;">
-            <div style="font-size:11px; color:#94a3b8; margin-bottom:4px;">سیگنال</div>
-            <b id="amiSignal" style="font-size:12px; color:#e2e8f0;">—</b>
-          </div>
-          <div style="background:rgba(255,255,255,0.03); padding:10px; border-radius:10px; border:1px solid #334155;">
-            <div style="font-size:11px; color:#94a3b8; margin-bottom:4px;">قدرت / TP</div>
-            <b id="amiConfidence" style="font-size:12px; color:#e2e8f0;">—</b>
-            <span style="color:#475569">/</span>
-            <b id="amiTarget" style="font-size:12px; color:#e2e8f0;">—</b>
-          </div>
-        </div>
-
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-          <div style="background:rgba(255,255,255,0.03); padding:10px; border-radius:10px; border:1px solid #334155; position:relative;">
-            <div style="font-size:11px; color:#94a3b8; margin-bottom:4px; display:flex; justify-content:space-between; align-items:center;">
-              <span>سود/ضرر بسته شده</span>
-              <button id="amiResetStats" title="ریست آمار" style="background:transparent; border:none; color:#64748b; cursor:pointer; font-size:12px; padding:0; line-height:1;">🔄</button>
-            </div>
-            <b id="amiPnl" style="font-size:13px; color:#10b981;">0.00 USDT</b>
-          </div>
-          <div style="background:rgba(255,255,255,0.03); padding:10px; border-radius:10px; border:1px solid #334155;">
-            <div style="font-size:11px; color:#94a3b8; margin-bottom:4px;">برد / باخت</div>
-            <b id="amiWinLoss" style="font-size:13px; color:#e2e8f0;">0 / 0</b>
-          </div>
-        </div>
-
-        <div id="amiNotice" style="font-size:11px; color:#fbbf24; text-align:center; min-height:16px;">—</div>
-
-        <div style="display:flex; flex-direction:column; gap:8px; background:rgba(0,0,0,0.2); padding:12px; border-radius:12px;">
-          <label style="display:flex; justify-content:space-between; align-items:center; font-size:12px; color:#cbd5e1;">
-            تایم‌فریم
-            <select id="amiTf" style="background:#1e293b; color:#f8fafc; border:1px solid #475569; border-radius:6px; padding:4px 8px; font-size:12px; outline:none;">
-              <option value="1m">۱ دقیقه</option><option value="3m">۳ دقیقه</option><option value="5m">۵ دقیقه</option><option value="15m">۱۵ دقیقه</option>
-            </select>
-          </label>
-          <label style="display:flex; justify-content:space-between; align-items:center; font-size:12px; color:#cbd5e1;">
-            اهرم
-            <select id="amiLev" style="background:#1e293b; color:#f8fafc; border:1px solid #475569; border-radius:6px; padding:4px 8px; font-size:12px; outline:none;">
-              ${[1,2,3,5,10,15,20,25,50,75,100].map(n => `<option value="${n}">×${n}</option>`).join('')}
-            </select>
-          </label>
-          <label style="display:flex; justify-content:space-between; align-items:center; font-size:12px; color:#cbd5e1;">
-            حداکثر پوزیشن
-            <select id="amiMaxPos" style="background:#1e293b; color:#f8fafc; border:1px solid #475569; border-radius:6px; padding:4px 8px; font-size:12px; outline:none;">
-              ${Array.from({ length: 10 }, (_, i) => i + 1).map(n => `<option value="${n}"${n === CFG.maxPos ? ' selected' : ''}>${n}</option>`).join('')}
-            </select>
-          </label>
-        </div>
-
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; background:rgba(0,0,0,0.2); padding:12px; border-radius:12px; border:1px solid #334155;">
-          <label style="display:flex; flex-direction:column; gap:4px; font-size:11px; color:#cbd5e1;">
-            مارجین هر پوزیشن (تتر)
-            <input id="amiFixedMargin" type="number" min="1" step="10" value="100" style="background:#1e293b; color:#38bdf8; font-weight:bold; border:1px solid #475569; border-radius:6px; padding:6px; font-size:14px; text-align:center; outline:none;">
-          </label>
-        </div>
-
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; background:rgba(0,0,0,0.2); padding:12px; border-radius:12px; border:1px solid #334155;">
-          <label style="display:flex; flex-direction:column; gap:4px; font-size:11px; color:#cbd5e1;">
-            حد سود (تتر)
-            <input id="amiTpUsdt" type="number" min="1" step="1" value="4" style="background:#1e293b; color:#10b981; font-weight:bold; border:1px solid #475569; border-radius:6px; padding:6px; font-size:14px; text-align:center; outline:none;">
-          </label>
-          <label style="display:flex; flex-direction:column; gap:4px; font-size:11px; color:#cbd5e1;">
-            حد ضرر (تتر)
-            <input id="amiSlUsdt" type="number" min="1" step="1" value="6" style="background:#1e293b; color:#ef4444; font-weight:bold; border:1px solid #475569; border-radius:6px; padding:6px; font-size:14px; text-align:center; outline:none;">
-          </label>
-        </div>
-
-        <div style="background:rgba(0,0,0,0.3); padding:10px; border-radius:10px; border:1px solid #334155;">
-           <div style="font-size:11px; color:#94a3b8; margin-bottom:6px;">📊 پیش‌بینی سود/ضرر (بر اساس مارجین و اهرم فعلی)</div>
-           <div id="amiTpSlProjection" style="font-size:12px; line-height:1.6;">
-               <!-- محتوای اینجا توسط JS پر می‌شود -->
-           </div>
-        </div>
-
-        <div style="display:flex; flex-direction:column; gap:8px; margin-top:4px;">
-          <button id="amiRun" style="padding:12px; border:none; border-radius:10px; font-weight:bold; font-size:14px; color:white; cursor:pointer; transition:all 0.2s; background:linear-gradient(135deg, #10b981, #047857); box-shadow:0 4px 15px rgba(16, 185, 129, 0.4);">▶ اجرا</button>
-          <button id="amiPause" style="display:none; padding:10px; border:none; border-radius:10px; font-weight:bold; font-size:13px; color:white; cursor:pointer; transition:all 0.2s; background:linear-gradient(135deg, #334155, #1e293b);">⏸ توقف موقت</button>
-          
-          <button id="amiReport" style="padding:10px; border:1px solid #475569; border-radius:10px; font-weight:bold; font-size:12px; color:#cbd5e1; cursor:pointer; transition:all 0.2s; background:transparent; margin-top:4px;">📄 دریافت گزارش معاملات (Log)</button>
-        </div>
-        
-        <p style="font-size:10px; color:#64748b; text-align:center; margin:0;">VETO 4/4 فعال · فقط یک کندل</p>
-
-        <div id="amiLog" style="background:#020617; border:1px solid #1e293b; border-radius:8px; padding:8px; font-size:10px; color:#94a3b8; max-height:120px; overflow-y:auto; font-family:monospace; line-height:1.6;"></div>
-      </div>
-    `;
-    
-    document.body.appendChild(panel);
-    
-    panel.querySelector('#amiClose').onclick = () => { panel.style.display = 'none'; };
-    panel.querySelector('#amiMin').onclick = () => minimizeAutoMiniPanel();
-    panel.querySelector('#amiRun').onclick = () => toggleAutoMini();
-    panel.querySelector('#amiPause').onclick = () => togglePauseAutoMini();
-    panel.querySelector('#amiResetStats').onclick = () => resetStats();
-    panel.querySelector('#amiReport').onclick = () => generateReport();
-    panel.querySelector('#amiTf').onchange = e => selectAutoMiniTf(e.target.value);
-    panel.querySelector('#amiMaxPos').addEventListener('change', e => {
-      CFG.maxPos = Math.max(1, Math.min(50, parseInt(e.target.value, 10) || 5));
-      saveCfg();
-      log('حداکثر پوزیشن Auto Mini: ' + CFG.maxPos, true);
-      updateUI();
-    });
-    ['amiLev', 'amiFixedMargin', 'amiTpUsdt', 'amiSlUsdt'].forEach(id => panel.querySelector('#' + id).addEventListener('change', readForm));
-    panel.querySelector('#amiTpUsdt').addEventListener('input', readForm);
-    panel.querySelector('#amiSlUsdt').addEventListener('input', readForm);
-    
-    panel.querySelector('#amiTf').value = CFG.tf;
-    panel.querySelector('#amiLev').value = savedLev;
-    panel.querySelector('#amiMaxPos').value = String(CFG.maxPos);
-    panel.querySelector('#amiFixedMargin').value = CFG.fixedMargin;
-    panel.querySelector('#amiTpUsdt').value = CFG.tpUsdt;
-    panel.querySelector('#amiSlUsdt').value = CFG.slUsdt;
-
-    updateLiveInfo();
-  }
-  
-  panel.style.display = 'flex';
-  minimized = false;
-  const btn = document.getElementById('btnAutoMini');
-  if (btn) {
-    btn.classList.toggle('on', running);
-    btn.title = 'ترید کوتاه‌مدت یک کندلی';
-  }
-  updateUI();
-  refreshForecast(true);
-}
-function bindWindow() {
-  window.openAutoMiniPanel = openAutoMiniPanel;
-  window.startAutoMini = startAutoMini;
-  window.stopAutoMini = stopAutoMini;
-  window.toggleAutoMini = toggleAutoMini;
-  window.togglePauseAutoMini = togglePauseAutoMini;
-  window.minimizeAutoMiniPanel = minimizeAutoMiniPanel;
-  window.selectAutoMiniTf = selectAutoMiniTf;
-  window.resetAutoMiniStats = resetStats;
-  window.generateAutoMiniReport = generateReport;
-}
-loadCfg();
-bindWindow();
-console.log('[AUTO-MINI] module loaded');
-
-
-================================================================================
-FILE: js\bots\auto-trader.js
-SIZE: 46430
-SHA256: B93CEAECE635F10DB44DEF36CE91A6365DD11E7BB4EB84FE170A5F786117AE26
-================================================================================
-/**
- * js/bots/auto-trader.js · v3
- * ترید اتومات · minimize · PnL · بودجه سهمی · یادگیری
- * 🔧 v3: رفع policy_only_strong کاذب + اعتماد به Precision + لاگ دقیق
- * 🔧 v4: مدیریت ریسک پویا (ATR) + کاهش اهرم در بازار پرنوسان
- */
-import { S } from '../core/state.js';
-import { fmt, toast } from '../core/utils.js';
-
-const AT_CFG_KEY = 'tabdeal_auto_cfg_v1';
-const CFG = {
-  intervalMs: 8000,
-  minConf: 55,
-  balPct: 15,
-  budget: 500,
-  maxPos: 2,
-  rr: 2.0,
-  slAtrMult: 1.3,
-  cooldownMs: 90000,
-  onlyStrong: false,
-  smartSafe: true,
-  leverage: 10,
-  maxLev: 20,
-  allowHighLev: false,
-  style: 'short',
-  scalpMode: true,
-  maxSameSide: 1,
-  pauseAfterLossMs: 180000,
-  minConfHighLev: 55,
-  maxDailyLossPct: 8,
-  scaleIn: true,
-  scaleInMinRoe: 1.2,
-  scaleInMaxAdds: 2,
-  scaleInPct: 0.5
-};
-
-function loadCfg() {
-  try {
-    const o = JSON.parse(localStorage.getItem(AT_CFG_KEY) || '{}');
-    if (!o || typeof o !== 'object') return;
-    if (o.minConf != null) CFG.minConf = Math.max(1, Math.min(99, Number(o.minConf)));
-    if (o.balPct != null) CFG.balPct = Math.max(1, Math.min(100, Number(o.balPct)));
-    if (o.budget != null) CFG.budget = Math.max(0, Number(o.budget) || 0);
-    if (o.maxPos != null) CFG.maxPos = Math.max(1, Math.min(50, parseInt(o.maxPos, 10) || 2));
-    if (o.rr != null) CFG.rr = Math.max(0.5, Math.min(10, Number(o.rr) || 2));
-    if (o.leverage != null) CFG.leverage = Math.max(1, Math.min(100, parseInt(o.leverage, 10) || 10));
-    if (o.maxLev != null) CFG.maxLev = Math.max(1, Math.min(100, parseInt(o.maxLev, 10) || 20));
-    if (o.intervalMs != null) CFG.intervalMs = Math.max(3000, Number(o.intervalMs) || 8000);
-    if (o.cooldownMs != null) CFG.cooldownMs = Math.max(0, Number(o.cooldownMs) || 0);
-    if (typeof o.onlyStrong === 'boolean') CFG.onlyStrong = o.onlyStrong;
-    if (typeof o.smartSafe === 'boolean') CFG.smartSafe = o.smartSafe;
-    if (o.style) CFG.style = o.style === 'long' ? 'long' : 'short';
-    console.log('[AUTO] cfg loaded from user', { minConf: CFG.minConf, onlyStrong: CFG.onlyStrong, maxPos: CFG.maxPos, lev: CFG.leverage });
-  } catch (e) {}
-}
-function saveCfg() {
-  try {
-    localStorage.setItem(AT_CFG_KEY, JSON.stringify({
-      minConf: CFG.minConf, balPct: CFG.balPct, budget: CFG.budget,
-      maxPos: CFG.maxPos, rr: CFG.rr, leverage: CFG.leverage,
-      maxLev: CFG.maxLev, style: CFG.style, onlyStrong: CFG.onlyStrong,
-      smartSafe: CFG.smartSafe, intervalMs: CFG.intervalMs
-    }));
-  } catch (e) {}
-}
-
-let running = false;
-let timer = null;
-let lastEntryAt = 0;
-let lastSide = '';
-let logLines = [];
-let minimized = false;
-let lastCapLog = 0;
-let lastLossAt = 0;
-let consecutiveLosses = 0;
-let learn = loadLearn();
-
-function loadLearn() {
-  try {
-    return JSON.parse(localStorage.getItem('at_learn_v1') || 'null') || {
-      wins: 0, losses: 0, pnl: 0, trades: 0,
-      sideBias: 0, confBoost: 0,
-      sumWin: 0, sumLoss: 0, best: 0, worst: 0,
-      dayKey: '', dayPnl: 0, history: []
-    };
-  } catch (e) {
-    return { wins: 0, losses: 0, pnl: 0, trades: 0, sideBias: 0, confBoost: 0, history: [] };
-  }
-}
-function saveLearn() {
-  try { localStorage.setItem('at_learn_v1', JSON.stringify(learn)); } catch (e) {}
-}
-
-export function resetAutoLearn() {
-  learn = {
-    wins: 0, losses: 0, pnl: 0, trades: 0,
-    sideBias: 0, confBoost: 0,
-    sumWin: 0, sumLoss: 0, best: 0, worst: 0,
-    dayKey: '', dayPnl: 0, history: []
-  };
-  consecutiveLosses = 0;
-  lastLossAt = 0;
-  saveLearn();
-  refreshPanelUI();
-  console.log('[AUTO] learn reset');
-}
-window.resetAutoLearn = resetAutoLearn;
-
-function applyStyleProfile(style) {
-  CFG.style = style === 'long' ? 'long' : 'short';
-  if (CFG.style === 'long') {
-    CFG.slAtrMult = 2.2;
-    CFG.cooldownMs = 180000;
-    CFG.intervalMs = 10000;
-    CFG.scalpMode = false;
-  } else {
-    CFG.slAtrMult = 0.9;
-    CFG.cooldownMs = 25000;
-    CFG.intervalMs = 5000;
-    CFG.scalpMode = true;
-  }
-}
-
-function availBalance() {
-  try {
-    if (S.mode === 'live' && S.assets && S.assets.USDT) {
-      const x = S.assets.USDT;
-      return Math.max(
-        Number(x.availableBalance) || 0,
-        Number(x.futures) || 0,
-        Number(x.free) || 0,
-        Number(S.wallet) || 0
-      );
-    }
-    const used = (S.positions || []).reduce((s, p) => {
-      return s + Math.abs((p.qty || 0) * (p.entry || 0)) / (p.leverage || CFG.leverage || 10);
-    }, 0);
-    return Math.max(0, (Number(S.wallet) || 0) - used);
-  } catch (e) {
-    return Number(S.wallet) || 0;
-  }
-}
-
-function tradeBudget() {
-  const free = availBalance();
-  if (CFG.budget > 0) return Math.min(CFG.budget, free);
-  return free;
-}
-
-function usedMargin() {
-  return (S.positions || []).reduce((s, p) => {
-    return s + Math.abs((p.qty || 0) * (p.entry || 0)) / (p.leverage || CFG.leverage || 10);
-  }, 0);
-}
-
-function canOpenByBudget() {
-  const budget = tradeBudget() + usedMargin();
-  const pct = Math.max(1, Math.min(100, Number(CFG.balPct) || 15));
-  const slot = budget * (pct / 100);
-  if (!(slot > 0)) return { ok: false, reason: 'no_budget' };
-  const openN = (S.positions || []).length;
-  const maxPos = Math.max(1, Math.min(50, Number(CFG.maxPos) || 2));
-  if (openN >= maxPos) return { ok: false, reason: 'max_pos', openN, maxPos, slot };
-  if (availBalance() < slot * 0.9) return { ok: false, reason: 'slot_busy', openN, maxPos, slot };
-  return { ok: true, openN, maxPos, slot, budget };
-}
-
-function atrApprox() {
-  const c = S.candles || [];
-  if (c.length < 5) return (S.last || 80000) * 0.004;
-  let sum = 0, n = 0;
-  for (let i = Math.max(1, c.length - 15); i < c.length; i++) {
-    const h = c[i].h ?? c[i].high, l = c[i].l ?? c[i].low;
-    const pc = c[i - 1].c ?? c[i - 1].close;
-    if (!(h > 0 && l > 0 && pc > 0)) continue;
-    sum += Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
-    n++;
-  }
-  return n ? sum / n : (S.last || 0) * 0.004;
-}
-
-function liqPrice(entry, side, lev) {
-  const mmr = 0.004;
-  if (side === 'BUY') return entry * (1 - 1 / lev + mmr);
-  return entry * (1 + 1 / lev - mmr);
-}
-
-function calcQty(price, lev, slotMargin) {
-  if (!(price > 0) || !(lev > 0)) return 0;
-  const margin = slotMargin > 0 ? slotMargin : tradeBudget() * (CFG.balPct / 100);
-  let qty = (margin * lev) / price;
-  if (qty >= 1) qty = +qty.toFixed(3);
-  else if (qty >= 0.01) qty = +qty.toFixed(4);
-  else qty = +qty.toFixed(6);
-  return qty;
-}
-
-// 🆕 v4: محاسبه حجم و اهرم با مدیریت ریسک ATR
-function calcRiskAdjustedQty(price, levCap, baseSlotMargin) {
-  if (!(price > 0)) return { qty: 0, lev: levCap };
-
-  const candles = S.candles || [];
-  let atr = price * 0.005;
-  if (candles.length >= 15) {
-    let sum = 0;
-    for (let i = candles.length - 14; i < candles.length; i++) {
-      sum += Math.max(
-        candles[i].high - candles[i].low,
-        Math.abs(candles[i].high - candles[i - 1].close),
-        Math.abs(candles[i].low - candles[i - 1].close)
-      );
-    }
-    atr = sum / 14;
-  }
-
-  const volatilityRatio = atr / price;
-  let riskMultiplier = 1.0;
-  let dynamicLev = levCap;
-
-  if (volatilityRatio > 0.02) {
-    // نوسان خیلی بالا
-    riskMultiplier = 0.35;
-    dynamicLev = Math.max(1, Math.floor(levCap * 0.3));
-  } else if (volatilityRatio > 0.015) {
-    // نوسان بالا
-    riskMultiplier = 0.5;
-    dynamicLev = Math.max(1, Math.floor(levCap * 0.5));
-  } else if (volatilityRatio > 0.01) {
-    // نوسان متوسط
-    riskMultiplier = 0.75;
-    dynamicLev = Math.max(1, Math.floor(levCap * 0.8));
-  } else if (volatilityRatio < 0.003) {
-    // بازار آرام
-    riskMultiplier = 1.15;
-    // اهرم رو زیاد نمی‌کنیم، فقط حجم رو کمی بالا می‌بریم
-  }
-
-  const margin = baseSlotMargin * riskMultiplier;
-  let qty = (margin * dynamicLev) / price;
-
-  if (qty >= 1) qty = +qty.toFixed(3);
-  else if (qty >= 0.01) qty = +qty.toFixed(4);
-  else qty = +qty.toFixed(6);
-
-  console.log(`[RISK] ATR=${(volatilityRatio*100).toFixed(2)}% · mult=${riskMultiplier} · lev=${dynamicLev}x · qty=${qty}`);
-  return { qty, lev: dynamicLev };
-}
-
-function calcTPSL(entry, side, lev) {
-  const atr = atrApprox();
-  let slDist = Math.max(atr * CFG.slAtrMult, entry * 0.0015);
-  const liq = liqPrice(entry, side, lev);
-  const toLiq = Math.abs(entry - liq);
-  if (slDist > toLiq * 0.65) slDist = Math.max(toLiq * 0.45, entry * 0.0008);
-  const tpDist = slDist * CFG.rr;
-  let tp, sl;
-  if (side === 'BUY') {
-    tp = entry + tpDist;
-    sl = Math.max(entry - slDist, liq * 1.001);
-  } else {
-    tp = entry - tpDist;
-    sl = Math.min(entry + slDist, liq * 0.999);
-  }
-  return { tp: +tp.toFixed(2), sl: +sl.toFixed(2), liq: +liq.toFixed(2) };
-}
-
-function totalUnrealizedPnL() {
-  const px = S.last || S.mark || 0;
-  let u = 0;
-  (S.positions || []).forEach(p => {
-    const entry = p.entry || p.price || 0;
-    const qty = p.qty || 0;
-    if (!entry || !qty || !px) return;
-    u += (px - entry) * qty;
-  });
-  return u;
-}
-
-function _precisionFresh() {
-  try {
-    const p = window.Precision && window.Precision.lastFinal;
-    if (!p) return null;
-    if (p.ts && (Date.now() - p.ts) > 5 * 60 * 1000) return null;
-    if (!p.state) return null;
-    return p;
-  } catch (e) { return null; }
-}
-
-function readSignal() {
-  // ═══════════════════════════════════════════
-  // اولویت مطلق: تنظیمات کاربر (minConf / onlyStrong)
-  // Precision/Policy دیگر سیگنال STRONG کاربر را نمی‌کشند
-  // ═══════════════════════════════════════════
-  const lab = S.labSignal || {};
-  const fin = _precisionFresh() || (window.Precision && window.Precision.lastFinal) || lab.precision || null;
-
-  // ═══ Meta + Strict Gate (سخت) ═══
-  // اگر Strict روشن باشد و Lab/Meta سیگنال را HOLD/NO_TRADE کرده، ورود ممنوع
-  try {
-    const strictOn = (typeof window.isStrictOn === 'function' && window.isStrictOn()) ||
-                     (window.StrictQuality && window.StrictQuality.enabled);
-    const labState = String(lab.state || lab.signal || '').toUpperCase();
-    const finState = String((fin && fin.state) || '').toUpperCase();
-    const meta = lab.metaEnsemble || (lab.meta && lab.meta.source === 'MetaEnsemble' ? lab.meta : null);
-    const metaBlocked = meta && (meta.tradable === false || String(meta.side || '').toUpperCase() === 'NO_TRADE');
-    const gateBlocked = fin && fin.meta && (fin.meta.blocked || fin.meta.strict && finState === 'NO_TRADE');
-    const holdLike = labState === 'HOLD' || labState === 'NO_TRADE' || finState === 'NO_TRADE' || finState === 'HOLD';
-
-    if (strictOn && (holdLike || metaBlocked || gateBlocked)) {
-      return {
-        ok: false,
-        state: 'NO_TRADE',
-        conf: Number(lab.confidence || (fin && fin.confidence) || 40) || 40,
-        reason: 'strict_meta_gate · Lab/Meta مسدود کرده',
-        side: '',
-        userMin: Math.max(1, Math.min(99, Number(CFG.minConf) || 55)),
-        needConf: Number(CFG.minConf) || 55,
-        strong: false
-      };
-    }
-    // حتی بدون Strict: اگر Meta صریحاً gate کرده، احترام بگذار
-    if (metaBlocked && !strictOn) {
-      return {
-        ok: false,
-        state: 'NO_TRADE',
-        conf: Number((meta && meta.confidence) || lab.confidence || 40) || 40,
-        reason: 'meta_gate · ' + ((meta && meta.gateReason) || 'oos_or_blocked'),
-        side: '',
-        userMin: Math.max(1, Math.min(99, Number(CFG.minConf) || 55)),
-        needConf: Number(CFG.minConf) || 55,
-        strong: false
-      };
-    }
-  } catch (eGate) {}
-
-  let conf = Number(lab.confidence || lab.conf || 0) || 0;
-  if (fin && (fin.conf != null || fin.confidence != null)) {
-    conf = Math.max(conf, Number(fin.conf || fin.confidence || 0) || 0);
-  }
-  if (conf > 0 && conf <= 1) conf *= 100;
-
-  // کف اطمینان = فقط همان عدد فرم کاربر (بدون بالا بردن اجباری توسط learn/policy)
-  const userMin = Math.max(1, Math.min(99, Number(CFG.minConf) || 55));
-  // confBoost فقط می‌تواند شرط را آسان‌تر کند (منفی)، سخت‌تر نه
-  const softBoost = Math.min(0, Number(learn.confBoost) || 0);
-  const needConf = Math.max(1, userMin + softBoost);
-
-  let side = '';
-  let state = 'NO_TRADE';
-  let reason = '';
-
-  // ۱) اول Lab / بنر UI (STRONG واقعی)
-  const labSig0 = String(lab.signal || lab.state || '').toUpperCase();
-  if (labSig0 === 'STRONG_BUY' || labSig0 === 'BUY' || labSig0 === 'LONG') {
-    side = 'BUY';
-    state = labSig0.indexOf('STRONG') >= 0 ? 'STRONG_BUY' : 'BUY';
-    reason = 'lab_signal';
-  } else if (labSig0 === 'STRONG_SELL' || labSig0 === 'SELL' || labSig0 === 'SHORT') {
-    side = 'SELL';
-    state = labSig0.indexOf('STRONG') >= 0 ? 'STRONG_SELL' : 'SELL';
-    reason = 'lab_signal';
-  }
-
-  // ۲) Precision STRONG — تقویت
-  if (fin && (fin.state === 'STRONG_BUY' || fin.state === 'STRONG_SELL')) {
-    side = fin.state === 'STRONG_BUY' ? 'BUY' : 'SELL';
-    state = fin.state;
-    reason = 'precision_strong';
-    conf = Math.max(conf, Number(fin.conf || fin.confidence || 0) || 0);
-    if (conf <= 1) conf *= 100;
-  }
-
-  // ۳) اگر هنوز جهت نداریم از dir/ensemble
-  // اگر Lab صریحاً HOLD/NO_TRADE گفته، از dir برای ورود استفاده نکن
-  const labExplicitHold = ['HOLD', 'NO_TRADE', 'WAIT'].includes(String(lab.signal || lab.state || '').toUpperCase());
-  if (!side && !labExplicitHold) {
-    const dirStr = String(lab.direction || lab.softDirection || '').toLowerCase();
-    let ensDir = Number(lab.ensDir || lab.dir || 0) || 0;
-    if (dirStr === 'bullish' && Math.abs(ensDir) >= 0.12) side = 'BUY';
-    else if (dirStr === 'bearish' && Math.abs(ensDir) >= 0.12) side = 'SELL';
-    else if (ensDir > 0.12) side = 'BUY';
-    else if (ensDir < -0.12) side = 'SELL';
-    if (side) {
-      state = side;
-      reason = 'lab_dir';
-      if (conf < 40) conf = 50 + Math.min(25, Math.abs(ensDir) * 80);
-    }
-  }
-
-  // ۴) Precision NO_TRADE دیگر STRONG/Lab را بلاک نمی‌کند
-  //    فقط وقتی خود Lab هم جهت ندارد، به‌عنوان توضیح نگه می‌داریم
-  if (!side && fin && fin.state === 'NO_TRADE') {
-    return {
-      ok: false,
-      state: 'NO_TRADE',
-      conf: conf || Number(fin.confidence || 45),
-      reason: 'precision_no_trade · ' + (fin.reason || ''),
-      side: '',
-      userMin,
-      needConf
-    };
-  }
-
-  // ۵) فقط وقتی کاربر تیک «فقط STRONG» زده
-  if (CFG.onlyStrong && side && !String(state).startsWith('STRONG')) {
-    return {
-      ok: false,
-      state,
-      conf,
-      reason: 'only_strong_user · تیک فقط STRONG فعال است',
-      side,
-      userMin,
-      needConf
-    };
-  }
-  // Policy research دیگر onlyStrong را به زور اعمال نمی‌کند مگر تیک کاربر
-
-  if (!side) {
-    return {
-      ok: false,
-      state: (fin && fin.state) || 'NO_TRADE',
-      conf,
-      reason: (fin && fin.reason) || 'no_direction',
-      side: '',
-      userMin,
-      needConf
-    };
-  }
-
-  if (conf < needConf) {
-    return {
-      ok: false,
-      state,
-      conf,
-      reason: 'low_conf (' + Math.round(conf) + '/' + Math.round(needConf) + ') · minConf شما=' + userMin,
-      side,
-      userMin,
-      needConf: Math.round(needConf)
-    };
-  }
-
-  // Quality فقط اگر Q روشن باشد و کاربر soft نباشد
-  try {
-    if (window.qualityGate && window.QualityMode && window.QualityMode.enabled) {
-      const q = window.qualityGate({
-        confidence: conf,
-        state: state,
-        signal: state,
-        regime: lab.regime,
-        engines: lab.engines
-      });
-      if (!q.ok) {
-        return {
-          ok: false,
-          state,
-          conf,
-          reason: 'quality:' + (q.reasons || []).join('+'),
-          side,
-          userMin
-        };
-      }
-    }
-  } catch (eQ) {}
-
-  return {
-    ok: true,
-    state,
-    conf,
-    side,
-    reason: reason || 'ok',
-    strong: String(state).startsWith('STRONG'),
-    userMin,
-    needConf: Math.round(needConf)
-  };
-}
-
-
-function log(msg, force) {
-  const line = new Date().toLocaleTimeString('fa-IR') + ' · ' + msg;
-  if (String(msg).includes('سقف') || String(msg).includes('slot')) {
-    const now = Date.now();
-    if (!force && now - lastCapLog < 15000) return;
-    lastCapLog = now;
-  }
-  logLines.unshift(line);
-  if (logLines.length > 40) logLines.pop();
-  const el = document.getElementById('atLog');
-  if (el) el.innerHTML = logLines.map(l => '<div>' + l + '</div>').join('');
-  console.log('[AUTO]', msg);
-}
-
-export function onAutoTradeClosed(pnl, side) {
-  learn.trades++;
-  const p = Number(pnl) || 0;
-  learn.pnl = (learn.pnl || 0) + p;
-  const dk = new Date().toISOString().slice(0, 10);
-  if (learn.dayKey !== dk) { learn.dayKey = dk; learn.dayPnl = 0; }
-  learn.dayPnl = (learn.dayPnl || 0) + p;
-
-  if (p > 0) {
-    learn.wins++;
-    learn.sumWin = (learn.sumWin || 0) + p;
-    learn.best = Math.max(learn.best || 0, p);
-    consecutiveLosses = 0;
-    if (side === 'BUY') learn.sideBias = Math.min(2, (learn.sideBias || 0) + 0.12);
-    if (side === 'SELL') learn.sideBias = Math.max(-2, (learn.sideBias || 0) - 0.12);
-    learn.confBoost = Math.max(-3, (learn.confBoost || 0) - 0.3);
-  } else {
-    learn.losses++;
-    learn.sumLoss = (learn.sumLoss || 0) + p;
-    learn.worst = Math.min(learn.worst || 0, p);
-    consecutiveLosses++;
-    lastLossAt = Date.now();
-    if (side === 'BUY') learn.sideBias = Math.max(-2, (learn.sideBias || 0) - 0.22);
-    if (side === 'SELL') learn.sideBias = Math.min(2, (learn.sideBias || 0) + 0.22);
-    learn.confBoost = Math.min(15, (learn.confBoost || 0) + 2);
-  }
-  learn.history.unshift({ t: Date.now(), pnl: p, side, conf: null });
-  if (learn.history.length > 80) learn.history.pop();
-  saveLearn();
-  try {
-    if (typeof window.recordTradeResult === 'function') {
-      window.recordTradeResult({ pnl: p, side, source: 'auto', ts: Date.now() });
-    }
-  } catch (e) {}
-  log('آموزش · PnL=' + (pnl >= 0 ? '+' : '') + fmt(pnl, 2) +
-    ' · W/L=' + learn.wins + '/' + learn.losses +
-    ' · bias=' + (learn.sideBias || 0).toFixed(2), true);
-  refreshPanelUI();
-}
-window.onAutoTradeClosed = onAutoTradeClosed;
-
-function refreshPanelUI() {
-  const modeEl = document.getElementById('atMode');
-  if (modeEl) {
-    const live = S.mode === 'live';
-    modeEl.textContent = live ? 'لایو' : 'دمو';
-    modeEl.className = 'at-mode ' + (live ? 'live' : 'demo');
-    modeEl.style.background = live ? '#0d5c2e' : '#5c4a1a';
-    modeEl.style.color = live ? '#7dffa6' : '#ffd666';
-  }
-  const balEl = document.getElementById('atBal');
-  if (balEl) balEl.textContent = fmt(availBalance(), 2) + ' USDT';
-  const st = document.getElementById('atStatus');
-  if (st) {
-    st.textContent = running ? 'در حال اجرا ●' : 'متوقف';
-    st.style.color = running ? '#7dffa6' : '#9ab';
-  }
-  const sigEl = document.getElementById('atSigNow');
-  if (sigEl) {
-    const s = readSignal();
-    sigEl.textContent = (s.state || '—') + ' · ' + Math.round(s.conf || 0) + '%' + (s.ok ? ' ✓' : ' (صبر)');
-  }
-  const pnlEl = document.getElementById('atPnL');
-  if (pnlEl) {
-    const u = totalUnrealizedPnL();
-    const realized = learn.pnl || 0;
-    const tot = u + realized;
-    pnlEl.textContent = (tot >= 0 ? '+' : '') + fmt(tot, 2) + ' (U:' + fmt(u, 2) + ' R:' + fmt(realized, 2) + ')';
-    pnlEl.style.color = tot >= 0 ? '#7dffa6' : '#ff8a80';
-  }
-  const learnEl = document.getElementById('atLearn');
-  if (learnEl) {
-    const wr = learn.trades ? Math.round(100 * learn.wins / learn.trades) : 0;
-    const avgW = learn.wins ? (learn.sumWin || 0) / learn.wins : 0;
-    const avgL = learn.losses ? (learn.sumLoss || 0) / learn.losses : 0;
-    learnEl.textContent = (learn.wins || 0) + 'W/' + (learn.losses || 0) + 'L WR' + wr +
-      '% · روز:' + fmt(learn.dayPnl || 0, 1);
-    learnEl.title = 'میانگین برد ' + fmt(avgW, 2) + ' · میانگین باخت ' + fmt(avgL, 2);
-  }
-  const styleLab = document.getElementById('atStyleLabel');
-  if (styleLab) {
-    const longOn = document.getElementById('atStyleLong')?.checked;
-    styleLab.textContent = longOn ? 'بلندمدت (Swing)' : 'کوتاه‌مدت (Scalp)';
-  }
-  const btn = document.getElementById('atRunBtn');
-  if (btn) {
-    btn.textContent = running ? '⏹ توقف' : '▶ اجرا';
-    btn.style.background = running ? '#b71c1c' : '#1b5e20';
-  }
-  updateHeaderBtn();
-}
-
-function readForm() {
-  const pct = parseFloat(document.getElementById('atBalPct')?.value);
-  if (!isNaN(pct) && pct > 0 && pct <= 100) CFG.balPct = pct;
-  const conf = parseFloat(document.getElementById('atMinConf')?.value);
-  if (!isNaN(conf) && conf >= 1 && conf <= 99) CFG.minConf = conf;
-  const maxp = parseInt(document.getElementById('atMaxPos')?.value, 10);
-  if (!isNaN(maxp) && maxp >= 1 && maxp <= 50) CFG.maxPos = maxp;
-  const rr = parseFloat(document.getElementById('atRR')?.value);
-  if (!isNaN(rr) && rr >= 0.5 && rr <= 10) CFG.rr = rr;
-  const only = document.getElementById('atOnlyStrong');
-  if (only) CFG.onlyStrong = !!only.checked;
-  const levEl = document.getElementById('atLeverage');
-  if (levEl) {
-    let lv = parseInt(levEl.value, 10);
-    if (isNaN(lv) || lv < 1) lv = 1;
-    if (lv > 100) lv = 100;
-    CFG.leverage = lv;
-    if (lv > (CFG.maxLev || 10)) CFG.allowHighLev = true;
-  }
-  const bud = parseFloat(document.getElementById('atBudget')?.value);
-  CFG.budget = (!isNaN(bud) && bud > 0) ? bud : 0;
-  const styleEl = document.querySelector('input[name="atStyle"]:checked');
-  if (styleEl) applyStyleProfile(styleEl.value);
-  saveCfg();
-}
-
-async function doFill(order) {
-  if (typeof window.fillFut === 'function') { window.fillFut(order); return; }
-  const mod = await import('../trading/positions.js');
-  mod.fillFut(order);
-}
-async function doAttachTPSL(sym, tp, sl, side, qty) {
-  if (typeof window.attachTPSL === 'function') {
-    window.attachTPSL(sym, tp, sl, side, qty);
-    return;
-  }
-  try {
-    const mod = await import('../trading/tpsl.js');
-    mod.attachTPSL(sym, tp, sl, side, qty);
-  } catch (e) {}
-}
-
-async function tryScaleIn() {
-  if (!CFG.scaleIn) return false;
-  const price = S.last || S.mark;
-  if (!(price > 0)) return false;
-  const positions = S.positions || [];
-  if (!positions.length) return false;
-
-  let best = null;
-  let bestRoe = 0;
-  positions.forEach(p => {
-    const entry = p.entry || p.price || 0;
-    const qty = Math.abs(p.qty || 0);
-    const lev = p.leverage || CFG.leverage || 5;
-    if (!(entry > 0) || !(qty > 0)) return;
-    const side = p.side || ((p.qty || 0) > 0 ? 'BUY' : 'SELL');
-    const pnl = side === 'BUY' ? (price - entry) * qty : (entry - price) * qty;
-    const margin = (qty * entry) / lev;
-    const roe = margin > 0 ? (pnl / margin) * 100 : 0;
-    if (roe > bestRoe) {
-      bestRoe = roe;
-      best = { p, side, entry, qty, lev, pnl, roe };
-    }
-  });
-
-  if (!best || best.roe < (CFG.scaleInMinRoe || 1.2)) return false;
-
-  const same = positions.filter(p => {
-    const s = p.side || ((p.qty || 0) > 0 ? 'BUY' : 'SELL');
-    return s === best.side;
-  }).length;
-  if (same > (CFG.scaleInMaxAdds || 2)) return false;
-
-  const sig = readSignal();
-  if (!sig.ok || sig.side !== best.side) return false;
-  if (sig.conf < CFG.minConf) return false;
-
-  const gate = canOpenByBudget();
-  if (!gate.ok) return false;
-
-  const levCap = Math.min(Math.max(1, CFG.leverage || 5), CFG.allowHighLev ? 100 : (CFG.maxLev || 10));
-  const slot = (gate.slot || 0) * (CFG.scaleInPct || 0.5);
-  const qty = calcQty(price, levCap, slot);
-  if (!(qty > 0)) return false;
-
-  const { tp, sl, liq } = calcTPSL(price, best.side, levCap);
-
-  log('📈 Scale-in · ROE ' + best.roe.toFixed(1) + '% · ' + best.side +
-    ' conf=' + Math.round(sig.conf) + ' qty=' + qty + ' · سودساز', true);
-
-  try {
-    if (S.mode === 'live') {
-      log('Scale-in لایو فعلاً دستی');
-      return false;
-    }
-    await doFill({
-      id: 'AT-SI' + Date.now(),
-      symbol: S.symbol,
-      side: best.side,
-      type: 'MARKET',
-      price,
-      qty,
-      leverage: levCap,
-      tp, sl,
-      status: 'FILLED',
-      time: Date.now(),
-      auto: true,
-      scaleIn: true
-    });
-    await doAttachTPSL(S.symbol, tp, sl, best.side, qty);
-    if (typeof window.renderAll === 'function') window.renderAll();
-    toast('افزودن روی معامله سودده · ROE ' + best.roe.toFixed(1) + '%', 'ok');
-    lastEntryAt = Date.now();
-    lastSide = best.side;
-    return true;
-  } catch (e) {
-    log('Scale-in خطا: ' + (e.message || e));
-    return false;
-  }
-}
-
-async function tryEnter() {
-  if (!running) return;
-  readForm();
-  refreshPanelUI();
-
-  if (lastLossAt && Date.now() - lastLossAt < (CFG.pauseAfterLossMs || 120000)) {
-    if (Math.random() < 0.08) log('⏸ توقف آموزشی بعد از ضرر · ' + Math.ceil((CFG.pauseAfterLossMs - (Date.now() - lastLossAt)) / 1000) + 's');
-    return;
-  }
-  if (consecutiveLosses >= 3) {
-    if (Math.random() < 0.05) log('⚠ سه ضرر پیاپی — سخت‌گیری یادگیری');
-  }
-  const dk = new Date().toISOString().slice(0, 10);
-  if (learn.dayKey !== dk) { learn.dayKey = dk; learn.dayPnl = 0; saveLearn(); }
-  const bud = tradeBudget() || 1;
-  if ((learn.dayPnl || 0) < -Math.abs(bud) * ((CFG.maxDailyLossPct || 8) / 100)) {
-    log('🛑 ضرر روزانه بیش از ' + (CFG.maxDailyLossPct || 8) + '% — AUTO متوقف', true);
-    stopAutoTrade();
-    toast('AUTO به‌خاطر ضرر روزانه متوقف شد', 'er');
-    return;
-  }
-
-  if (CFG.leverage > (CFG.maxLev || 20) && !CFG.allowHighLev) {
-    CFG.leverage = CFG.maxLev || 20;
-  }
-
-  try {
-    if (await tryScaleIn()) return;
-  } catch (eSi) {}
-
-  const gate = canOpenByBudget();
-  if (!gate.ok) {
-    if (gate.reason === 'max_pos' || gate.reason === 'slot_busy') {
-      log('سقف سهم · باز=' + gate.openN + '/' + gate.maxPos + ' · هر معامله≈' + fmt(gate.slot || 0, 1) + ' USDT');
-    }
-    return;
-  }
-
-  const sig = readSignal();
-  if (!sig.ok) {
-    if (Math.random() < 0.15) {
-      const extra = sig.effectiveNeed != null ? ' (need=' + sig.effectiveNeed + ')' : '';
-      const hint = sig.hint ? ' · ' + sig.hint : '';
-      log('منتظر · ' + sig.state + ' conf=' + Math.round(sig.conf) + '% · ' + (sig.reason || '') + extra + hint);
-    }
-    return;
-  }
-
-  try {
-    if (typeof window.isCurrentTfAcceptable === 'function') {
-      const g = window.isCurrentTfAcceptable();
-      if (g && g.ok === false && g.bestTf) {
-        if (Math.random() < 0.15) log('TF فعلی ضعیف · پیشنهاد ' + g.bestTf + ' (' + Math.round((g.bestAcc || 0) * 100) + '%)');
-        if (typeof window.switchToBestTf === 'function') window.switchToBestTf(false);
-        return;
-      }
-    }
-  } catch (e) {}
-
-  if (CFG.smartSafe) {
-    const lab = S.labSignal || {};
-    const regime = String(lab.regime || (lab.precision && lab.precision.regime) || '').toLowerCase();
-    if (regime === 'range' && sig.conf < 62 && !sig.strong) {
-      if (Math.random() < 0.1) log('smartSafe: range + conf پایین — رد');
-      return;
-    }
-    if (regime === 'dead_market' || regime === 'dead') {
-      if (Math.random() < 0.1) log('smartSafe: بازار مرده — رد');
-      return;
-    }
-    const dir = String(lab.direction || '').toLowerCase();
-    if (dir === 'bullish' && sig.side === 'SELL' && sig.conf < 70) return;
-    if (dir === 'bearish' && sig.side === 'BUY' && sig.conf < 70) return;
-  }
-
-  const sameSide = (S.positions || []).filter(p => {
-    const ps = (p.side || ((p.qty || 0) > 0 ? 'BUY' : 'SELL'));
-    return ps === sig.side || (sig.side === 'BUY' && (p.qty || 0) > 0) || (sig.side === 'SELL' && (p.qty || 0) < 0);
-  }).length;
-  if (sameSide >= (CFG.maxSameSide || 1)) {
-    if (Math.random() < 0.1) log('هم‌جهت باز است (' + sameSide + ') — ورود جدید ممنوع');
-    return;
-  }
-
-  const uPnL = totalUnrealizedPnL();
-  if (uPnL < -Math.max(50, tradeBudget() * 0.08)) {
-    if (Math.random() < 0.1) log('شناور منفی سنگین (' + fmt(uPnL, 1) + ') — صبر');
-    return;
-  }
-
-  if (CFG.leverage >= 15 && sig.conf < (CFG.minConfHighLev || 55)) {
-    if (Math.random() < 0.1) log('اهرم ×' + CFG.leverage + ' نیاز conf≥' + (CFG.minConfHighLev || 55));
-    return;
-  }
-
-  const now = Date.now();
-  if (now - lastEntryAt < CFG.cooldownMs && lastSide === sig.side) return;
-
-  const price = S.last || S.mark;
-  if (!(price > 0)) { log('قیمت زنده نیست'); return; }
-
-  let levCap = Math.min(Math.max(1, CFG.leverage || 5), CFG.allowHighLev ? 100 : (CFG.maxLev || 20));
-  let slotUse = gate.slot;
-  if (levCap >= 20) slotUse = slotUse * 0.5;
-  if (levCap >= 50) slotUse = slotUse * 0.5;
-
-  // 🆕 v4: استفاده از مدیریت ریسک داینامیک
-  const risk = calcRiskAdjustedQty(price, levCap, slotUse);
-  const qty = risk.qty;
-  levCap = risk.lev;
-
-  if (!(qty > 0)) { log('حجم صفر'); return; }
-
-  const { tp, sl, liq } = calcTPSL(price, sig.side, levCap);
-
-  log((sig.side === 'BUY' ? '🟢 LONG' : '🔴 SHORT') +
-    ' conf=' + Math.round(sig.conf) +
-    ' qty=' + qty +
-    ' @' + fmt(price) +
-    ' TP=' + tp + ' SL=' + sl +
-    ' · ×' + levCap +
-    ' · slot=' + fmt(gate.slot, 1) +
-    ' · ' + (S.mode === 'live' ? 'LIVE' : 'DEMO'));
-
-  try {
-    if (S.mode === 'live') {
-      try {
-        const { placeOrder: tdPlace } = await import('../api/tabdeal-order.js');
-        const res = await tdPlace({ symbol: S.symbol, side: sig.side, type: 'MARKET', qty, reduceOnly: false });
-        const fillPx = parseFloat(res?.avgPrice || res?.price || price) || price;
-        const fillQty = parseFloat(res?.executedQty || qty) || qty;
-        await doFill({
-          id: res?.orderId || ('AT' + Date.now()),
-          symbol: S.symbol, side: sig.side, type: 'MARKET',
-          price: fillPx, qty: fillQty, leverage: levCap, tp, sl,
-          status: 'FILLED', time: Date.now(), auto: true
-        });
-        await doAttachTPSL(S.symbol, tp, sl, sig.side, fillQty);
-        log('Live OK');
-      } catch (eLive) {
-        log('Live خطا: ' + (eLive.message || eLive));
-        toast('AUTO Live: ' + (eLive.message || eLive), 'er');
-        return;
-      }
-    } else {
-      await doFill({
-        id: 'AT' + Date.now(),
-        symbol: S.symbol, side: sig.side, type: 'MARKET',
-        price, qty, leverage: levCap, tp, sl,
-        status: 'FILLED', time: Date.now(), auto: true
-      });
-      await doAttachTPSL(S.symbol, tp, sl, sig.side, qty);
-      log('Demo باز شد');
-    }
-    lastEntryAt = now;
-    lastSide = sig.side;
-    if (typeof window.renderAll === 'function') window.renderAll();
-    toast('AUTO ' + sig.side + ' · ' + Math.round(sig.conf) + '%', 'ok');
-  } catch (e) {
-    log('خطا: ' + (e.message || e));
-  }
-}
-
-export function startAutoTrade() {
-  readForm();
-  if (running) return;
-  running = true;
-  log('▶ شروع · ' + (S.mode === 'live' ? 'لایو' : 'دمو') +
-    ' · budget=' + (CFG.budget || 'آزاد') +
-    ' · %' + CFG.balPct +
-    ' · ×' + CFG.leverage +
-    ' · ' + (CFG.style === 'long' ? 'بلندمدت' : 'کوتاه‌مدت'), true);
-  toast('ترید اتومات شروع شد', 'ok');
-  refreshPanelUI();
-  tryEnter();
-  timer = setInterval(tryEnter, CFG.intervalMs);
-}
-
-export function stopAutoTrade() {
-  running = false;
-  if (timer) { clearInterval(timer); timer = null; }
-  log('⏹ توقف', true);
-  toast('ترید اتومات متوقف شد', 'ok');
-  refreshPanelUI();
-}
-
-export function toggleAutoTrade() {
-  if (running) stopAutoTrade();
-  else startAutoTrade();
-}
-
-export function resetAutoStats() {
-  learn = {
-    wins: 0, losses: 0, pnl: 0, trades: 0,
-    sideBias: 0, confBoost: 0,
-    sumWin: 0, sumLoss: 0, best: 0, worst: 0,
-    dayKey: '', dayPnl: 0, history: []
-  };
-  consecutiveLosses = 0;
-  lastLossAt = 0;
-  try { localStorage.removeItem('at_learn_v1'); } catch (e) {}
-  saveLearn();
-  refreshPanelUI();
-  log('آمار سود/زیان و آموزش صفر شد', true);
-  toast('آمار AUTO صفر شد', 'ok');
-}
-
-export function resetAutoWallet() {
-  if (!confirm('موجودی دمو ۱۰٬۰۰۰ شود، پوزیشن‌ها بسته و آمار AUTO صفر شود؟')) return;
-  try { if (typeof window.stopAutoTrade === 'function') window.stopAutoTrade(); } catch (e) {}
-  try {
-    if (S.mode === 'live') {
-      toast('در لایو موجودی از صرافی است — فقط آمار صفر شد', 'er');
-      resetAutoStats();
-      return;
-    }
-  } catch (e) {}
-  S.wallet = 10000;
-  S.positions = [];
-  S.orders = [];
-  S.history = [];
-  S.tpsl = [];
-  S.selectedPos = null;
-  try {
-    localStorage.removeItem('td_demo_state_v1');
-    localStorage.removeItem('at_learn_v1');
-  } catch (e) {}
-  try {
-    if (typeof window.saveDemoWallet === 'function') window.saveDemoWallet(10000);
-  } catch (e) {
-    try {
-      import('../core/utils.js').then(m => m.saveDemoWallet && m.saveDemoWallet(10000));
-    } catch (e2) {}
-  }
-  resetAutoStats();
-  try { if (typeof window.renderAll === 'function') window.renderAll(); } catch (e) {}
-  refreshPanelUI();
-  log('موجودی دمو ۱۰٬۰۰۰ · پوزیشن‌ها پاک · آمار صفر', true);
-  toast('ریست AUTO کامل · موجودی 10,000', 'ok');
-}
-
-export function minimizeAutoTradePanel() {
-  const panel = document.getElementById('autoTradePanel');
-  if (panel) {
-    panel.style.display = 'none';
-    panel.style.visibility = 'hidden';
-  }
-  minimized = true;
-  updateHeaderBtn();
-  toast('AUTO کوچک شد — برای بازگشت دوباره AUTO را بزن', 'ok');
-}
-
-export function openAutoTradePanel() {
-  console.log('[AUTO] open panel · v4.1-user');
-  let panel = document.getElementById('autoTradePanel');
-  if (panel && !panel.dataset.v1071) {
-    panel.remove();
-    panel = null;
-  }
-  if (panel && minimized) {
-    Object.assign(panel.style, {
-      display: 'flex', visibility: 'visible', opacity: '1', zIndex: '2147483646'
-    });
-    minimized = false;
-    updateHeaderBtn();
-    refreshPanelUI();
-    return;
-  }
-  if (!panel) {
-    let savedCfg = {};
-    try { savedCfg = JSON.parse(localStorage.getItem(AT_CFG_KEY) || '{}'); } catch(e) {}
-    const savedLev = savedCfg.leverage || 10;
-
-    const levOpts = [1, 2, 3, 5, 10, 15, 20, 25, 50, 75, 100]
-      .map(n => {
-        const danger = n > 20 ? ' ⚠' : '';
-        return '<option value="' + n + '"' + (n === savedLev ? ' selected' : '') + '>' +
-          '×' + n + danger + (n > 20 ? ' پرریسک' : '') + '</option>';
-      }).join('');
-
-    panel = document.createElement('div');
-    panel.id = 'autoTradePanel';
-    panel.className = 'at-panel';
-    panel.innerHTML = `
-      <div style="display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid #243044;background:#121a28;position:sticky;top:0;z-index:2">
-        <b style="font-size:15px">🤖 ترید اتومات</b>
-        <span id="atMode" style="font-size:12px;font-weight:800;padding:3px 10px;border-radius:999px;background:#5c4a1a;color:#ffd666">دمو</span>
-        <button type="button" id="atMinBtn" title="کوچک کردن" style="margin-right:auto;background:#3a4555;color:#fff;border:0;border-radius:6px;padding:4px 12px;cursor:pointer;font-weight:800">−</button>
-        <button type="button" id="atCloseBtn" style="background:#333;color:#fff;border:0;border-radius:6px;padding:4px 10px;cursor:pointer">✕</button>
-      </div>
-      <div style="padding:12px 14px 16px;display:flex;flex-direction:column;gap:9px">
-        <div style="display:flex;justify-content:space-between;font-size:13px"><span>موجودی آزاد</span><b id="atBal">—</b></div>
-        <div style="display:flex;justify-content:space-between;font-size:13px"><span>سود/زیان کل</span><b id="atPnL">—</b></div>
-        <div style="display:flex;justify-content:space-between;font-size:13px"><span>آموزش</span><b id="atLearn">—</b></div>
-        <div style="display:flex;justify-content:space-between;font-size:13px"><span>وضعیت</span><b id="atStatus">متوقف</b></div>
-        <div style="display:flex;justify-content:space-between;font-size:13px"><span>سیگنال الان</span><b id="atSigNow">—</b></div>
-        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#9ab">بودجه AUTO (USDT) — خالی = کل آزاد
-          <input type="number" id="atBudget" min="0" step="10" value="${savedCfg.budget != null ? savedCfg.budget : ''}" placeholder="مثلاً 500" style="background:#0a1018;border:1px solid #2a3a50;color:#e8eef7;border-radius:8px;padding:8px 10px;font-size:14px">
-        </label>
-        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#9ab">درصد هر معامله از بودجه
-          <input type="number" id="atBalPct" min="5" max="100" step="5" value="${savedCfg.balPct != null ? savedCfg.balPct : 15}" style="background:#0a1018;border:1px solid #2a3a50;color:#e8eef7;border-radius:8px;padding:8px 10px;font-size:14px">
-        </label>
-        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#9ab">حداقل اطمینان %
-          <input type="number" id="atMinConf" min="1" max="99" step="1" value="${savedCfg.minConf != null ? savedCfg.minConf : 55}" style="background:#0a1018;border:1px solid #2a3a50;color:#e8eef7;border-radius:8px;padding:8px 10px;font-size:14px">
-        </label>
-        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#9ab">سقف پوزیشن (آزاد)
-          <input type="number" id="atMaxPos" min="1" max="50" step="1" value="${savedCfg.maxPos != null ? savedCfg.maxPos : 2}" style="background:#0a1018;border:1px solid #2a3a50;color:#e8eef7;border-radius:8px;padding:8px 10px;font-size:14px">
-        </label>
-        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#9ab">R:R
-          <input type="number" id="atRR" min="0.5" max="10" step="0.1" value="${savedCfg.rr != null ? savedCfg.rr : 2}" style="background:#0a1018;border:1px solid #2a3a50;color:#e8eef7;border-radius:8px;padding:8px 10px;font-size:14px">
-        </label>
-        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#9ab">اهرم ×1…×100
-          <select id="atLeverage" style="background:#0a1018;border:1px solid #2a3a50;color:#e8eef7;border-radius:8px;padding:8px 10px;font-size:14px">${levOpts}</select>
-        </label>
-        <div style="font-size:12px;color:#9ab">
-          <div style="margin-bottom:6px">مدت · <b id="atStyleLabel" style="color:#cde">کوتاه‌مدت</b></div>
-          <div style="display:flex;gap:8px">
-            <label style="flex:1;text-align:center;padding:10px;border:1px solid #2a3a50;border-radius:8px;cursor:pointer;background:#0a1018">
-              <input type="radio" name="atStyle" id="atStyleShort" value="short" ${savedCfg.style !== 'long' ? 'checked' : ''}> کوتاه‌مدت
-            </label>
-            <label style="flex:1;text-align:center;padding:10px;border:1px solid #2a3a50;border-radius:8px;cursor:pointer;background:#0a1018">
-              <input type="radio" name="atStyle" id="atStyleLong" value="long" ${savedCfg.style === 'long' ? 'checked' : ''}> بلندمدت
-            </label>
-          </div>
-        </div>
-        <label style="font-size:12px;display:flex;gap:8px;align-items:center"><input type="checkbox" id="atOnlyStrong" ${savedCfg.onlyStrong ? 'checked' : ''}> فقط STRONG</label>
-        <p style="font-size:11px;color:#7dffa6;line-height:1.5;margin:0">✅ v4: حجم و اهرم بر اساس نوسان بازار (ATR) تنظیم می‌شود.</p>
-        <p style="font-size:11px;color:#ffab91;line-height:1.5;margin:0">⚠ اهرم بالای ۲۰× خطر لیکویید دارد.</p>
-        <div style="display:flex;gap:8px">
-          <button type="button" id="atResetStats" style="flex:1;background:#3a4555;color:#fff;font-weight:700;padding:10px;border-radius:8px;border:none;cursor:pointer;font-size:12px">ریست آمار PnL</button>
-          <button type="button" id="atResetWallet" style="flex:1;background:#5c3a1a;color:#ffd666;font-weight:700;padding:10px;border-radius:8px;border:none;cursor:pointer;font-size:12px">ریست موجودی ۱۰K</button>
-        </div>
-        <button type="button" id="atRunBtn" style="flex:1;background:#1b5e20;color:#fff;font-weight:800;padding:12px;border-radius:8px;border:none;cursor:pointer;font-size:15px">▶ اجرا</button>
-        <div id="atLog" style="max-height:140px;overflow:auto;background:#080c12;border-radius:8px;padding:8px;font-size:11px;color:#9ab;font-family:ui-monospace,monospace"></div>
-      </div>`;
-    document.body.appendChild(panel);
-    panel.dataset.v1071 = '1';
-    panel._formReady = true;
-
-    panel.querySelector('#atCloseBtn').onclick = () => closeAutoTradePanel();
-    panel.querySelector('#atMinBtn').onclick = () => minimizeAutoTradePanel();
-    panel.querySelector('#atRunBtn').onclick = () => toggleAutoTrade();
-    const rs = panel.querySelector('#atResetStats');
-    if (rs) rs.onclick = () => resetAutoStats();
-    const rw = panel.querySelector('#atResetWallet');
-    if (rw) rw.onclick = () => resetAutoWallet();
-    panel.querySelectorAll('input[name="atStyle"]').forEach(r => {
-      r.onchange = () => { applyStyleProfile(r.value); refreshPanelUI(); log('سبک: ' + (r.value === 'long' ? 'بلندمدت' : 'کوتاه‌مدت'), true); saveCfg(); };
-    });
-    const levSel = panel.querySelector('#atLeverage');
-    if (levSel) levSel.onchange = () => {
-      let lv = parseInt(levSel.value, 10) || 5;
-      CFG.leverage = lv;
-      if (lv > 20) {
-        CFG.allowHighLev = true;
-        toast('⚠ اهرم ×' + lv + ' خطر لیکویید', 'er');
-        log('⚠ اهرم پرریسک ×' + lv, true);
-      } else {
-        CFG.allowHighLev = false;
-        log('اهرم ×' + lv, true);
-      }
-      saveCfg();
-    };
-    
-    function bindField(id, apply) {
-      const el = panel.querySelector('#' + id);
-      if (!el) return;
-      el.disabled = false;
-      el.readOnly = false;
-      el.removeAttribute('disabled');
-      el.removeAttribute('readonly');
-      el.style.pointerEvents = 'auto';
-      el.style.opacity = '1';
-      
-      const save = () => {
-        apply(el);
-        saveCfg();
-      };
-      
-      el.addEventListener('input', save);
-      el.addEventListener('change', save);
-    }
-    
-    bindField('atBudget', el => {
-      const v = parseFloat(el.value);
-      CFG.budget = (!isNaN(v) && v > 0) ? v : 0;
-    });
-    bindField('atBalPct', el => {
-      const v = parseFloat(el.value);
-      if (!isNaN(v) && v > 0 && v <= 100) CFG.balPct = v;
-    });
-    bindField('atMinConf', el => {
-      const v = parseFloat(el.value);
-      if (!isNaN(v) && v >= 1 && v <= 99) CFG.minConf = v;
-    });
-    bindField('atMaxPos', el => {
-      const v = parseInt(el.value, 10);
-      if (!isNaN(v) && v >= 1 && v <= 50) CFG.maxPos = v;
-    });
-    bindField('atRR', el => {
-      const v = parseFloat(el.value);
-      if (!isNaN(v) && v >= 0.5 && v <= 10) CFG.rr = v;
-    });
-  }
-
-  Object.assign(panel.style, {
-    display: 'flex', flexDirection: 'column', position: 'fixed',
-    top: '60px', left: '50%', transform: 'translateX(-50%)',
-    width: 'min(440px, 96vw)', maxHeight: '82vh', overflow: 'auto',
-    background: '#0e1520', border: '1px solid #3a5a80', borderRadius: '12px',
-    boxShadow: '0 16px 48px rgba(0,0,0,.7)', zIndex: '2147483646',
-    color: '#e8eef7', visibility: 'visible', opacity: '1', pointerEvents: 'auto'
-  });
-  minimized = false;
-  refreshPanelUI();
-}
-
-export function closeAutoTradePanel() {
-  const panel = document.getElementById('autoTradePanel');
-  if (panel) {
-    panel.style.display = 'none';
-    panel.style.visibility = 'hidden';
-  }
-  minimized = false;
-  updateHeaderBtn();
-}
-
-function updateHeaderBtn() {
-  const b = document.getElementById('btnAutoTrade');
-  if (!b) return;
-  b.classList.toggle('on', running);
-  if (minimized && running) {
-    b.style.animation = 'atBlink 1s infinite';
-    b.style.background = '#b71c1c';
-    b.style.color = '#fff';
-  } else if (running) {
-    b.style.animation = '';
-    b.style.background = '#1b5e20';
-    b.style.color = '#fff';
-  } else if (minimized) {
-    b.style.animation = 'atBlink 1s infinite';
-    b.style.background = '#b71c1c';
-    b.style.color = '#fff';
-  } else {
-    b.style.animation = '';
-    b.style.background = '';
-    b.style.color = '';
-  }
-}
-
-(function injectBlink() {
-  if (document.getElementById('atBlinkStyle')) return;
-  const s = document.createElement('style');
-  s.id = 'atBlinkStyle';
-  s.textContent = '@keyframes atBlink{0%,100%{opacity:1;box-shadow:0 0 0 0 #f4433688}50%{opacity:.55;box-shadow:0 0 12px 2px #f44336}}';
-  document.head.appendChild(s);
-})();
-
-function bindWindow() {
-  window.openAutoTradePanel = openAutoTradePanel;
-  window.closeAutoTradePanel = closeAutoTradePanel;
-  window.minimizeAutoTradePanel = minimizeAutoTradePanel;
-  window.startAutoTrade = startAutoTrade;
-  window.stopAutoTrade = stopAutoTrade;
-  window.toggleAutoTrade = toggleAutoTrade;
-  window.onAutoTradeClosed = onAutoTradeClosed;
-  window.resetAutoLearn = resetAutoLearn;
-  window.resetAutoStats = resetAutoStats;
-  window.resetAutoWallet = resetAutoWallet;
-  window.__autoTraderReady = true;
-  window.__autoTraderVersion = 'v4.1-user';
-}
-bindWindow();
-
-function bindHeaderBtn() {
-  const b = document.getElementById('btnAutoTrade');
-  if (!b) return;
-  b.onclick = function (e) {
-    e.preventDefault();
-    openAutoTradePanel();
-  };
-}
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindHeaderBtn);
-else bindHeaderBtn();
-setTimeout(bindHeaderBtn, 500);
-setTimeout(bindHeaderBtn, 2000);
-
-try { loadCfg(); } catch (e) {}
-console.log('[AUTO] module loaded · v4.1-user · minConf از فرم شما · openAutoTradePanel ready');
-export default { openAutoTradePanel, startAutoTrade, stopAutoTrade };
-
-
-================================================================================
-FILE: js\bots\signal-watch.js
-SIZE: 9629
-SHA256: 2659066F76AF0988E8C28FBED8FEB98564EE6F1DCE231E0C40C522CC634ADA32
-================================================================================
-/**
- * js/bots/signal-watch.js
- * Tabdeal Pro Terminal — هشدار تغییر سیگنال
- */
-
-import { S } from '../core/state.js';
-import { toast } from '../core/utils.js';
-
-// ═══════════════════════════════════════════
-// ─── State Watch ───
-// ═══════════════════════════════════════════
-const SIGWATCH = {
-  lastDir: null,          // 'up' | 'dn' | 'neutral'
-  pendingDir: null,
-  pendingSince: 0,
-  countdownTimer: null,
-  intervalTimer: null,
-  endsAt: 0,
-  armed: false,
-  testMode: false,        // ⭐ حالت تست
-  WARN_MS: 2 * 60 * 1000, // ۲ دقیقه
-  STABLE_MS: 25 * 1000,   // ۲۵ ثانیه پایداری
-  POLL_MS: 12000           // هر ۴ ثانیه چک
-};
-
-// ═══════════════════════════════════════════
-// ─── محاسبه سیگنال از کندل‌ها ───
-// ═══════════════════════════════════════════
-function sigDirFromCandles() {
-  try {
-    const data = S.candles;
-    if (!data || data.length < 60) return null;
-
-    const closes = data.map(c => c.close);
-    const n = closes.length;
-
-    // ─── Slope از ۲۰ کندل آخر ───
-    const win = Math.min(20, n);
-    const s = closes.slice(-win);
-    let sx = 0, sy = 0, sxy = 0, sx2 = 0;
-    for (let i = 0; i < win; i++) {
-      sx += i; sy += s[i]; sxy += i * s[i]; sx2 += i * i;
-    }
-    const den = win * sx2 - sx * sx || 1;
-    const slope = (win * sxy - sx * sy) / den;
-    const slopePct = slope / closes[n - 1];
-
-    // ─── EMA 21 ───
-    const k21 = 2 / 22;
-    let e21 = closes[0];
-    for (let i = 1; i < n; i++) e21 = closes[i] * k21 + e21 * (1 - k21);
-
-    // ─── EMA 55 ───
-    const k55 = 2 / 56;
-    let e55 = closes[0];
-    for (let i = 1; i < n; i++) e55 = closes[i] * k55 + e55 * (1 - k55);
-
-    // ─── RSI 14 ───
-    let ag = 0, al = 0;
-    for (let i = n - 14; i < n; i++) {
-      const ch = closes[i] - closes[i - 1];
-      if (ch > 0) ag += ch;
-      else al -= ch;
-    }
-    ag /= 14; al /= 14;
-    const rs = al === 0 ? 100 : ag / al;
-    const rsi = 100 - 100 / (1 + rs);
-
-    // ─── ترکیب سیگنال ───
-    let score = 0;
-    score += slopePct > 0.0005 ? 1 : slopePct < -0.0005 ? -1 : 0;
-    score += closes[n - 1] > e21 ? 1 : -1;
-    score += e21 > e55 ? 1 : -1;
-    score += rsi > 55 ? 1 : rsi < 45 ? -1 : 0;
-
-    if (score >= 2) return 'up';
-    if (score <= -2) return 'dn';
-    return 'neutral';
-  } catch (e) {
-    console.warn('sigDirFromCandles', e);
-    return null;
-  }
-}
-
-// ═══════════════════════════════════════════
-// ─── نمایش هشدار ───
-// ═══════════════════════════════════════════
-function showSigAlert(from, to, msLeft) {
-  const el = document.getElementById('sigAlert');
-  if (!el) return;
-
-  el.classList.add('show');
-  el.classList.remove('flip-up', 'flip-dn');
-
-  if (to === 'up') el.classList.add('flip-up');
-  if (to === 'dn') el.classList.add('flip-dn');
-
-  const label = { up: 'صعودی ▲', dn: 'نزولی ▼', neutral: 'خنثی' }[to] || to;
-  const fromL = { up: 'صعودی ▲', dn: 'نزولی ▼', neutral: 'خنثی' }[from] || from;
-
-  const title = document.getElementById('sigAlertTitle');
-  const body = document.getElementById('sigAlertBody');
-  const cd = document.getElementById('sigAlertCD');
-
-  if (title) title.textContent = '⚠ سیگنال در حال تغییر';
-  if (body) body.textContent = fromL + '  →  ' + label;
-
-  const s = Math.max(0, Math.ceil(msLeft / 1000));
-  const mm = String(Math.floor(s / 60)).padStart(2, '0');
-  const ss = String(s % 60).padStart(2, '0');
-  if (cd) cd.textContent = mm + ':' + ss;
-}
-
-function hideSigAlert() {
-  const el = document.getElementById('sigAlert');
-  if (el) el.classList.remove('show');
-
-  if (SIGWATCH.countdownTimer) {
-    clearInterval(SIGWATCH.countdownTimer);
-    SIGWATCH.countdownTimer = null;
-  }
-
-  SIGWATCH.armed = false;
-  SIGWATCH.pendingDir = null;
-}
-
-// ═══════════════════════════════════════════
-// ─── شروع شمارش معکوس ───
-// ═══════════════════════════════════════════
-function startSigCountdown(from, to) {
-  if (SIGWATCH.armed && SIGWATCH.pendingDir === to) return;
-
-  SIGWATCH.armed = true;
-  SIGWATCH.pendingDir = to;
-  SIGWATCH.endsAt = Date.now() + SIGWATCH.WARN_MS;
-
-  if (SIGWATCH.countdownTimer) clearInterval(SIGWATCH.countdownTimer);
-
-  const dirLabel = to === 'up' ? 'صعودی' : to === 'dn' ? 'نزولی' : 'خنثی';
-  toast('⚠ اخطار: سیگنال ممکن است به ' + dirLabel + ' تغییر کند');
-
-  showSigAlert(from, to, SIGWATCH.WARN_MS);
-
-  SIGWATCH.countdownTimer = setInterval(() => {
-    const left = SIGWATCH.endsAt - Date.now();
-
-    // ─── زمان تموم شد → تایید تغییر ───
-    if (left <= 0) {
-      SIGWATCH.lastDir = to;
-      SIGWATCH.testMode = false;
-      hideSigAlert();
-
-      const finalLabel = to === 'up' ? 'صعودی ▲' : to === 'dn' ? 'نزولی ▼' : 'خنثی';
-      toast('🔔 سیگنال تغییر کرد: ' + finalLabel, to === 'up' ? 'ok' : 'er');
-      return;
-    }
-
-    // ─── چک برگشت فقط در حالت واقعی (نه تست) ───
-    if (!SIGWATCH.testMode) {
-      const now = sigDirFromCandles();
-      if (now && now !== to && now === from) {
-        hideSigAlert();
-        toast('تغییر سیگنال لغو شد');
-        return;
-      }
-    }
-
-    showSigAlert(from, to, left);
-  }, 500);
-}
-
-// ═══════════════════════════════════════════
-// ─── پولینگ ───
-// ═══════════════════════════════════════════
-function pollSignalWatch() {
-  if (!S.candles || S.candles.length < 60) return;
-  if (SIGWATCH.testMode) return;  // در حالت تست، پولینگ نکن
-
-  const d = sigDirFromCandles();
-  if (!d) return;
-
-  // ─── اولین اجرا → فقط ثبت ───
-  if (SIGWATCH.lastDir === null) {
-    SIGWATCH.lastDir = d;
-    return;
-  }
-
-  // ─── همون جهت → نرمال ───
-  if (d === SIGWATCH.lastDir) {
-    if (!SIGWATCH.armed) SIGWATCH.pendingDir = null;
-    return;
-  }
-
-  // ─── neutral رو نادیده بگیر ───
-  if (d === 'neutral') return;
-
-  // ─── از neutral → جهت جدید ───
-  if (SIGWATCH.lastDir === 'neutral') {
-    SIGWATCH.lastDir = d;
-    return;
-  }
-
-  // ─── جهت مخالف شناسایی شد ───
-  if (SIGWATCH.pendingDir !== d) {
-    SIGWATCH.pendingDir = d;
-    SIGWATCH.pendingSince = Date.now();
-    return;
-  }
-
-  // ─── همون جهت pending برای مدت کافی → شروع شمارش ───
-  if (!SIGWATCH.armed && Date.now() - SIGWATCH.pendingSince >= SIGWATCH.STABLE_MS) {
-    startSigCountdown(SIGWATCH.lastDir, d);
-  }
-}
-
-// ═══════════════════════════════════════════
-// ─── شروع / توقف ───
-// ═══════════════════════════════════════════
-export function startSignalWatch() {
-  if (SIGWATCH.intervalTimer) clearInterval(SIGWATCH.intervalTimer);
-  SIGWATCH.intervalTimer = setInterval(pollSignalWatch, SIGWATCH.POLL_MS);
-  console.log('📡 Signal Watch started (poll every ' + (SIGWATCH.POLL_MS / 1000) + 's)');
-}
-
-export function stopSignalWatch() {
-  if (SIGWATCH.intervalTimer) {
-    clearInterval(SIGWATCH.intervalTimer);
-    SIGWATCH.intervalTimer = null;
-  }
-  if (SIGWATCH.countdownTimer) {
-    clearInterval(SIGWATCH.countdownTimer);
-    SIGWATCH.countdownTimer = null;
-  }
-  hideSigAlert();
-}
-
-// ═══════════════════════════════════════════
-// ─── تست سریع ───
-// ═══════════════════════════════════════════
-export function testSigAlert() {
-  const current = sigDirFromCandles() || 'up';
-  const opposite = current === 'up' ? 'dn' : current === 'dn' ? 'up' : 'up';
-
-  // ⭐ فعال کردن حالت تست (بدون چک برگشت + بدون پولینگ)
-  SIGWATCH.testMode = true;
-  SIGWATCH.lastDir = current;
-  SIGWATCH.pendingDir = opposite;
-
-  startSigCountdown(current, opposite);
-  console.log('🧪 Test Signal Alert started (testMode = true, no cancel check)');
-}
-
-// ═══════════════════════════════════════════
-// ─── تزریق به window ───
-// ═══════════════════════════════════════════
-Object.assign(window, {
-  startSignalWatch,
-  stopSignalWatch,
-  testSigAlert
-});
-
-
-================================================================================
-FILE: js\bots\strong-signal-bot.js
-SIZE: 3468
-SHA256: C4D495778C42630B7D139457283021766CB4361B81B3D162DF4C569CA8D748E8
-================================================================================
-/**
- * strong-signal-bot.js — وقتی سیگنال قوی است روی چارت هشدار می‌دهد
- */
-import { S } from '../core/state.js';
-import { toast } from '../core/utils.js';
-
-export const StrongBot = {
-  lastKey: '',
-  lastAt: 0,
-  enabled: true
-};
-
-function banner(msg, bull) {
-  let el = document.getElementById('strongSigBanner');
-  if (!el) {
-    el = document.createElement('div');
-    el.id = 'strongSigBanner';
-    el.style.cssText = 'position:fixed;top:56px;left:50%;transform:translateX(-50%);z-index:9999;' +
-      'padding:10px 18px;border-radius:10px;font-weight:800;font-size:14px;direction:rtl;' +
-      'box-shadow:0 6px 24px rgba(0,0,0,.45);cursor:pointer;max-width:90vw;';
-    el.onclick = function () {
-      el.style.display = 'none';
-      try {
-        if (typeof window.openFocusChart === 'function') window.openFocusChart();
-      } catch (e) {}
-    };
-    document.body.appendChild(el);
-  }
-  el.style.background = bull
-    ? 'linear-gradient(90deg,#0d5c4a,#1b8a7f)'
-    : 'linear-gradient(90deg,#7a1f1f,#c62828)';
-  el.style.color = '#fff';
-  el.textContent = msg + '  ·  کلیک = باز کردن چارت';
-  el.style.display = 'block';
-  clearTimeout(el._t);
-  el._t = setTimeout(function () { el.style.display = 'none'; }, 12000);
-}
-
-/**
- * از labSignal / unified فراخوانی شود
- */
-export function onLabSignalUpdate(sig) {
-  if (!StrongBot.enabled || !sig) return;
-  const b = sig.bookt || (sig.unified && sig.unified.bookt) || null;
-  const decision = (b && b.decision) || '';
-  const isStrong = decision === 'STRONG_LONG' || decision === 'STRONG_SHORT'
-    || sig.state === 'STRONG_BUY' || sig.state === 'STRONG_SELL'
-    || (sig.confidence >= 72 && (sig.signal === 'BUY' || sig.signal === 'SELL') && sig.state !== 'NO_TRADE');
-  if (!isStrong) return;
-
-  const bull = decision === 'STRONG_LONG' || sig.signal === 'BUY';
-  const key = (S.symbol || '') + '|' + (S.tf || '') + '|' + decision + '|' + (bull ? 'U' : 'D');
-  const now = Date.now();
-  if (key === StrongBot.lastKey && now - StrongBot.lastAt < 90000) return;
-  StrongBot.lastKey = key;
-  StrongBot.lastAt = now;
-
-  const conf = sig.confidence != null ? sig.confidence : (b && b.confidence) || 70;
-  const pat = (b && b.pattern) ? (' · ' + b.pattern) : '';
-  const msg = bull
-    ? ('🚀 سیگنال قوی صعودی · کیفیت ' + conf + '%' + pat + ' · به چارت نگاه کن')
-    : ('🔻 سیگنال قوی نزولی · کیفیت ' + conf + '%' + pat + ' · به چارت نگاه کن');
-
-  banner(msg, bull);
-  try { toast(msg, bull ? 'ok' : 'err'); } catch (e) {}
-
-  // مارکر روی چارت اصلی اگر ممکن باشد
-  try {
-    if (S.series && S.candles && S.candles.length) {
-      const t = S.candles[S.candles.length - 1].time;
-      const markers = (S._strongMarkers || []).filter(m => m.time !== t);
-      markers.push({
-        time: t,
-        position: bull ? 'belowBar' : 'aboveBar',
-        color: bull ? '#26a69a' : '#ef5350',
-        shape: bull ? 'arrowUp' : 'arrowDown',
-        text: bull ? ('صعود ' + conf + '%') : ('نزول ' + conf + '%')
-      });
-      if (markers.length > 8) markers.splice(0, markers.length - 8);
-      S._strongMarkers = markers;
-      S.series.setMarkers(markers);
-    }
-  } catch (e) {}
-}
-
-if (typeof window !== 'undefined') {
-  window.onLabSignalUpdate = onLabSignalUpdate;
-  window.StrongBot = StrongBot;
-}
-
-export default { onLabSignalUpdate, StrongBot };
-
-
-
-================================================================================
-FILE: js\bots\vol-radar.js
-SIZE: 9935
-SHA256: A829ACB2586627CB6458FB0D969032B9AED7CBCA321AF3E009116DC3D3D70B93
-================================================================================
-/**
- * js/bots/vol-radar.js
- * Tabdeal Pro Terminal — رادار نوسان بازار
- */
-
-import { S } from '../core/state.js';
-import { fetchJson, fmt, toast } from '../core/utils.js';
-import { FUT_SYMS, SPOT_SYMS } from '../config/symbols.js';
-
-const VOL = {
-  timer: null,
-  data: [],
-  selected: null,
-  threshold: 1.5,
-  intervalMs: (typeof window !== "undefined" && window.__TABDEAL_PERF && window.__TABDEAL_PERF.VOL_MS) || 60000
-};
-
-// ─── دریافت ticker همه نمادها ───
-async function volFetchTickers() {
-  const urls = [
-    'https://fapi.binance.com/fapi/v1/ticker/24hr',
-    'https://data-api.binance.vision/api/v3/ticker/24hr',
-    'https://api.binance.com/api/v3/ticker/24hr',
-    'https://api.binance.us/api/v3/ticker/24hr',
-    'http://127.0.0.1:8787/https://fapi.binance.com/fapi/v1/ticker/24hr'
-  ];
-
-  for (const u of urls) {
-    try {
-      const d = await fetchJson(u, 12000);
-      if (Array.isArray(d) && d.length) return d;
-    } catch (e) {}
-  }
-  return [];
-}
-
-// ⭐ helper برای آپدیت لامپ دکمه‌ی گرد — چشمک سبز/قرمز بر اساس جهت نوسان
-function updateRadarBtnLamp(hasHot, dir, alive) {
-  const lamp = document.getElementById('volRadarLamp');
-  if (!lamp) return;
-  lamp.classList.remove('blink-up', 'blink-dn', 'alive');
-  // سبز = رادار آنلاین/اسکن موفق (کاربر سبز می‌خواهد)
-  // چشمک فقط شدت داغ بودن — نه قرمز برای «خراب»
-  if (alive || hasHot) {
-    lamp.style.background = '#26a69a';
-    lamp.style.boxShadow = '0 0 12px #26a69a';
-    if (hasHot) lamp.classList.add('blink-up');
-    else lamp.classList.add('alive');
-  } else {
-    lamp.style.background = 'var(--tx3)';
-    lamp.style.boxShadow = 'none';
-  }
-}
-
-// ─── اسکن ───
-export async function volScanNow() {
-  const lamp = document.getElementById('volLamp');
-  const badge = document.getElementById('volBadge');
-  const meta = document.getElementById('volMeta');
-  const sel = document.getElementById('volSelect');
-
-  if (badge) {
-    badge.textContent = 'اسکن…';
-    badge.className = 'vr-badge';
-  }
-
-  try {
-    const raw = await volFetchTickers();
-    const configured = FUT_SYMS.concat(SPOT_SYMS);
-    const available = Array.isArray(window.__TABDEAL_AVAILABLE_SYMBOLS)
-      ? window.__TABDEAL_AVAILABLE_SYMBOLS : configured;
-    const allow = new Set(available);
-
-    let rows = raw
-      .filter(t => {
-        const s = (t.symbol || '');
-        if (!s.endsWith('USDT')) return false; if (allow.size < 5) return true; return allow.has(s);
-      })
-      .map(t => {
-        const chg = parseFloat(t.priceChangePercent || t.priceChange || 0) || 0;
-        const last = parseFloat(t.lastPrice || 0) || 0;
-        const vol = parseFloat(t.quoteVolume || t.volume || 0) || 0;
-        return {
-          symbol: t.symbol,
-          chg,
-          last,
-          vol,
-          abs: Math.abs(chg)
-        };
-      })
-      .filter(x => x.last > 0)
-      .sort((a, b) => b.abs - a.abs);
-
-    if (!rows.length) {
-      rows = raw.filter(t => String(t.symbol||'').endsWith('USDT'))
-        .map(t => {
-          const chg = parseFloat(t.priceChangePercent || t.priceChange || 0) || 0;
-          const last = parseFloat(t.lastPrice || 0) || 0;
-          return { symbol: t.symbol, chg, last, vol: 0, abs: Math.abs(chg) };
-        }).filter(x => x.last > 0).sort((a,b) => b.abs - a.abs);
-    }
-    VOL.data = rows.slice(0, 40);
-    if (!(window.__volLogN = (window.__volLogN||0)+1) || window.__volLogN % 5 === 1) console.log('[VOL] rows', VOL.data.length, VOL.data[0] && VOL.data[0].symbol);
-    try { if (VOL.data.length) updateRadarBtnLamp(false, 0, true); } catch (e) {}
-
-    const hot = VOL.data.filter(x => x.abs >= VOL.threshold);
-
-    // dropdown
-    if (sel) {
-      sel.innerHTML = VOL.data.map(x => {
-        const sign = x.chg >= 0 ? '+' : '';
-        const arrow = x.chg >= 0 ? '▲' : '▼';
-        return '<option value="' + x.symbol + '">' + arrow + ' ' +
-          x.symbol.replace('USDT', '') + ' · ' + sign + x.chg.toFixed(2) + '%</option>';
-      }).join('') || '<option>داده‌ای نیست</option>';
-    }
-
-    if (hot.length) {
-      const top = hot[0];
-      const dir = top.chg >= 0 ? 1 : -1;
-
-      if (lamp) {
-        lamp.classList.remove('on', 'on-dn');
-        lamp.classList.add(dir > 0 ? 'on' : 'on-dn');
-      }
-      updateRadarBtnLamp(true, dir, true);
-
-      if (badge) {
-        badge.textContent = hot.length + ' داغ';
-        badge.className = 'vr-badge hot' + (dir < 0 ? ' hot-dn' : '');
-      }
-
-      if (meta) {
-        meta.innerHTML = '<b style="color:var(--tx)">' + top.symbol.replace('USDT', '') + '</b> نوسان قوی<br>' +
-          '<span class="' + (top.chg >= 0 ? 'up' : 'dn') + '">' +
-          (top.chg >= 0 ? '▲ +' : '▼ ') + top.chg.toFixed(2) + '% در ۲۴س</span>' +
-          ' · قیمت ' + fmt(top.last, top.last > 100 ? 2 : 6);
-      }
-
-      VOL.selected = top.symbol;
-    } else {
-      if (lamp) lamp.classList.remove('on', 'on-dn');
-      updateRadarBtnLamp(false, 0, VOL.data && VOL.data.length > 0);
-
-      if (badge) {
-        badge.textContent = 'آرام';
-        badge.className = 'vr-badge';
-      }
-      if (meta) {
-        meta.textContent = VOL.data.length
-          ? ('بیشترین: ' + VOL.data[0].symbol.replace('USDT', '') + ' ' + VOL.data[0].chg.toFixed(2) + '%')
-          : 'بازار آرام';
-      }
-    }
-
-    if (sel && VOL.data[0]) {
-      sel.style.borderColor = VOL.data[0].chg >= 0 ? 'var(--gn)' : 'var(--rd)';
-    }
-  } catch (e) {
-    if (meta) meta.textContent = 'خطا در اسکن: ' + (e.message || e);
-    if (lamp) lamp.classList.remove('on', 'on-dn');
-    updateRadarBtnLamp(false, 0, false);
-  }
-}
-
-// ─── انتخاب از dropdown ───
-export function onVolSelect() {
-  const sel = document.getElementById('volSelect');
-  if (!sel || !sel.value) return;
-
-  VOL.selected = sel.value;
-  const row = VOL.data.find(x => x.symbol === VOL.selected);
-  const meta = document.getElementById('volMeta');
-
-  if (row && meta) {
-    meta.innerHTML = '<b style="color:var(--tx)">' + row.symbol.replace('USDT', '') + '</b><br>' +
-      '<span class="' + (row.chg >= 0 ? 'up' : 'dn') + '">' +
-      (row.chg >= 0 ? '▲ +' : '▼ ') + row.chg.toFixed(2) + '%</span>' +
-      ' · نوسان: <b class="' + (row.abs >= 5 ? 'up' : row.abs >= 3 ? 'dn' : '') + '">' +
-      row.abs.toFixed(1) + '%</b>' +
-      '<div style="margin-top:4px;color:var(--ac)">کلیک = معامله ' + row.symbol.replace('USDT', '') + '</div>';
-  }
-
-  volTradeSelected();
-}
-
-// ─── معامله نماد انتخاب شده ───
-export function volTradeSelected() {
-  const sel = document.getElementById('volSelect');
-  let sym = VOL.selected || (sel && sel.value) || '';
-  sym = String(sym || '').toUpperCase().trim();
-
-  if (!sym) {
-    toast('نمادی انتخاب نشده', 'er');
-    return;
-  }
-
-  if (!sym.endsWith('USDT')) sym += 'USDT';
-  VOL.selected = sym;
-
-  const available = window.__TABDEAL_AVAILABLE_SYMBOLS;
-  if (Array.isArray(available) && available.length && !available.includes(sym)) {
-    toast('این نماد در futures تبادل در دسترس نیست', 'er');
-    return;
-  }
-
-  if (typeof FUT_SYMS !== 'undefined' && !FUT_SYMS.includes(sym)) {
-    FUT_SYMS.unshift(sym);
-  }
-  if (typeof SPOT_SYMS !== 'undefined' && !SPOT_SYMS.includes(sym)) {
-    SPOT_SYMS.unshift(sym);
-  }
-
-  S.symbol = sym;
-  const hidden = document.getElementById('symbolSelect');
-  const input = document.getElementById('symbolSearch');
-
-  if (hidden) hidden.value = sym;
-  if (input) input.value = sym;
-
-  const dd = document.getElementById('symDropdown');
-  if (dd) dd.style.display = 'none';
-
-  try { if (typeof updBtn === 'function') updBtn(); } catch (e) {}
-
-  try {
-    if (S.ws) {
-      S.ws.onclose = null;
-      S.ws.close();
-      S.ws = null;
-    }
-  } catch (e) {}
-
-  if (typeof fetchTicker === 'function') fetchTicker();
-  if (typeof loadCandles === 'function') loadCandles();
-  if (typeof renderAll === 'function') renderAll();
-
-  setTimeout(() => {
-    try {
-      if (typeof setPct === 'function') {
-        setPct(S.market === 'spot' ? 1 : 0.5);
-      }
-    } catch (e) {}
-  }, 600);
-
-  toast('نماد ' + sym.replace('USDT', '') + ' باز شد');
-}
-
-// ─── Toggle نمایش/مخفی ───
-export function toggleVolRadar() {
-  const el = document.getElementById('volRadar');
-  if (!el) return;
-
-  const isHidden = el.style.display === 'none' || !el.style.display;
-  if (isHidden) {
-    el.style.display = 'block';
-  } else {
-    el.style.display = 'none';
-  }
-}
-
-// ─── شروع ───
-export function startVolRadar() {
-  try { updateRadarBtnLamp(false, 0, true); } catch (e) {}
-  volScanNow();
-  if (VOL.timer) clearInterval(VOL.timer);
-  VOL.timer = setInterval(volScanNow, VOL.intervalMs);
-}
-
-// ─── تزریق به window ───
-Object.assign(window, {
-  volScanNow,
-  onVolSelect,
-  volTradeSelected,
-  toggleVolRadar,
-  startVolRadar
-});
-// bridge نهنگ برای چارت پیش‌بینی
+// ─── سرعت نمایش زنده + تایمر شیشه‌ای ───
+const FOCUS_SPEED_KEY = 'bitking_focus_live_speed_ms';
+let _focusLiveSpeed = 16;
+let _focusTimerId = null;
 try {
-  if (typeof window !== 'undefined') {
-    setInterval(function () {
-      try {
-        if (!window.VolRadar) return;
-        const c = (window.S && window.S.candles) || [];
-        if (c.length < 25) return;
-        const last = c[c.length - 1];
-        const v = last.v || last.volume || 0;
-        let avg = 0;
-        for (let i = c.length - 21; i < c.length - 1; i++) avg += (c[i].v || c[i].volume || 0);
-        avg /= 20;
-        if (avg > 0 && v > avg * 2.5) {
-          const bull = (last.c || last.close) >= (last.o || last.open);
-          const alert = { at: Date.now(), side: bull ? 'buy' : 'sell', score: v / avg };
-          window.VolRadar.lastAlert = alert;
-          if (window.S) window.S.whaleAlert = alert;
-        }
-      } catch (e) {}
-    }, 4000);
-  }
+  const s = localStorage.getItem(FOCUS_SPEED_KEY);
+  if (s) _focusLiveSpeed = Math.max(4, Math.min(100, parseInt(s, 10) || 16));
 } catch (e) {}
 
-
-
-================================================================================
-FILE: js\bot-stats-dashboard.js
-SIZE: 7380
-SHA256: 09138AFF77D3FA8E8C1CBDCBBE8698D4399519BB1008DE43650697E9669DE647
-================================================================================
-/**
- * js/bot-stats-dashboard.js
- * داشبورد آمار و عملکرد ربات
- */
-
-export function openStatsDashboard() {
-  // اگر مودال وجود نداره، بسازش
-  if (!document.getElementById('statsModal')) {
-    const modalHTML = `
-      <div class="modal-overlay" id="statsModal" onclick="if(event.target===this)closeStatsDashboard()">
-        <div class="modal" onclick="event.stopPropagation()" style="width:min(700px, 94vw);max-height:90vh;overflow:auto;">
-          <div class="modal-head">
-            <h2>📊 داشبورد عملکرد ربات</h2>
-            <button class="modal-close" onclick="closeStatsDashboard()">✕</button>
-          </div>
-          <div class="modal-body" style="padding:16px">
-            
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
-              <div style="background:rgba(38,166,154,0.1);border:1px solid var(--gn);border-radius:8px;padding:12px;">
-                <div style="font-size:12px;color:var(--tx2);margin-bottom:4px">سود/ضرر کل (PnL)</div>
-                <div id="statTotalPnl" style="font-size:24px;font-weight:900;color:var(--gn)">$0.00</div>
-              </div>
-              
-              <div style="background:rgba(239,83,80,0.1);border:1px solid var(--rd);border-radius:8px;padding:12px;">
-                <div style="font-size:12px;color:var(--tx2);margin-bottom:4px">تعداد معاملات بسته شده</div>
-                <div id="statTradeCount" style="font-size:24px;font-weight:900;color:var(--tx)">0</div>
-              </div>
-
-              <div style="background:rgba(255,255,255,0.05);border:1px solid var(--bd);border-radius:8px;padding:12px;">
-                <div style="font-size:12px;color:var(--tx2);margin-bottom:4px">وین ریت (Win Rate)</div>
-                <div id="statWinRate" style="font-size:24px;font-weight:900;color:var(--ac)">—%</div>
-              </div>
-
-              <div style="background:rgba(255,255,255,0.05);border:1px solid var(--bd);border-radius:8px;padding:12px;">
-                <div style="font-size:12px;color:var(--tx2);margin-bottom:4px">پوزیشن‌های باز</div>
-                <div id="statOpenPositions" style="font-size:24px;font-weight:900;color:var(--yl)">0</div>
-              </div>
-            </div>
-
-            <div style="margin-top:16px;">
-              <h3 style="font-size:13px;margin-bottom:8px;font-weight:800">آخرین معاملات</h3>
-              <table class="lab-table">
-                <thead><tr><th>زمان</th><th>نماد</th><th>جهت</th><th>قیمت ورود</th><th>PnL</th></tr></thead>
-                <tbody id="statRecentTrades">
-                  <tr><td colspan="5" style="text-align:center;opacity:0.6;">در حال بارگذاری...</td></tr>
-                </tbody>
-              </table>
-            </div>
-
-            <!-- 🆕 دکمه بستن همه پوزیشن‌ها -->
-            <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--bd);">
-              <button class="btn btn-rd" id="btnCloseAll" onclick="closeAllPositions()" 
-                style="width:100%;padding:12px;font-size:14px;font-weight:800;background:#5c1a1a;color:#ff6666;border:1px solid #ff3333;">
-                ⚠️ بستن همه پوزیشن‌ها (Close All)
-              </button>
-              <div style="font-size:11px;color:var(--tx2);margin-top:6px;text-align:center;">
-                این عملیات تمام پوزیشن‌های باز فعلی را با قیمت بازار می‌بندد.
-              </div>
-            </div>
-
-          </div>
-        </div>
-      </div>
-    `;
-    document.body.insertAdjacentHTML('beforeend', modalHTML);
-  }
-
-  document.getElementById('statsModal').classList.add('open');
-  updateStats();
+export function setFocusLiveSpeed(ms) {
+  _focusLiveSpeed = Math.max(4, Math.min(100, parseInt(ms, 10) || 16));
+  try { localStorage.setItem(FOCUS_SPEED_KEY, String(_focusLiveSpeed)); } catch (e) {}
+  console.log('[FOCUS] live speed =', _focusLiveSpeed, 'ms');
+  return _focusLiveSpeed;
 }
 
-export function closeStatsDashboard() {
-  const el = document.getElementById('statsModal');
-  if (el) el.classList.remove('open');
-}
+export function getFocusLiveSpeed() { return _focusLiveSpeed; }
 
-function updateStats() {
-  // خواندن تاریخچه از localStorage
-  const history = JSON.parse(localStorage.getItem('btc_trade_history') || '[]');
-  // خواندن پوزیشن‌های باز از state اصلی
-  const openPositions = (window.S && window.S.positions) ? window.S.positions : [];
-  
-  let totalPnl = 0;
-  let winCount = 0;
-  let tradeCount = history.length;
-
-  history.forEach(trade => {
-    if (trade.pnl) {
-      totalPnl += trade.pnl;
-      if (trade.pnl > 0) winCount++;
-    }
-  });
-
-  const winRate = tradeCount > 0 ? Math.round((winCount / tradeCount) * 100) : 0;
-
-  document.getElementById('statTotalPnl').textContent = '$' + totalPnl.toFixed(2);
-  document.getElementById('statTotalPnl').style.color = totalPnl >= 0 ? 'var(--gn)' : 'var(--rd)';
-  document.getElementById('statTradeCount').textContent = tradeCount;
-  document.getElementById('statWinRate').textContent = winRate + '%';
-  document.getElementById('statOpenPositions').textContent = openPositions.length;
-
-  // نمایش آخرین معاملات
-  const recentHTML = history.slice(-5).reverse().map(t => `
-    <tr>
-      <td>${new Date(t.ts).toLocaleTimeString('fa-IR')}</td>
-      <td>${t.symbol || 'BTCUSDT'}</td>
-      <td style="color:${t.side === 'BUY' ? 'var(--gn)' : 'var(--rd)'}">${t.side}</td>
-      <td>${t.entry ? Number(t.entry).toFixed(2) : '—'}</td>
-      <td style="color:${(t.pnl || 0) >= 0 ? 'var(--gn)' : 'var(--rd)'}">${t.pnl ? '$' + t.pnl.toFixed(2) : '—'}</td>
-    </tr>
-  `).join('') || '<tr><td colspan="5" style="text-align:center;opacity:0.6;">هنوز معامله‌ای انجام نشده</td></tr>';
-
-  document.getElementById('statRecentTrades').innerHTML = recentHTML;
-}
-
-// 🆕 تابع بستن همه پوزیشن‌ها
-export function closeAllPositions() {
-  if (!window.S || !window.S.positions || window.S.positions.length === 0) {
-    alert('هیچ پوزیشن بازی وجود ندارد!');
+function updateFocusCandleTimer() {
+  const el = document.getElementById('fcCandleTimer');
+  const glass = document.getElementById('fcCandleTimerGlass');
+  const arrow = document.getElementById('fcDirArrow');
+  const dot = document.getElementById('fcDirDot');
+  if (!el || !glass) return;
+  if (!S.candles || !S.candles.length) {
+    el.textContent = '--:--';
     return;
   }
+  const tfSec = (TF_SEC && TF_SEC[S.tf]) || 900;
+  const last = S.candles[S.candles.length - 1];
+  const t0 = Math.floor(+(last.time || last.t || 0));
+  const end = t0 + tfSec;
+  const now = Math.floor(Date.now() / 1000);
+  let rem = end - now;
+  if (rem < 0) rem = 0;
+  const m = Math.floor(rem / 60);
+  const s = rem % 60;
+  el.textContent = String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+
+  const open = +(last.open || last.o || 0);
+  const close = +(last.close || last.c || S.last || open);
+  const up = close >= open;
+  glass.classList.remove('up', 'down', 'blink', 'warning');
+  glass.classList.add(up ? 'up' : 'down', 'blink');
+  if (rem < 30) glass.classList.add('warning');
+  if (arrow) arrow.textContent = up ? '▲' : '▼';
+  if (dot) {
+    dot.style.background = up ? '#22c55e' : '#ef4444';
+    dot.style.color = up ? '#22c55e' : '#ef4444';
+  }
+}
+
+function startFocusTimer() {
+  if (_focusTimerId) clearInterval(_focusTimerId);
+  updateFocusCandleTimer();
+  _focusTimerId = setInterval(updateFocusCandleTimer, 250);
+}
+
+function stopFocusTimer() {
+  if (_focusTimerId) clearInterval(_focusTimerId);
+  _focusTimerId = null;
+}
+
+function forecastLine(data, steps = 14) {
+  if (!data || data.length < 2) return [];
+  const tail = data.slice(-Math.min(6, data.length));
+  const slope = (tail[tail.length - 1].value - tail[0].value) / Math.max(1, tail.length - 1);
+  const step = Math.max(1, Number(TF_SEC[S.tf]) || 60);
+  const last = tail[tail.length - 1];
+  const out = [{ time: last.time, value: last.value }];
+  for (let i = 1; i <= steps; i++) out.push({ time: last.time + i * step, value: last.value + i * slope });
+  return out;
+}
+
+function addFocusForecast(chart, data, color, title) {
+  const points = forecastLine(data);
+  if (points.length < 2) return;
+  const line = chart.addLineSeries({ color, lineWidth: 1, lineStyle: 2, priceLineVisible: false, lastValueVisible: false, title });
+  line.setData(points);
+}
+
+// ═══════════════════════════════════════════
+// ─── تابع کمکی: پاکسازی و آماده‌سازی داده برای TradingView ───
+// ═══════════════════════════════════════════
+function sanitizeChartData(data) {
+  if (!Array.isArray(data)) return [];
   
-  const count = window.S.positions.length;
-  if (!confirm(`آیا از بستن ${count} پوزیشن باز مطمئن هستید؟`)) return;
+  const map = new Map();
   
-  try {
-    // استفاده از تابع سراسری بستن پوزیشن
-    if (typeof window.closePosition === 'function') {
-      // کپی آرایه چون در حین بستن تغییر می‌کند
-      const positionsCopy = [...window.S.positions];
-      positionsCopy.forEach(p => {
-        try {
-          window.closePosition(p.symbol || p.sym, p.qty);
-        } catch (e) {
-          console.warn('closePosition failed for', p, e);
-        }
-      });
-      alert(`✅ ${count} پوزیشن با موفقیت بسته شد!`);
-      setTimeout(updateStats, 500);
-    } else {
-      // اگر تابع مستقیم نبود، شبیه‌سازی بستن
-      alert('تابع بستن پوزیشن در دسترس نیست. لطفا از دکمه‌های بستن در جدول پایین استفاده کنید.');
+  data.forEach(c => {
+    if (!c || c.time == null) return;
+    
+    const time = Math.floor(+c.time);
+    const o = +c.open;
+    const h = +c.high;
+    const l = +c.low;
+    const cl = +c.close;
+    
+    if (!Number.isFinite(time) || !Number.isFinite(o) || !Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(cl)) {
+      return;
     }
-  } catch (e) {
-    alert('خطا در بستن پوزیشن‌ها: ' + e.message);
-  }
-}
-
-if (typeof window !== 'undefined') {
-  window.openStatsDashboard = openStatsDashboard;
-  window.closeStatsDashboard = closeStatsDashboard;
-  window.closeAllPositions = closeAllPositions;
-  console.log('[STATS] Dashboard loaded');
-}
-
-
-================================================================================
-FILE: js\chart\advanced-ta.js
-SIZE: 4673
-SHA256: EC755C7626BD555677AA8715E10213AE17E43B39AEC9B5FC0C75A243DA170FEA
-================================================================================
-/**
- * js/chart/advanced-ta.js
- * Tabdeal Pro Terminal — تحلیل پیشرفته (Pivot, Fibonacci, SR, ADX)
- */
-
-import { fmt } from '../core/utils.js';
-
-// ─── Pivot Points ───
-export function pivots(data) {
-  if (!data || data.length < 2) return null;
-  const c = data[data.length - 2];
-  const pp = (c.high + c.low + c.close) / 3;
-  return {
-    pp,
-    r1: 2 * pp - c.low,
-    r2: pp + (c.high - c.low),
-    r3: c.high + 2 * (pp - c.low),
-    s1: 2 * pp - c.high,
-    s2: pp - (c.high - c.low),
-    s3: c.low - 2 * (c.high - pp)
-  };
-}
-
-// ─── Fibonacci ───
-export function fibLevels(data, lookback = 50) {
-  const slice = data.slice(-lookback);
-  if (slice.length < 5) return null;
-  let hi = -Infinity, lo = Infinity;
-  slice.forEach(c => {
-    hi = Math.max(hi, c.high);
-    lo = Math.min(lo, c.low);
-  });
-  const diff = hi - lo;
-  const levels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1].map(r => ({
-    r, price: hi - diff * r
-  }));
-  return {
-    hi, lo, levels,
-    trend: data[data.length - 1].close > slice[0].close ? 'up' : 'dn'
-  };
-}
-
-// ─── Support/Resistance ───
-export function findSR(data, window = 5) {
-  const supports = [];
-  const resistances = [];
-  for (let i = window; i < data.length - window; i++) {
-    let isLow = true, isHigh = true;
-    for (let j = i - window; j <= i + window; j++) {
-      if (j === i) continue;
-      if (data[j].low <= data[i].low) isLow = false;
-      if (data[j].high >= data[i].high) isHigh = false;
-    }
-    if (isLow) supports.push(data[i].low);
-    if (isHigh) resistances.push(data[i].high);
-  }
-
-  function cluster(arr, tol) {
-    if (!arr.length) return [];
-    arr = [...arr].sort((a, b) => a - b);
-    const out = [];
-    let group = [arr[0]];
-    for (let i = 1; i < arr.length; i++) {
-      if (arr[i] - group[group.length - 1] < tol) group.push(arr[i]);
-      else {
-        out.push(group.reduce((s, x) => s + x, 0) / group.length);
-        group = [arr[i]];
-      }
-    }
-    out.push(group.reduce((s, x) => s + x, 0) / group.length);
-    return out.slice(-4);
-  }
-
-  const last = data[data.length - 1].close;
-  const tol = last * 0.003;
-  return {
-    supports:    cluster(supports, tol),
-    resistances: cluster(resistances, tol)
-  };
-}
-
-// ─── ADX-like ───
-export function adxLike(data, period = 14) {
-  if (data.length < period + 2) {
-    return { adx: 0, plusDI: 0, minusDI: 0, trend: 'خنثی', strength: 'ضعیف' };
-  }
-  const plusDM = [], minusDM = [], trArr = [];
-  for (let i = 1; i < data.length; i++) {
-    const up = data[i].high - data[i - 1].high;
-    const dn = data[i - 1].low - data[i].low;
-    plusDM.push(up > dn && up > 0 ? up : 0);
-    minusDM.push(dn > up && dn > 0 ? dn : 0);
-    trArr.push(Math.max(
-      data[i].high - data[i].low,
-      Math.abs(data[i].high - data[i - 1].close),
-      Math.abs(data[i].low - data[i - 1].close)
-    ));
-  }
-  function sm(arr, n) {
-    let s = 0;
-    for (let i = arr.length - n; i < arr.length; i++) s += arr[i];
-    return s / n;
-  }
-  const n = Math.min(period, plusDM.length);
-  const atrS = sm(trArr, n);
-  const pd   = sm(plusDM, n);
-  const md   = sm(minusDM, n);
-  const plusDI  = atrS ? 100 * pd / atrS : 0;
-  const minusDI = atrS ? 100 * md / atrS : 0;
-  const dx = plusDI + minusDI ? 100 * Math.abs(plusDI - minusDI) / (plusDI + minusDI) : 0;
-  return {
-    adx: dx,
-    plusDI,
-    minusDI,
-    trend: plusDI > minusDI ? 'صعودی' : 'نزولی',
-    strength: dx > 40 ? 'قوی' : dx > 20 ? 'متوسط' : 'ضعیف'
-  };
-}
-
-// ─── Volume Trend ───
-export function volumeTrend(data) {
-  if (!data || data.length < 20) return { bias: 'خنثی', ratio: 1 };
-  const recent = data.slice(-10);
-  const prev = data.slice(-20, -10);
-  const rV = recent.reduce((s, c) => s + (c.volume || 0), 0) / 10;
-  const pV = prev.reduce((s, c) => s + (c.volume || 0), 0) / 10 || 1;
-  const ratio = rV / pV;
-  const priceUp = recent[recent.length - 1].close > recent[0].close;
-  let bias = 'خنثی';
-  if (ratio > 1.2 && priceUp) bias = 'خرید قوی (حجم↑ قیمت↑)';
-  else if (ratio > 1.2 && !priceUp) bias = 'فروش قوی (حجم↑ قیمت↓)';
-  else if (ratio < 0.8) bias = 'حجم پایین · احتیاط';
-  return { bias, ratio };
-}
-
-// ─── Build Advanced TA ───
-export function buildAdvancedTA(data) {
-  return {
-    pv: pivots(data),
-    fib: fibLevels(data, 50),
-    sr: findSR(data, 4),
-    adx: adxLike(data, 14),
-    vol: volumeTrend(data),
-    last: data[data.length - 1]
-  };
-}
-
-
-================================================================================
-FILE: js\chart\advanced-ta2.js
-SIZE: 12707
-SHA256: 84A9B83C07BEFCF7CBE3E34C84D8395B0194CA245953BDB696A1DB348160F468
-================================================================================
-/**
- * js/chart/advanced-ta2.js
- * Tabdeal Pro Terminal — تحلیل‌های پیشرفته نسل ۲
- *
- * ۱. Volume Profile (VPVR) - SR واقعی
- * ۲. Multi-Timeframe Confluence - هم‌راستایی TF ها
- * ۳. Market Regime Detection - تشخیص رژیم
- * ۴. Funding & OI Analysis - احساس بازار
- */
-
-import { S } from '../core/state.js';
-import { fmt } from '../core/utils.js';
-
-// ═══════════════════════════════════════════
-// ─── ۱. Volume Profile (VPVR) ───
-// ═══════════════════════════════════════════
-/**
- * Fixed Range Volume Profile
- * @param data candles
- * @param bins number of price bins
- * @param lookback fixed range length (candles). default 100
- */
-export function volumeProfile(data, bins = 24, lookback = 100) {
-  if (!data || data.length < 20) return null;
-
-  const nBars = Math.max(20, Math.min(data.length, lookback || 100));
-  const slice = data.slice(-nBars);
-  let hi = -Infinity, lo = Infinity;
-
-  slice.forEach(c => {
-    hi = Math.max(hi, c.high);
-    lo = Math.min(lo, c.low);
-  });
-
-  const range = hi - lo;
-  if (range <= 0) return null;
-
-  const binSize = range / bins;
-  const volumes = new Array(bins).fill(0);
-  const buyVols = new Array(bins).fill(0);
-  const sellVols = new Array(bins).fill(0);
-
-  slice.forEach(c => {
-    const vol = c.volume || 1;
-    const isBull = c.close >= c.open;
-    const lowBin = Math.floor((c.low - lo) / binSize);
-    const highBin = Math.floor((c.high - lo) / binSize);
-    const span = highBin - lowBin + 1;
-    const volPerBin = vol / span;
-
-    for (let i = lowBin; i <= highBin && i < bins; i++) {
-      if (i < 0) continue;
-      volumes[i] += volPerBin;
-      if (isBull) buyVols[i] += volPerBin;
-      else sellVols[i] += volPerBin;
-    }
-  });
-
-  // POC = Point of Control (بالاترین حجم)
-  let pocIdx = 0;
-  for (let i = 1; i < bins; i++) {
-    if (volumes[i] > volumes[pocIdx]) pocIdx = i;
-  }
-  const poc = lo + (pocIdx + 0.5) * binSize;
-
-  // Value Area (70% حجم)
-  const totalVol = volumes.reduce((a, b) => a + b, 0);
-  const target = totalVol * 0.7;
-  let vahIdx = pocIdx, valIdx = pocIdx;
-  let acc = volumes[pocIdx];
-  let left = pocIdx - 1, right = pocIdx + 1;
-
-  while (acc < target && (left >= 0 || right < bins)) {
-    const lv = left >= 0 ? volumes[left] : -1;
-    const rv = right < bins ? volumes[right] : -1;
-
-    if (lv > rv) {
-      acc += lv;
-      valIdx = left;
-      left--;
-    } else {
-      acc += rv;
-      vahIdx = right;
-      right++;
-    }
-  }
-
-  const vah = lo + (vahIdx + 0.5) * binSize; // Value Area High
-  const val = lo + (valIdx + 0.5) * binSize; // Value Area Low
-
-  // HVN / LVN
-  const avgVol = totalVol / bins;
-  const hvn = []; // High Volume Nodes (SR قوی)
-  const lvn = []; // Low Volume Nodes (مناطق نفوذ)
-
-  for (let i = 0; i < bins; i++) {
-    const price = lo + (i + 0.5) * binSize;
-    if (volumes[i] > avgVol * 1.5) hvn.push({ price, volume: volumes[i] });
-    else if (volumes[i] < avgVol * 0.4) lvn.push({ price, volume: volumes[i] });
-  }
-
-  // بایاس حجم
-  const totalBuy = buyVols.reduce((a, b) => a + b, 0);
-  const totalSell = sellVols.reduce((a, b) => a + b, 0);
-  const buySellRatio = totalSell > 0 ? totalBuy / totalSell : 1;
-
-  return {
-    poc,
-    vah,
-    val,
-    hi,
-    lo,
-    hvn: hvn.sort((a, b) => b.volume - a.volume).slice(0, 5),
-    lvn: lvn.sort((a, b) => a.volume - b.volume).slice(0, 3),
-    buySellRatio,
-    volumes,
-    binSize,
-    lo_base: lo,
-    lookback: nBars,
-    bars: nBars,
-    type: 'fixed-range'
-  };
-}
-
-/** Alias واضح برای Fixed Range VP */
-export function fixedRangeVolumeProfile(data, lookback, bins) {
-  return volumeProfile(data, bins || 24, lookback || 100);
-}
-
-// ═══════════════════════════════════════════
-// ─── ۲. Multi-Timeframe Confluence ───
-// ═══════════════════════════════════════════
-export function mtfConfluence() {
-  // کندل‌های هر تایم‌فریم رو از S.candles نمی‌تونیم بسازیم (داده جدا نیازه)
-  // ولی می‌تونیم از خود S.candles با resampling استفاده کنیم
-
-  const base = S.candles;
-  if (!base || base.length < 60) return null;
-
-  const tfs = [
-    { name: '15m', mul: 1 },
-    { name: '1h', mul: 4 },
-    { name: '4h', mul: 16 },
-    { name: '1d', mul: 96 }
-  ];
-
-  const results = [];
-
-  tfs.forEach(tf => {
-    const resampled = resample(base, tf.mul);
-    if (resampled.length < 20) return;
-
-    const sig = analyzeTF(resampled);
-    results.push({
-      tf: tf.name,
-      sig: sig.dir,
-      score: sig.score,
-      detail: sig.detail
+    
+    const validHigh = Math.max(o, h, cl);
+    const validLow = Math.min(o, l, cl);
+    
+    map.set(time, {
+      time: time,
+      open: o,
+      high: validHigh,
+      low: validLow,
+      close: cl
     });
   });
-
-  if (!results.length) return null;
-
-  // شمارش up/dn
-  const ups = results.filter(r => r.sig === 'up').length;
-  const dns = results.filter(r => r.sig === 'dn').length;
-  const total = results.length;
-
-  const confluence = ups / total - dns / total; // -1 تا +1
-  const agreement = Math.max(ups, dns) / total;
-
-  return {
-    results,
-    confluence,
-    agreement,
-    verdict: ups > dns ? 'صعودی' : dns > ups ? 'نزولی' : 'خنثی',
-    strength: agreement >= 0.75 ? 'قوی' : agreement >= 0.5 ? 'متوسط' : 'ضعیف'
-  };
+  
+  return Array.from(map.values()).sort((a, b) => a.time - b.time);
 }
 
-function resample(data, mul) {
-  if (mul <= 1) return data;
-
+// ═══════════════════════════════════════════
+// ─── توابع کمکی ───
+// ═══════════════════════════════════════════
+function safeCandlePoints(arr) {
+  if (!Array.isArray(arr)) return [];
   const out = [];
-  for (let i = 0; i < data.length; i += mul) {
-    const group = data.slice(i, i + mul);
-    if (!group.length) break;
-    out.push({
-      time: group[0].time,
-      open: group[0].open,
-      high: Math.max(...group.map(c => c.high)),
-      low: Math.min(...group.map(c => c.low)),
-      close: group[group.length - 1].close,
-      volume: group.reduce((s, c) => s + (c.volume || 0), 0)
-    });
+  let lastT = -Infinity;
+  for (let i = 0; i < arr.length; i++) {
+    const c = arr[i];
+    if (!c) continue;
+    let time = c.time != null ? c.time : c.t;
+    if (time == null || !isFinite(+time)) continue;
+    time = Math.floor(+time);
+    if (time <= lastT) time = lastT + 1;
+    const o = +c.open, h = +c.high, l = +c.low, cl = +c.close;
+    if (![o, h, l, cl].every(x => isFinite(x))) continue;
+    lastT = time;
+    out.push({ time, open: o, high: Math.max(h, o, cl), low: Math.min(l, o, cl), close: cl });
   }
   return out;
 }
 
-function analyzeTF(data) {
-  const closes = data.map(c => c.close);
-  const n = closes.length;
+function focusAlive(chart, generation) {
+  return !!chart && S.focusChart === chart && S.focusGeneration === generation;
+}
 
-  // EMA 9 و EMA 21
-  const k9 = 2 / 10, k21 = 2 / 22;
-  let e9 = closes[0], e21 = closes[0];
-  for (let i = 1; i < n; i++) {
-    e9 = closes[i] * k9 + e9 * (1 - k9);
-    e21 = closes[i] * k21 + e21 * (1 - k21);
+function predictCandlesRealistic(data, ahead) {
+  if (!data || data.length < 50) return [];
+  try {
+    const result = predictCandlesAdvanced(data, Math.max(1, Math.min(24, ahead || 14)));
+    return (result && Array.isArray(result.forecast) ? result.forecast : []).map(c => ({
+      time: Math.floor(+c.time),
+      open: +c.open,
+      high: Math.max(+c.high, +c.open, +c.close),
+      low: Math.min(+c.low, +c.open, +c.close),
+      close: +c.close
+    }));
+  } catch (e) {
+    console.warn('[FOCUS] forecast unavailable', e);
+    return [];
   }
-
-  // RSI
-  let ag = 0, al = 0;
-  for (let i = n - 14; i < n; i++) {
-    const ch = closes[i] - closes[i - 1];
-    if (ch > 0) ag += ch;
-    else al -= ch;
-  }
-  ag /= 14; al /= 14;
-  const rs = al === 0 ? 100 : ag / al;
-  const rsi = 100 - 100 / (1 + rs);
-
-  // MACD slope
-  const macdLine = e9 - e21;
-  const macdSlope = macdLine / closes[n - 1];
-
-  // Score
-  let score = 0;
-  if (e9 > e21) score++;
-  else score--;
-  if (closes[n - 1] > e21) score++;
-  else score--;
-  if (rsi > 55) score++;
-  else if (rsi < 45) score--;
-  if (macdSlope > 0.001) score++;
-  else if (macdSlope < -0.001) score--;
-
-  const dir = score >= 2 ? 'up' : score <= -2 ? 'dn' : 'neu';
-  const detail = `EMA9${e9 > e21 ? '>' : '<'}EMA21 · RSI ${rsi.toFixed(0)}`;
-
-  return { dir, score, detail };
 }
 
 // ═══════════════════════════════════════════
-// ─── ۳. Market Regime Detection ───
+// ─── Open / Close ───
 // ═══════════════════════════════════════════
-export function marketRegime(data) {
-  if (!data || data.length < 50) return null;
+export function openFocusChart() {
+  const modal = document.getElementById('focusModal');
+  if (!modal) {
+    toast('مودال Focus پیدا نشد', 'er');
+    return;
+  }
+  const sym = document.getElementById('fcSymbol');
+  if (sym) sym.textContent = S.symbol;
+  modal.classList.add('open');
+  try {
+    const sel = document.getElementById('fcLiveSpeed');
+    if (sel) sel.value = String(_focusLiveSpeed);
+  } catch (e) {}
+  try { startFocusTimer(); } catch (e) {}
+  try { startPredTesterLoop(); } catch (e) {}
 
-  const closes = data.map(c => c.close);
-  const n = closes.length;
+  if (!S.labSignal && typeof window.labRun === 'function') {
+    try { window.labRun(); } catch (e) { console.warn('labRun on focus:', e); }
+  }
+  setTimeout(function () {
+    buildFocusChart();
+    try { if (window.refreshAllPositionLines) window.refreshAllPositionLines(); } catch (e) {}
+  }, 40);
+}
 
-  // ─── ATR برای نوسان ───
+export function closeFocusChart() {
+  try { stopFocusTimer(); } catch (e) {}
+
+  const modal = document.getElementById('focusModal');
+  if (modal) modal.classList.remove('open');
+  S.focusGeneration = (S.focusGeneration || 0) + 1;
+  if (S.focusChart) {
+    try { S.focusChart.remove(); } catch (e) {}
+  }
+  S.focusChart = null;
+  S.focusSeries = null;
+  S.focusPredSeries = null;
+  S._focusQualityLine = null;
+  S._focusBandUp = null;
+  S._focusBandDn = null;
+  S.focusDivider = null;
+}
+
+// ═══════════════════════════════════════════
+// ─── ساخت چارت ───
+// ═══════════════════════════════════════════
+let _focusBuildTimer = null;
+let _focusLastBuild = 0;
+export function buildFocusChartDebounced(ms) {
+  ms = ms == null ? 80 : ms;
+  if (_focusBuildTimer) clearTimeout(_focusBuildTimer);
+  _focusBuildTimer = setTimeout(function () { buildFocusChart(); }, ms);
+}
+export function buildFocusChart() {
+  const now = Date.now();
+  if (now - _focusLastBuild < 20) return;
+  _focusLastBuild = now;
+
+  const el = document.getElementById('focusChartBox');
+  if (!el) return;
+
+  if (typeof LightweightCharts === 'undefined') {
+    toast('LightweightCharts لود نشده', 'er');
+    return;
+  }
+
+  // اطمینان از تعریف بودن S.inds
+  if (!S.inds) {
+    S.inds = { ma: true, ema: false, bb: false, rsi: false, macd: false, stoch: false, atr: false, vol: false, frvp: false };
+  }
+  document.querySelectorAll('#fcIndBar button[data-ind]').forEach(btn => {
+    const name = btn.getAttribute('data-ind');
+    btn.classList.toggle('on', !!S.inds[name]);
+    btn.setAttribute('aria-pressed', String(!!S.inds[name]));
+  });
+
+  const dark = document.documentElement.getAttribute('data-theme') !== 'light';
+
+  S.focusGeneration = (S.focusGeneration || 0) + 1;
+  const generation = S.focusGeneration;
+  if (S.focusChart) {
+    try { S.focusChart.remove(); } catch (e) {}
+    S.focusChart = null;
+  }
+  S.focusSeries = null;
+  S.focusPredSeries = null;
+  S._focusQualityLine = null;
+  S._focusBandUp = null;
+  S._focusBandDn = null;
+  S.focusDivider = null;
+
+  S.focusChart = LightweightCharts.createChart(el, {
+    layout: {
+      background: { type: 'solid', color: dark ? '#0d1117' : '#ffffff' },
+      textColor: dark ? '#8b949e' : '#656d76',
+      fontSize: 12
+    },
+    grid: {
+      vertLines: { color: dark ? '#21262d' : '#eaeef2' },
+      horzLines: { color: dark ? '#21262d' : '#eaeef2' }
+    },
+    crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+    rightPriceScale: {
+      borderColor: dark ? '#30363d' : '#d0d7de',
+      scaleMargins: { top: 0.08, bottom: 0.08 }
+    },
+    timeScale: {
+      borderColor: dark ? '#30363d' : '#d0d7de',
+      timeVisible: true,
+      rightOffset: 30,
+      barSpacing: 12,
+      minBarSpacing: 4
+    },
+    width: el.clientWidth,
+    height: el.clientHeight || 500
+  });
+  const chart = S.focusChart;
+
+  S.focusSeries = S.focusChart.addCandlestickSeries({
+    upColor: '#26a69a', downColor: '#ef5350',
+    borderUpColor: '#26a69a', borderDownColor: '#ef5350',
+    wickUpColor: '#26a69a', wickDownColor: '#ef5350',
+    borderVisible: true, wickVisible: true
+  });
+  
+  const histSafe = sanitizeChartData(S.candles);
+  if (!focusAlive(chart, generation)) return;
+  S.focusSeries.setData(safeCandlePoints(histSafe));
+
+  // ═══════════════════════════════════════════
+  // ─── اندیکاتورها ───
+  // ═══════════════════════════════════════════
+  
+  // MA
+  if (S.inds.ma) {
+    const colors = ['#f0b90b', '#58a6ff', '#a371f7'];
+    [7, 25, 99].forEach((per, i) => {
+      const maData = sma(histSafe, per);
+      if (maData.length) {
+        const maSeries = chart.addLineSeries({
+          color: colors[i],
+          lineWidth: 1,
+          priceLineVisible: false,
+          lastValueVisible: true,
+          title: 'MA' + per
+        });
+        maSeries.setData(maData);
+        addFocusForecast(chart, maData, colors[i], 'MA' + per + ' forecast');
+      }
+    });
+  }
+
+  // EMA
+  if (S.inds.ema) {
+    const emaData = ema(histSafe, 21);
+    if (emaData.length) {
+      const emaSeries = chart.addLineSeries({
+        color: '#ff7b72', lineWidth: 2,
+        priceLineVisible: false, title: 'EMA21'
+      });
+      emaSeries.setData(emaData);
+      addFocusForecast(chart, emaData, '#ff7b72', 'EMA21 forecast');
+    }
+  }
+
+  // Bollinger
+  if (S.inds.bb) {
+    const bb = bollinger(histSafe, 20, 2);
+    if (bb.mid.length) {
+      const mid = chart.addLineSeries({ color: '#8b949e', lineWidth: 1, priceLineVisible: false, title: 'BB' });
+      const up  = chart.addLineSeries({ color: '#58a6ff', lineWidth: 1, lineStyle: 2, priceLineVisible: false });
+      const lo  = chart.addLineSeries({ color: '#58a6ff', lineWidth: 1, lineStyle: 2, priceLineVisible: false });
+      mid.setData(bb.mid);
+      up.setData(bb.up);
+      lo.setData(bb.lo);
+      addFocusForecast(chart, bb.mid, '#8b949e', 'BB mid forecast');
+      addFocusForecast(chart, bb.up, '#58a6ff', 'BB upper forecast');
+      addFocusForecast(chart, bb.lo, '#58a6ff', 'BB lower forecast');
+    }
+  }
+
+  // Volume
+  if (S.inds.vol) {
+    const volSeries = chart.addHistogramSeries({
+      priceFormat: { type: 'volume' },
+      priceScaleId: 'vol',
+      color: 'rgba(88,166,255,0.35)'
+    });
+    chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+    const vols = histSafe.map(c => ({
+      time: c.time,
+      value: c.volume || Math.abs(c.close - c.open) * 1000,
+      color: c.close >= c.open ? 'rgba(63,185,80,0.35)' : 'rgba(248,81,73,0.35)'
+    }));
+    volSeries.setData(vols);
+  }
+
+  // ═══════════════════════════════════════════
+  // ─── پیش‌بینی ───
+  // ═══════════════════════════════════════════
+  let predLength = 0;
+
+
+  // Fixed Range Volume Profile
+  if (S.inds.frvp) {
+    try {
+      let vp = null;
+      if (typeof window.fixedRangeVolumeProfile === 'function') {
+        vp = window.fixedRangeVolumeProfile(S.candles || [], 100, 24);
+      }
+      if (vp && vp.poc && S.focusCandleSeries) {
+        S._focusFrvpLines = S._focusFrvpLines || [];
+        S._focusFrvpLines.forEach(function (pl) {
+          try { S.focusCandleSeries.removePriceLine(pl); } catch (e0) {}
+        });
+        S._focusFrvpLines = [];
+        [['POC', vp.poc, '#f0b90b'], ['VAH', vp.vah, '#3fb950'], ['VAL', vp.val, '#f85149']].forEach(function (row) {
+          try {
+            const pl = S.focusCandleSeries.createPriceLine({
+              price: +row[1], color: row[2], lineWidth: 2, lineStyle: 2,
+              axisLabelVisible: true, title: row[0]
+            });
+            S._focusFrvpLines.push(pl);
+          } catch (e1) {}
+        });
+        S._frvp = vp;
+      }
+    } catch (eFr) {}
+  }
+
+  if (S.focusPredOn) {
+    let fc = [];
+    const labSig = S.labSignal;
+    const lastT = histSafe.length ? histSafe[histSafe.length - 1].time : 0;
+    const labAge = labSig && labSig._at ? (Date.now() - labSig._at) : 999999999;
+
+    // منبع واحد همخوان با Lab:
+    // اگر forecast لاب تازه باشد (<3 دقیقه) همان را بگیر
+    // وگرنه shared بساز و در labSignal بنویس تا Lab هم همان را ببیند
+    if (labSig && Array.isArray(labSig.forecast) && labSig.forecast.length > 0 && labAge < 90000) {
+      fc = labSig.forecast.filter(function (c) { return c && Math.floor(+c.time) > lastT; }).slice(0, 14);
+    }
+    if (!fc.length) {
+      try {
+        let shared = null;
+        if (typeof window.getSharedForecast === 'function') {
+          shared = window.getSharedForecast(S.candles || [], 14, {});
+        } else {
+          const r = predictCandlesAdvanced(S.candles || [], 14);
+          shared = { forecast: (r && r.forecast) || [] };
+        }
+        fc = (shared.forecast || []).filter(function (c) { return c && Math.floor(+c.time) > lastT; }).slice(0, 14);
+        if (!S.labSignal) S.labSignal = {};
+        S.labSignal.forecast = fc.slice();
+        S.labSignal._forecastSource = 'shared-sync';
+        S.labSignal._at = Date.now();
+      } catch (eSync) {
+        fc = predictCandlesRealistic(S.candles || [], 14).filter(function (c) { return c && c.time > lastT; });
+      }
+    }
+
+    // نرمال‌سازی جهت بدنه: close>open سبز، close<open قرمز
+    fc = (fc || []).map(function (c) {
+      if (!c) return c;
+      var o = +c.open, cl = +c.close, h = +c.high, l = +c.low;
+      if (!isFinite(o) || !isFinite(cl)) return c;
+      if (cl === o) {
+        // برابر = خنثی کوچک در جهت روند اخیر
+        var tip = (S.last && S.candles && S.candles.length >= 2 &&
+          S.candles[S.candles.length - 1].close >= S.candles[S.candles.length - 2].close) ? 1 : -1;
+        cl = o + tip * Math.max(Math.abs(o) * 1e-6, (isFinite(h - l) ? (h - l) * 0.05 : 0));
+      }
+      h = Math.max(h, o, cl);
+      l = Math.min(l, o, cl);
+      return Object.assign({}, c, { open: o, close: cl, high: h, low: l });
+    });
+
+    S.focusPredSeries = S.focusChart.addCandlestickSeries({
+      upColor: '#26a69a',
+      downColor: '#ef5350',
+      borderUpColor: '#1b8a7f',
+      borderDownColor: '#c62828',
+      wickUpColor: '#26a69a',
+      wickDownColor: '#ef5350',
+      borderVisible: true,
+      wickVisible: true
+    });
+    
+    try {
+      if (typeof applyCalToForecast === 'function') fc = applyCalToForecast(fc);
+      // بعد از cal دوباره جهت را قفل کن
+      fc = (fc || []).map(function (c) {
+        if (!c) return c;
+        var o = +c.open, cl = +c.close;
+        if (cl === o) cl = o + (Math.abs(o) * 1e-6);
+        return Object.assign({}, c, {
+          open: o,
+          close: cl,
+          high: Math.max(+c.high, o, cl),
+          low: Math.min(+c.low, o, cl)
+        });
+      });
+      if (typeof recordPredictionSnapshot === 'function') {
+        recordPredictionSnapshot(fc, {
+          source: 'focus',
+          strong: !!(labSig && String(labSig.signal || labSig.state || '').toUpperCase().includes('STRONG'))
+            || !!(window.__lastWhaleDanger && Date.now() - (window.__lastWhaleDanger.at || 0) < 120000)
+        });
+      }
+    } catch (ePred) {}
+    const safeFc = sanitizeChartData(fc);
+    try { if (focusAlive(chart, generation)) S.focusPredSeries.setData(safeCandlePoints(safeFc)); } catch (e) { }
+    predLength = safeFc.length;
+  }
+
+  if (histSafe.length && S.focusPredOn && predLength > 0) {
+    if (S.focusDivider) {
+      try { S.focusChart.removeSeries(S.focusDivider); } catch (e) {}
+      S.focusDivider = null;
+    }
+    try {
+      let maxP = -Infinity, minP = Infinity;
+      histSafe.slice(-80).forEach(c => {
+        maxP = Math.max(maxP, c.high);
+        minP = Math.min(minP, c.low);
+      });
+      const lastT = histSafe[histSafe.length - 1].time;
+      const pad = (maxP - minP) * 0.05;
+
+      S.focusDivider = S.focusChart.addLineSeries({
+        color: '#d4a72c',
+        lineWidth: 2,
+        lineStyle: 0,
+        lastValueVisible: false,
+        priceLineVisible: false,
+        crosshairMarkerVisible: false
+      });
+      if (focusAlive(chart, generation)) S.focusDivider.setData([
+        { time: lastT, value: minP - pad },
+        { time: lastT, value: maxP + pad }
+      ]);
+    } catch (e) {}
+  }
+
+  const n = histSafe.length;
+  const totalLen = n + predLength;
+
+  if (n > 0 && focusAlive(chart, generation)) {
+    try {
+      const step = Math.max(1, Math.floor(Number(TF_SEC[S.tf] || 900)));
+      const lastT = histSafe[n - 1].time;
+      S.focusChart.timeScale().setVisibleRange({
+        from: lastT - 55 * step,
+        to: lastT + 18 * step
+      });
+    } catch (e) {
+      const visibleHist = Math.min(60, n);
+      S.focusChart.timeScale().setVisibleLogicalRange({
+        from: n - visibleHist,
+        to: totalLen + 3
+      });
+    }
+  }
+}
+
+// ═══════════════════════════════════════════
+// ─── ابزارهای تعاملی ───
+// ═══════════════════════════════════════════
+export function fcZoom(dir) {
+  if (!S.focusChart) return;
+  const ts = S.focusChart.timeScale();
+  const r = ts.getVisibleLogicalRange();
+  if (!r) return;
+  const mid = (r.from + r.to) / 2;
+  const span = r.to - r.from;
+  const ns = dir > 0 ? span * 0.65 : span * 1.5;
+  ts.setVisibleLogicalRange({ from: mid - ns / 2, to: mid + ns / 2 });
+}
+
+export function fcReset() {
+  if (!S.focusChart || !S.candles.length) return;
+  const n = S.candles.length;
+  const predCount = S.focusPredOn ? 14 : 0;
+  const totalLen = n + predCount;
+  const visibleHist = Math.min(60, n);
+  S.focusChart.timeScale().setVisibleLogicalRange({
+    from: n - visibleHist,
+    to: totalLen + 3
+  });
+}
+
+export function fcTogglePred() {
+  S.focusPredOn = !S.focusPredOn;
+  const btn = document.getElementById('fcPredBtn');
+  if (btn) {
+    btn.textContent = S.focusPredOn ? 'پیش‌بینی: روشن' : 'پیش‌بینی: خاموش';
+    btn.classList.toggle('on', S.focusPredOn);
+  }
+  buildFocusChart();
+}
+
+export function fcToggleInd(name, btn) {
+  if (!S.inds) S.inds = {};
+  S.inds[name] = !S.inds[name];
+  document.querySelectorAll('#fcIndBar button[data-ind="' + name + '"]').forEach(b => {
+    b.classList.toggle('on', !!S.inds[name]);
+    b.setAttribute('aria-pressed', String(!!S.inds[name]));
+  });
+  buildFocusChart();
+}
+
+export function fcSetTF(tf) {
+  S.tf = tf;
+  try { if (window.lockUserTf) window.lockUserTf(); } catch (e) {}
+
+  document.querySelectorAll('#tfBar button[data-tf]').forEach(b => {
+    b.classList.toggle('on', b.getAttribute('data-tf') === tf);
+  });
+
+  const labTF = document.getElementById('labTF');
+  if (labTF) {
+    const opts = Array.from(labTF.options || []).map(o => o.value);
+    if (!opts.includes(tf)) {
+      const o = document.createElement('option');
+      o.value = tf; o.textContent = tf;
+      labTF.appendChild(o);
+    }
+    labTF.value = tf;
+  }
+
+  const p = loadCandles();
+  const after = () => {
+    const modal = document.getElementById('focusModal');
+    if (modal && modal.classList.contains('open')) buildFocusChart();
+    const labModal = document.getElementById('labModal');
+    if (labModal && labModal.classList.contains('open') && typeof window.labRun === 'function') {
+      try { window.labRun(); } catch (e) {}
+    }
+  };
+  if (p && typeof p.then === 'function') p.then(after).catch(() => setTimeout(after, 200));
+  else setTimeout(after, 120);
+}
+
+try {
+  if (typeof window.refreshAllPositionLines === 'function') window.refreshAllPositionLines();
+} catch (e) {}
+
+
+/**
+ * جابه‌جایی خط زرد جداکننده بعد از بسته شدن کندل زنده
+ * بدون نیاز به بستن/باز کردن فوکوس
+ */
+export function updateFocusDividerBoundary() {
+  try {
+    if (!S.focusChart) return;
+    const modal = document.getElementById('focusModal');
+    if (!modal || !modal.classList.contains('open')) return;
+    const bars = S.candles || [];
+    if (!bars.length) return;
+
+    const last = bars[bars.length - 1];
+    const lastT = Math.floor(+(last.time || last.t || 0));
+    if (!(lastT > 0)) return;
+    const step = Math.max(1, Math.floor(Number((typeof TF_SEC !== 'undefined' && TF_SEC[S.tf]) || 900)));
+
+    // محدوده قیمت برای ارتفاع خط
+    let maxP = -Infinity, minP = Infinity;
+    bars.slice(-80).forEach(function (b) {
+      maxP = Math.max(maxP, +b.high);
+      minP = Math.min(minP, +b.low);
+    });
+    if (!isFinite(maxP) || !isFinite(minP) || maxP <= minP) {
+      maxP = (+last.close) * 1.01;
+      minP = (+last.close) * 0.99;
+    }
+    const pad = (maxP - minP) * 0.08;
+
+    // خط زرد همیشه روی آخرین کندل تاریخی (مرز live/pred)
+    if (S.focusDivider) {
+      try {
+        S.focusDivider.setData([
+          { time: lastT, value: minP - pad },
+          { time: lastT, value: maxP + pad }
+        ]);
+      } catch (e) {
+        try { S.focusChart.removeSeries(S.focusDivider); } catch (e2) {}
+        S.focusDivider = null;
+      }
+    }
+    if (!S.focusDivider) {
+      try {
+        S.focusDivider = S.focusChart.addLineSeries({
+          color: '#eab308',
+          lineWidth: 2,
+          lineStyle: 0,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false
+        });
+        S.focusDivider.setData([
+          { time: lastT, value: minP - pad },
+          { time: lastT, value: maxP + pad }
+        ]);
+      } catch (e3) {}
+    }
+
+    // لنگر دید: خط زرد در جای ثابت صفحه (~۷۵٪ از چپ)
+    // با بسته شدن کندل، کل نما یک پله به راست در زمان می‌رود → از دید کاربر
+    // تاریخچه به چپ می‌رود و پیش‌بینی‌ها به سمت خط زرد می‌آیند
+    try {
+      const leftBars = 55;
+      const rightBars = 18;
+      const ts = S.focusChart.timeScale();
+      ts.setVisibleRange({
+        from: lastT - leftBars * step,
+        to: lastT + rightBars * step
+      });
+    } catch (eRange) {
+      try {
+        const n = bars.length;
+        const predN = (S.labSignal && S.labSignal.forecast && S.labSignal.forecast.length) || 14;
+        S.focusChart.timeScale().setVisibleLogicalRange({
+          from: Math.max(0, n - 55),
+          to: n + predN + 2
+        });
+      } catch (e2) {}
+    }
+  } catch (e) {
+    console.warn('[FOCUS] divider fixed-anchor', e);
+  }
+}
+
+
+Object.assign(window, {
+  openFocusChart,
+  closeFocusChart,
+  fcZoom,
+  fcReset,
+  fcTogglePred,
+  fcSetTF,
+  setFocusLiveSpeed,
+  getFocusLiveSpeed,
+  updateFocusDividerBoundary
+});
+
+
+function applyFocusForecastFromLab() {
+  try {
+    if (!window.S || !S.focusChart || !S.focusPredOn) return false;
+    const labSig = S.labSignal;
+    if (!labSig || !Array.isArray(labSig.forecast) || !labSig.forecast.length) return false;
+    // فقط اگر TF یکی باشد
+    if (labSig.tf && S.tf && labSig.tf !== S.tf) return false;
+    const hist = S.candles || [];
+    const lastT = hist.length ? Math.floor(+(hist[hist.length - 1].time || 0)) : 0;
+    let fc = labSig.forecast
+      .filter(function (x) { return x && Math.floor(+x.time) > lastT; })
+      .slice(0, 14)
+      .map(function (x) {
+        return {
+          time: Math.floor(+x.time),
+          open: +x.open,
+          high: Math.max(+x.high, +x.open, +x.close),
+          low: Math.min(+x.low, +x.open, +x.close),
+          close: +x.close
+        };
+      });
+    if (!fc.length) return false;
+    if (S.focusPredSeries) {
+      try {
+        S.focusPredSeries.setData(typeof safeCandlePoints === 'function' ? safeCandlePoints(fc) : fc);
+        return true;
+      } catch (e1) {}
+    }
+    return false;
+  } catch (e) {
+    return false;
+  }
+}
+
+// همگام‌سازی فوری فوکوس وقتی Lab سیگنال تازه داد
+if (typeof window !== 'undefined') {
+  window.addEventListener('LAB_SIGNAL_UPDATED', function () {
+    try {
+      if (!window.S || !S.focusChart) return;
+      // اول فقط کندل‌های پیش‌بینی را عوض کن (سریع)
+      const ok = applyFocusForecastFromLab();
+      if (!ok) {
+        // اگر سری نبود، rebuild خیلی کوتاه
+        if (typeof buildFocusChartDebounced === 'function') buildFocusChartDebounced(30);
+        else if (typeof buildFocusChart === 'function') buildFocusChart();
+      }
+    } catch (e) {}
+  });
+  window.applyFocusForecastFromLab = applyFocusForecastFromLab;
+}
+
+
+
+
+================================================================================
+FILE: js\chart\indicators.js
+SIZE: 19768
+SHA256: 52AC5AAFEE7EB3405D81DDD1B76F583E8CC419F8BB9084C5AFEC57F560339228
+================================================================================
+/**
+ * js/chart/indicators.js
+ * Tabdeal Pro Terminal — محاسبه و رندر اندیکاتورها (نسخه 6.2)
+ */
+
+import { S } from '../core/state.js';
+import { fmt } from '../core/utils.js';
+import { TF_SEC } from '../config/constants.js';
+import { volumeProfile, fixedRangeVolumeProfile } from './advanced-ta2.js';
+
+let futureOverlaySeries = [];
+const futurePaneSeries = { rsi: null, macd: [], stoch: [], atr: null };
+
+// ─────────────────────────────────────────────
+// توابع پایه محاسبه
+// ─────────────────────────────────────────────
+
+function cleanLinePoints(arr) {
+  return (arr || []).filter(function (p) {
+    return p && p.time != null && p.time === p.time && p.value != null && isFinite(+p.value);
+  }).map(function (p) {
+    return { time: p.time, value: +p.value };
+  });
+}
+
+function cleanCandlePoints(arr) {
+  return (arr || []).filter(function (p) {
+    if (!p || p.time == null) return false;
+    var o = +p.open, h = +p.high, l = +p.low, c = +p.close;
+    return [o, h, l, c].every(function (x) { return isFinite(x); });
+  }).map(function (p) {
+    var o = +p.open, h = +p.high, l = +p.low, c = +p.close;
+    return {
+      time: p.time,
+      open: o,
+      high: Math.max(h, o, c),
+      low: Math.min(l, o, c),
+      close: c
+    };
+  });
+}
+
+function safeSetData(series, data, kind) {
+  if (!series) return;
+  try {
+    var pts = kind === 'candle' ? cleanCandlePoints(data) : cleanLinePoints(data);
+    series.setData(pts);
+  } catch (e) {
+    console.warn('[chart] setData skip', e && e.message);
+  }
+}
+
+function futurePoints(data, steps = 6) {
+  const src = cleanLinePoints(data);
+  if (src.length < 2) return [];
+  const tail = src.slice(-Math.min(6, src.length));
+  const step = Math.max(1, Number(TF_SEC[S.tf]) || 60);
+  const slope = (tail[tail.length - 1].value - tail[0].value) / Math.max(1, tail.length - 1);
+  const last = tail[tail.length - 1];
+  const out = [{ time: last.time, value: last.value }];
+  for (let i = 1; i <= steps; i++) out.push({ time: last.time + step * i, value: last.value + slope * i });
+  return out;
+}
+
+function addFutureLine(chart, data, color, title) {
+  if (!chart || !data || data.length < 2) return null;
+  const points = futurePoints(data);
+  if (points.length < 2) return null;
+  const series = chart.addLineSeries({ color, lineWidth: 1, lineStyle: 2, priceLineVisible: false, lastValueVisible: false, title });
+  safeSetData(series, points);
+  return series;
+}
+
+export function sma(data, period) {
+  const out = [];
+  for (let i = 0; i < data.length; i++) {
+    if (i < period - 1) continue;
+    if (!data[i] || data[i].time == null || !isFinite(+data[i].close)) continue;
+    let sum = 0, ok = true;
+    for (let j = i - period + 1; j <= i; j++) {
+      const c = data[j] && +data[j].close;
+      if (!isFinite(c)) { ok = false; break; }
+      sum += c;
+    }
+    if (!ok) continue;
+    out.push({ time: data[i].time, value: sum / period });
+  }
+  return out;
+}
+
+export function ema(data, period) {
+  const out = [];
+  const k = 2 / (period + 1);
+  let prev = null;
+  for (let i = 0; i < data.length; i++) {
+    if (i < period - 1) continue;
+    if (prev === null) {
+      let sum = 0;
+      for (let j = i - period + 1; j <= i; j++) sum += data[j].close;
+      prev = sum / period;
+    } else {
+      prev = data[i].close * k + prev * (1 - k);
+    }
+    out.push({ time: data[i].time, value: prev });
+  }
+  return out;
+}
+
+export function bollinger(data, period, mult) {
+  const mid = [], up = [], lo = [];
+  for (let i = 0; i < data.length; i++) {
+    if (i < period - 1) continue;
+    let sum = 0;
+    for (let j = i - period + 1; j <= i; j++) sum += data[j].close;
+    const mean = sum / period;
+    let v = 0;
+    for (let j = i - period + 1; j <= i; j++) v += (data[j].close - mean) ** 2;
+    const sd = Math.sqrt(v / period);
+    mid.push({ time: data[i].time, value: mean });
+    up.push({ time: data[i].time, value: mean + mult * sd });
+    lo.push({ time: data[i].time, value: mean - mult * sd });
+  }
+  return { mid, up, lo };
+}
+
+export function rsi(data, period) {
+  const out = [];
+  let avgG = 0, avgL = 0;
+  for (let i = 1; i < data.length; i++) {
+    const ch = data[i].close - data[i - 1].close;
+    const g = ch > 0 ? ch : 0;
+    const l = ch < 0 ? -ch : 0;
+    if (i < period) { avgG += g; avgL += l; continue; }
+    if (i === period) { avgG /= period; avgL /= period; }
+    else {
+      avgG = (avgG * (period - 1) + g) / period;
+      avgL = (avgL * (period - 1) + l) / period;
+    }
+    const rs = avgL === 0 ? 100 : avgG / avgL;
+    out.push({ time: data[i].time, value: 100 - 100 / (1 + rs) });
+  }
+  return out;
+}
+
+export function macdCalc(data) {
+  const e12 = ema(data, 12);
+  const e26 = ema(data, 26);
+  const map26 = {};
+  e26.forEach(x => map26[x.time] = x.value);
+  const line = [];
+  e12.forEach(x => {
+    if (map26[x.time] !== undefined) {
+      line.push({ time: x.time, value: x.value - map26[x.time] });
+    }
+  });
+  const sig = [];
+  const k = 2 / 10;
+  let prev = null;
+  for (let i = 0; i < line.length; i++) {
+    if (i < 8) { continue; }
+    if (prev === null) {
+      let s = 0;
+      for (let j = i - 8; j <= i; j++) s += line[j].value;
+      prev = s / 9;
+    } else {
+      prev = line[i].value * k + prev * (1 - k);
+    }
+    sig.push({ time: line[i].time, value: prev });
+  }
+  const signal = sig.filter(x => x.value !== undefined);
+  const mapS = {};
+  signal.forEach(x => mapS[x.time] = x.value);
+  const hist = line
+    .filter(x => mapS[x.time] !== undefined)
+    .map(x => ({
+      time: x.time,
+      value: x.value - mapS[x.time],
+      color: (x.value - mapS[x.time]) >= 0 ? 'rgba(63,185,80,0.6)' : 'rgba(248,81,73,0.6)'
+    }));
+  return { line, signal, hist };
+}
+
+export function stochastic(data, kPer, dPer) {
+  const kArr = [];
+  for (let i = 0; i < data.length; i++) {
+    if (i < kPer - 1) continue;
+    let hi = -Infinity, lo = Infinity;
+    for (let j = i - kPer + 1; j <= i; j++) {
+      hi = Math.max(hi, data[j].high);
+      lo = Math.min(lo, data[j].low);
+    }
+    const k = hi === lo ? 50 : ((data[i].close - lo) / (hi - lo)) * 100;
+    kArr.push({ time: data[i].time, value: k });
+  }
+  const dArr = [];
+  for (let i = 0; i < kArr.length; i++) {
+    if (i < dPer - 1) continue;
+    let s = 0;
+    for (let j = i - dPer + 1; j <= i; j++) s += kArr[j].value;
+    dArr.push({ time: kArr[i].time, value: s / dPer });
+  }
+  return { k: kArr, d: dArr };
+}
+
+export function atr(data, period) {
+  const out = [];
   const trs = [];
-  for (let i = 1; i < n; i++) {
+  for (let i = 0; i < data.length; i++) {
+    if (i === 0) { trs.push(data[i].high - data[i].low); continue; }
     const tr = Math.max(
       data[i].high - data[i].low,
       Math.abs(data[i].high - data[i - 1].close),
@@ -12236,145 +1003,11091 @@ export function marketRegime(data) {
     );
     trs.push(tr);
   }
-  const atr14 = trs.slice(-14).reduce((a, b) => a + b, 0) / 14;
-  const atr50 = trs.slice(-50).reduce((a, b) => a + b, 0) / 50;
-  const volRatio = atr14 / atr50;
-
-  // ─── Trend Strength (ADX-like) ───
-  let plusDM = 0, minusDM = 0;
-  for (let i = n - 14; i < n; i++) {
-    const up = data[i].high - data[i - 1].high;
-    const dn = data[i - 1].low - data[i].low;
-    if (up > dn && up > 0) plusDM += up;
-    if (dn > up && dn > 0) minusDM += dn;
+  for (let i = 0; i < data.length; i++) {
+    if (i < period - 1) continue;
+    let s = 0;
+    for (let j = i - period + 1; j <= i; j++) s += trs[j];
+    out.push({ time: data[i].time, value: s / period });
   }
-  const di = (plusDM + minusDM) > 0
-    ? Math.abs(plusDM - minusDM) / (plusDM + minusDM) * 100
-    : 0;
+  return out;
+}
 
-  // ─── EMA slope برای روند ───
-  const k21 = 2 / 22;
-  let e21 = closes[0];
-  const e21arr = [e21];
-  for (let i = 1; i < n; i++) {
-    e21 = closes[i] * k21 + e21 * (1 - k21);
-    e21arr.push(e21);
+// ─────────────────────────────────────────────
+// رندر روی چارت اصلی
+// ─────────────────────────────────────────────
+
+function clearIndSeries() {
+  S.maSeries.forEach(s => { try { S.chart.removeSeries(s); } catch (e) {} });
+  S.maSeries = [];
+  if (S.emaSeries) { try { S.chart.removeSeries(S.emaSeries); } catch (e) {} S.emaSeries = null; }
+  S.bbSeries.forEach(s => { try { S.chart.removeSeries(s); } catch (e) {} });
+  S.bbSeries = [];
+  if (S.volSeries) { try { S.chart.removeSeries(S.volSeries); } catch (e) {} S.volSeries = null; }
+  (S.frvpSeries || []).forEach(s => { try { S.chart.removeSeries(s); } catch (e) {} });
+  S.frvpSeries = [];
+  // price lines on candle series
+  try {
+    if (S.series && S._frvpPriceLines) {
+      S._frvpPriceLines.forEach(function (pl) {
+        try { S.series.removePriceLine(pl); } catch (e0) {}
+      });
+    }
+  } catch (e1) {}
+  S._frvpPriceLines = [];
+  futureOverlaySeries.forEach(s => { try { S.chart.removeSeries(s); } catch (e) {} });
+  futureOverlaySeries = [];
+  Object.keys(futurePaneSeries).forEach(key => {
+    const value = futurePaneSeries[key];
+    const list = Array.isArray(value) ? value : [value];
+    const chart = key === 'rsi' ? S.rsiChart : key === 'macd' ? S.macdChart : key === 'stoch' ? S.stochChart : S.atrChart;
+    list.filter(Boolean).forEach(s => { try { chart && chart.removeSeries(s); } catch (e) {} });
+    futurePaneSeries[key] = Array.isArray(value) ? [] : null;
+  });
+}
+
+export function applyIndicators() {
+  if (!S.chart || !S.candles || !S.candles.length) return;
+  clearIndSeries();
+  const d = S.candles;
+
+  // MA
+  if (S.inds.ma) {
+    const colors = ['#f0b90b', '#58a6ff', '#a371f7'];
+    [7, 25, 99].forEach((per, i) => {
+      const s = S.chart.addLineSeries({
+        color: colors[i],
+        lineWidth: 1,
+        priceLineVisible: false,
+        lastValueVisible: true,
+        title: 'MA' + per
+      });
+      safeSetData(s, sma(d, per));
+      S.maSeries.push(s);
+      futureOverlaySeries.push(addFutureLine(S.chart, sma(d, per), colors[i], 'MA' + per + ' forecast'));
+    });
   }
-  const e21Slope = (e21arr[n - 1] - e21arr[n - 10]) / e21arr[n - 10];
 
-  // ─── Bollinger Width (تنگ شدن = انفجار نزدیک) ───
-  const window20 = closes.slice(-20);
-  const mean20 = window20.reduce((a, b) => a + b, 0) / 20;
-  const variance = window20.reduce((s, c) => s + (c - mean20) ** 2, 0) / 20;
-  const sd20 = Math.sqrt(variance);
-  const bbWidth = (sd20 * 4) / mean20;
+  // EMA
+  if (S.inds.ema) {
+    S.emaSeries = S.chart.addLineSeries({
+      color: '#ff7b72', lineWidth: 2,
+      priceLineVisible: false, title: 'EMA21'
+    });
+    safeSetData(S.emaSeries, ema(d, 21));
+    futureOverlaySeries.push(addFutureLine(S.chart, ema(d, 21), '#ff7b72', 'EMA21 forecast'));
+  }
 
-  // ─── تشخیص رژیم ───
-  let regime, regimeLabel, color, advice;
+  // Bollinger
+  if (S.inds.bb) {
+    const bb = bollinger(d, 20, 2);
+    const mid = S.chart.addLineSeries({ color: '#8b949e', lineWidth: 1, priceLineVisible: false, title: 'BB' });
+    const up  = S.chart.addLineSeries({ color: '#58a6ff', lineWidth: 1, lineStyle: 2, priceLineVisible: false });
+    const lo  = S.chart.addLineSeries({ color: '#58a6ff', lineWidth: 1, lineStyle: 2, priceLineVisible: false });
+    safeSetData(mid, bb.mid);
+    safeSetData(up, bb.up);
+    safeSetData(lo, bb.lo);
+    S.bbSeries = [mid, up, lo];
+    futureOverlaySeries.push(addFutureLine(S.chart, bb.mid, '#8b949e', 'BB mid forecast'));
+    futureOverlaySeries.push(addFutureLine(S.chart, bb.up, '#58a6ff', 'BB upper forecast'));
+    futureOverlaySeries.push(addFutureLine(S.chart, bb.lo, '#58a6ff', 'BB lower forecast'));
+  }
 
-  if (di > 25 && Math.abs(e21Slope) > 0.015) {
-    regime = e21Slope > 0 ? 'trend_up' : 'trend_down';
-    regimeLabel = e21Slope > 0 ? 'روند صعودی' : 'روند نزولی';
-    color = e21Slope > 0 ? 'gn' : 'rd';
-    advice = 'با روند معامله کن · Trailing Stop';
-  } else if (di < 15 && volRatio < 0.9) {
-    regime = 'range';
-    regimeLabel = 'رنج (Range)';
-    color = 'yl';
-    advice = 'Buy Low / Sell High · در مرزها معامله';
-  } else if (volRatio > 1.5) {
-    regime = 'volatile';
-    regimeLabel = 'نوسان بالا';
-    color = 'rd';
-    advice = 'از معامله پرهیز کن · انتظار برای آرام شدن';
-  } else if (bbWidth < 0.015) {
-    regime = 'squeeze';
-    regimeLabel = 'فشردگی (Squeeze)';
-    color = 'ac';
-    advice = 'انفجار نزدیکه · Breakout بزن';
+  // Volume
+  if (S.inds.vol) {
+    S.volSeries = S.chart.addHistogramSeries({
+      priceFormat: { type: 'volume' },
+      priceScaleId: 'vol',
+      color: 'rgba(88,166,255,0.35)'
+    });
+    S.chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+    const vols = d.map(c => ({
+      time: c.time,
+      value: c.volume || Math.abs(c.close - c.open) * 1000,
+      color: c.close >= c.open ? 'rgba(63,185,80,0.35)' : 'rgba(248,81,73,0.35)'
+    }));
+    safeSetData(S.volSeries, vols);
+  }
+
+
+  // Fixed Range Volume Profile — فقط priceLine (بدون خط تکراری)
+  if (S.inds.frvp) {
+    try {
+      const vp = fixedRangeVolumeProfile(d, 100, 24);
+      if (vp && vp.poc && S.series) {
+        S._frvp = vp;
+        S._frvpPriceLines = [];
+        const used = [];
+        const near = function (a, b) {
+          const ref = Math.max(Math.abs(+b), 1);
+          return Math.abs(+a - +b) / ref < 0.0015; // ~0.15%
+        };
+        const mk = function (price, color, title) {
+          if (!(price > 0) || !isFinite(+price)) return;
+          for (let i = 0; i < used.length; i++) {
+            if (near(price, used[i])) return; // جلوگیری از برچسب روی هم
+          }
+          used.push(+price);
+          try {
+            const pl = S.series.createPriceLine({
+              price: +price,
+              color: color,
+              lineWidth: title === 'POC' ? 2 : 1,
+              lineStyle: 2,
+              axisLabelVisible: true,
+              title: title
+            });
+            S._frvpPriceLines.push(pl);
+          } catch (eL) {}
+        };
+        mk(vp.poc, '#f0b90b', 'POC');
+        mk(vp.vah, '#3fb950', 'VAH');
+        mk(vp.val, '#f85149', 'VAL');
+        // HVN فقط اگر از POC/VAH/VAL جدا باشد
+        let hvnN = 0;
+        (vp.hvn || []).forEach(function (h) {
+          if (hvnN >= 2) return;
+          if (near(h.price, vp.poc) || near(h.price, vp.vah) || near(h.price, vp.val)) return;
+          hvnN++;
+          mk(h.price, '#a371f7', 'HVN' + hvnN);
+        });
+      }
+    } catch (eVp) {
+      console.warn('[FRVP]', eVp);
+    }
   } else {
-    regime = 'neutral';
-    regimeLabel = 'خنثی';
-    color = 'tx2';
-    advice = 'منتظر سیگنال واضح بمون';
+    S._frvp = null;
   }
 
-  return {
-    regime,
-    regimeLabel,
-    color,
-    advice,
-    di: +di.toFixed(1),
-    volRatio: +volRatio.toFixed(2),
-    e21Slope: +(e21Slope * 100).toFixed(2),
-    bbWidth: +(bbWidth * 100).toFixed(2)
-  };
+
+  // RSI, MACD, Stoch, ATR panes
+  renderRsiPane(d);
+  renderMacdPane(d);
+  renderStochPane(d);
+  renderAtrPane(d);
+  try { S.chart.timeScale().applyOptions({ rightOffset: 6 }); } catch (e) {}
 }
 
-// ═══════════════════════════════════════════
-// ─── ۴. Funding & OI Analysis ───
-// ═══════════════════════════════════════════
-export function fundingOI(data) {
-  // فقط اگه داده موجود باشه
-  const fund = S.fund || 0;
-  const oi = S.oi || 0;
+// ─── RSI pane ───
+function renderRsiPane(d) {
+  const el = document.getElementById('rsiBox');
+  if (!el) return;
+  if (!S.inds.rsi) { el.classList.remove('show'); return; }
+  el.classList.add('show');
 
-  if (!fund && !oi) return null;
+  if (!S.rsiChart) {
+    const dark = document.documentElement.getAttribute('data-theme') !== 'light';
+    S.rsiChart = LightweightCharts.createChart(el, {
+      layout: { background: { type: 'solid', color: dark ? '#0d1117' : '#ffffff' }, textColor: dark ? '#8b949e' : '#656d76', fontSize: 10 },
+      grid: { vertLines: { color: dark ? '#21262d' : '#eaeef2' }, horzLines: { color: dark ? '#21262d' : '#eaeef2' } },
+      rightPriceScale: { borderColor: dark ? '#30363d' : '#d0d7de' },
+      timeScale: { borderColor: dark ? '#30363d' : '#d0d7de', visible: false },
+      width: el.clientWidth, height: 80
+    });
+    S.rsiSeries = S.rsiChart.addLineSeries({ color: '#a371f7', lineWidth: 2, title: 'RSI' });
+    S.rsiSeries.createPriceLine({ price: 70, color: 'rgba(248,81,73,0.5)', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: '' });
+    S.rsiSeries.createPriceLine({ price: 30, color: 'rgba(63,185,80,0.5)', lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: '' });
+  }
+  safeSetData(S.rsiSeries, rsi(d, 14));
+  futurePaneSeries.rsi = addFutureLine(S.rsiChart, rsi(d, 14), '#d2a8ff', 'RSI forecast');
+  const rng = S.chart.timeScale().getVisibleLogicalRange();
+  if (rng) S.rsiChart.timeScale().setVisibleLogicalRange(rng);
+}
 
-  // ─── تحلیل Funding ───
-  let fundBias = 'خنثی', fundColor = 'tx2';
-  if (fund > 0.0005) {
-    fundBias = 'Long زیاد · احتمال اصلاح';
-    fundColor = 'rd';
-  } else if (fund > 0.0001) {
-    fundBias = 'Long ملایم';
-    fundColor = 'gn';
-  } else if (fund < -0.0005) {
-    fundBias = 'Short زیاد · احتمال پامپ';
-    fundColor = 'gn';
-  } else if (fund < -0.0001) {
-    fundBias = 'Short ملایم';
-    fundColor = 'rd';
+// ─── MACD pane ───
+function renderMacdPane(d) {
+  const el = document.getElementById('macdBox');
+  if (!el) return;
+  if (!S.inds.macd) { el.classList.remove('show'); return; }
+  el.classList.add('show');
+
+  if (!S.macdChart) {
+    const dark = document.documentElement.getAttribute('data-theme') !== 'light';
+    S.macdChart = LightweightCharts.createChart(el, {
+      layout: { background: { type: 'solid', color: dark ? '#0d1117' : '#ffffff' }, textColor: dark ? '#8b949e' : '#656d76', fontSize: 10 },
+      grid: { vertLines: { color: dark ? '#21262d' : '#eaeef2' }, horzLines: { color: dark ? '#21262d' : '#eaeef2' } },
+      rightPriceScale: { borderColor: dark ? '#30363d' : '#d0d7de' },
+      timeScale: { borderColor: dark ? '#30363d' : '#d0d7de', visible: false },
+      width: el.clientWidth, height: 90
+    });
+    S.macdHist   = S.macdChart.addHistogramSeries({ priceLineVisible: false });
+    S.macdSeries = S.macdChart.addLineSeries({ color: '#58a6ff', lineWidth: 1.5, title: 'MACD' });
+    S.macdSignal = S.macdChart.addLineSeries({ color: '#f0b90b', lineWidth: 1.5, title: 'Signal' });
+  }
+  const m = macdCalc(d);
+  safeSetData(S.macdSeries, m.line);
+  safeSetData(S.macdSignal, m.signal);
+  safeSetData(S.macdHist, m.hist);
+  futurePaneSeries.macd = [
+    addFutureLine(S.macdChart, m.line, '#79c0ff', 'MACD forecast'),
+    addFutureLine(S.macdChart, m.signal, '#ffd866', 'Signal forecast')
+  ].filter(Boolean);
+  const rng = S.chart.timeScale().getVisibleLogicalRange();
+  if (rng) S.macdChart.timeScale().setVisibleLogicalRange(rng);
+}
+
+// ─── Stoch pane ───
+function renderStochPane(d) {
+  const el = document.getElementById('stochBox');
+  if (!el) return;
+  if (!S.inds.stoch) { el.classList.remove('show'); return; }
+  el.classList.add('show');
+
+  if (!S.stochChart) {
+    const dark = document.documentElement.getAttribute('data-theme') !== 'light';
+    S.stochChart = LightweightCharts.createChart(el, {
+      layout: { background: { type: 'solid', color: dark ? '#0d1117' : '#ffffff' }, textColor: dark ? '#8b949e' : '#656d76', fontSize: 10 },
+      grid: { vertLines: { color: dark ? '#21262d' : '#eaeef2' }, horzLines: { color: dark ? '#21262d' : '#eaeef2' } },
+      rightPriceScale: { borderColor: dark ? '#30363d' : '#d0d7de' },
+      timeScale: { visible: false },
+      width: el.clientWidth, height: 80
+    });
+    S.stochK = S.stochChart.addLineSeries({ color: '#58a6ff', lineWidth: 1.5, title: '%K' });
+    S.stochD = S.stochChart.addLineSeries({ color: '#f0b90b', lineWidth: 1.5, title: '%D' });
+    S.stochK.createPriceLine({ price: 80, color: 'rgba(248,81,73,0.4)', lineWidth: 1, lineStyle: 2 });
+    S.stochK.createPriceLine({ price: 20, color: 'rgba(63,185,80,0.4)', lineWidth: 1, lineStyle: 2 });
+  }
+  const st = stochastic(d, 14, 3);
+  safeSetData(S.stochK, st.k);
+  safeSetData(S.stochD, st.d);
+  futurePaneSeries.stoch = [
+    addFutureLine(S.stochChart, st.k, '#79c0ff', '%K forecast'),
+    addFutureLine(S.stochChart, st.d, '#ffd866', '%D forecast')
+  ].filter(Boolean);
+  const rng = S.chart.timeScale().getVisibleLogicalRange();
+  if (rng) S.stochChart.timeScale().setVisibleLogicalRange(rng);
+}
+
+// ─── ATR pane ───
+function renderAtrPane(d) {
+  const el = document.getElementById('atrBox');
+  if (!el) return;
+  if (!S.inds.atr) { el.classList.remove('show'); return; }
+  el.classList.add('show');
+
+  if (!S.atrChart) {
+    const dark = document.documentElement.getAttribute('data-theme') !== 'light';
+    S.atrChart = LightweightCharts.createChart(el, {
+      layout: { background: { type: 'solid', color: dark ? '#0d1117' : '#ffffff' }, textColor: dark ? '#8b949e' : '#656d76', fontSize: 10 },
+      grid: { vertLines: { color: dark ? '#21262d' : '#eaeef2' }, horzLines: { color: dark ? '#21262d' : '#eaeef2' } },
+      rightPriceScale: { borderColor: dark ? '#30363d' : '#d0d7de' },
+      timeScale: { visible: false },
+      width: el.clientWidth, height: 80
+    });
+    S.atrSeries = S.atrChart.addLineSeries({ color: '#a371f7', lineWidth: 2, title: 'ATR' });
+  }
+  const atrData = atr(d, 14);
+  safeSetData(S.atrSeries, atrData);
+  futurePaneSeries.atr = addFutureLine(S.atrChart, atrData, '#d2a8ff', 'ATR forecast');
+  const rng = S.chart.timeScale().getVisibleLogicalRange();
+  if (rng) S.atrChart.timeScale().setVisibleLogicalRange(rng);
+}
+
+// ─────────────────────────────────────────────
+// Toggle اندیکاتور
+// ─────────────────────────────────────────────
+export function toggleInd(name, btn) {
+  S.inds[name] = !S.inds[name];
+  document.querySelectorAll('.ind-bar button[data-ind="' + name + '"]').forEach(b => {
+    b.classList.toggle('on', S.inds[name]);
+    b.setAttribute('aria-pressed', String(!!S.inds[name]));
+  });
+  applyIndicators();
+  
+  // 🆕 اگر چارت Focus باز است، آن را هم به‌روزرسانی کن
+  const focusModal = document.getElementById('focusModal');
+  if (focusModal && focusModal.classList.contains('open')) {
+    if (typeof window.buildFocusChart === 'function') {
+      try { window.buildFocusChart(); } catch (e) { console.error('[Focus] Update error:', e); }
+    }
+  }
+}
+
+window.toggleInd = toggleInd;
+
+
+
+================================================================================
+FILE: js\chart\main-chart.js
+SIZE: 4847
+SHA256: 6109C1D4A53EB37E03FF01A3C944B0A320DDA0EA342F4B5E3C90F804C8623FF6
+================================================================================
+/**
+ * js/chart/main-chart.js
+ * Tabdeal Pro Terminal — چارت اصلی کندل
+ */
+
+import { S } from '../core/state.js';
+import { loadCandles } from '../market/candles.js';
+
+/**
+ * ساخت چارت اصلی
+ */
+export function initChart() {
+  const container = document.getElementById('chartBox');
+  if (!container) {
+    console.warn('[chart] #chartBox یافت نشد');
+    return;
+  }
+  if (typeof LightweightCharts === 'undefined') {
+    console.error('[chart] LightweightCharts لود نشده');
+    return;
   }
 
-  return {
-    fund,
-    oi,
-    fundBias,
-    fundColor,
-    fundPct: (fund * 100).toFixed(4) + '%',
-    oiFmt: oi >= 1e9 ? (oi / 1e9).toFixed(2) + 'B'
-          : oi >= 1e6 ? (oi / 1e6).toFixed(2) + 'M'
-          : oi >= 1e3 ? (oi / 1e3).toFixed(1) + 'K'
-          : oi.toFixed(0)
-  };
+  const dark = document.documentElement.getAttribute('data-theme') !== 'light';
+
+  S.chart = LightweightCharts.createChart(container, {
+    layout: {
+      background: { type: 'solid', color: dark ? '#0d1117' : '#ffffff' },
+      textColor:  dark ? '#8b949e' : '#656d76',
+      fontSize: 12
+    },
+    grid: {
+      vertLines: { color: dark ? '#21262d' : '#eaeef2' },
+      horzLines: { color: dark ? '#21262d' : '#eaeef2' }
+    },
+    crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+    rightPriceScale: {
+      borderColor: dark ? '#30363d' : '#d0d7de',
+      scaleMargins: { top: 0.08, bottom: 0.08 }
+    },
+    timeScale: {
+      borderColor: dark ? '#30363d' : '#d0d7de',
+      timeVisible: true,
+      secondsVisible: false,
+      rightOffset: 5,
+      barSpacing: 14,
+      minBarSpacing: 6
+    },
+    width: container.clientWidth,
+    height: container.clientHeight || 300
+  });
+
+  S.series = S.chart.addCandlestickSeries({
+    upColor:        '#26a69a',
+    downColor:      '#ef5350',
+    borderUpColor:  '#26a69a',
+    borderDownColor:'#ef5350',
+    wickUpColor:    '#26a69a',
+    wickDownColor:  '#ef5350',
+    borderVisible:  true,
+    wickVisible:    true
+  });
+
+  // resize
+  window.addEventListener('resize', () => {
+    if (!S.chart) return;
+    S.chart.applyOptions({
+      width:  container.clientWidth,
+      height: container.clientHeight || 300
+    });
+  });
+
+  // همگام‌سازی zoom با چارت‌های فرعی
+  S.chart.timeScale().subscribeVisibleLogicalRangeChange(range => {
+    if (!range) return;
+    if (S.rsiChart   && S.inds.rsi)   S.rsiChart.timeScale().setVisibleLogicalRange(range);
+    if (S.macdChart  && S.inds.macd)  S.macdChart.timeScale().setVisibleLogicalRange(range);
+    if (S.stochChart && S.inds.stoch) S.stochChart.timeScale().setVisibleLogicalRange(range);
+    if (S.atrChart   && S.inds.atr)   S.atrChart.timeScale().setVisibleLogicalRange(range);
+  });
+
+  console.log('[chart] init done');
 }
 
-// ═══════════════════════════════════════════
-// ─── Build All ───
-// ═══════════════════════════════════════════
-export function buildAdvancedTA2(data) {
-  return {
-    vp: volumeProfile(data, 20),
-    mtf: mtfConfluence(),
-    regime: marketRegime(data),
-    fundOi: fundingOI(data)
-  };
+/**
+ * تغییر تایم‌فریم
+ */
+/** همگام‌سازی labTF با تایم‌فریم چارت (همه TFها از جمله 3m) */
+function syncLabTF(tf) {
+  const labTF = document.getElementById('labTF');
+  if (!labTF || !tf) return;
+  const opts = Array.from(labTF.options || []).map(o => o.value);
+  if (!opts.includes(tf)) {
+    const o = document.createElement('option');
+    o.value = tf;
+    o.textContent = tf;
+    labTF.appendChild(o);
+  }
+  labTF.value = tf;
 }
 
-// ═══════════════════════════════════════════
-// ─── تزریق به window ───
-// ═══════════════════════════════════════════
-Object.assign(window, {
-  volumeProfile,
-  mtfConfluence,
-  marketRegime,
-  fundingOI,
-  buildAdvancedTA2
-});
+export function setTF(tf, btn) {
+  try {
+    if (window.lockUserTf) window.lockUserTf();
+    else if (window.SmartTF) {
+      window.SmartTF.userLocked = true;
+      window.SmartTF.autoSwitch = false;
+    }
+  } catch (e) {}
+  try { window.setTF = setTF; } catch (e) {}
+  S.tf = tf;
+  document.querySelectorAll('#tfBar button[data-tf]').forEach(b => {
+    b.classList.toggle('on', b.getAttribute('data-tf') === tf);
+  });
+  // ⭐ Lab / تحلیل / موتورها → همان TF
+  syncLabTF(tf);
+
+  const p = loadCandles();
+  const after = () => {
+    const labModal = document.getElementById('labModal');
+    if (labModal && labModal.classList.contains('open') && typeof window.labRun === 'function') {
+      try { window.labRun(); } catch (e) {}
+    }
+    // اگر Focus باز است با TF جدید بساز
+    const focusModal = document.getElementById('focusModal');
+    if (focusModal && focusModal.classList.contains('open') && typeof window.buildFocusChart === 'function') {
+      try { window.buildFocusChart(); } catch (e) {}
+    }
+  };
+  if (p && typeof p.then === 'function') p.then(after).catch(after);
+  else setTimeout(after, 400);
+}
+
+/**
+ * زوم روی چارت
+ */
+export function zoomChart(dir) {
+  if (!S.chart) return;
+  const ts = S.chart.timeScale();
+  const r = ts.getVisibleLogicalRange();
+  if (!r) return;
+  const mid = (r.from + r.to) / 2;
+  const span = r.to - r.from;
+  const newSpan = dir > 0 ? span * 0.7 : span * 1.4;
+  const half = newSpan / 2;
+  ts.setVisibleLogicalRange({ from: mid - half, to: mid + half });
+}
+
+/**
+ * بازنشانی زوم
+ */
+export function resetZoom() {
+  if (!S.chart || !S.candles.length) return;
+  const n = S.candles.length;
+  const visible = Math.min(70, n);
+  S.chart.timeScale().setVisibleLogicalRange({
+    from: n - visible,
+    to:   n + 2
+  });
+}
+try { window.setTF = setTF; } catch (e) {}
+
+
+
+================================================================================
+FILE: js\chart\position-lines.js
+SIZE: 7296
+SHA256: 471EFB9EB8F9435445720EE0F2CB9FD882CACAC6A68A584954BB1A61ACD3ED57
+================================================================================
+/**
+ * position-lines.js
+ * خطوط پوزیشن دستی + برچسب سود/زیان سمت چپ چارت
+ * فقط manual (نه auto-trader / auto-mini)
+ */
+import { S } from '../core/state.js';
+
+const _priceLines = { main: [], focus: [] };
+const _labelLayers = { main: null, focus: null };
+
+function isManualPos(p) {
+  if (!p) return false;
+  if (p.autoMini || p.fromAuto || p.autoTrade || p.bot === 'auto' || p.bot === 'mini') return false;
+  if (p.source === 'auto' || p.source === 'auto-mini' || p.source === 'auto-trader') return false;
+  return true;
+}
+
+function liqPrice(entry, side, lev) {
+  lev = Math.max(1, Number(lev) || 10);
+  const mmr = 0.004;
+  if (side === 'BUY' || side === 'LONG') return entry * (1 - 1 / lev + mmr);
+  return entry * (1 + 1 / lev - mmr);
+}
+
+function defaultTPSL(entry, side, lev) {
+  const dist = entry * 0.004;
+  const liq = liqPrice(entry, side, lev);
+  if (side === 'BUY' || side === 'LONG') {
+    return { tp: entry + dist * 2, sl: Math.max(entry - dist * 1.2, liq * 1.002), liq };
+  }
+  return { tp: entry - dist * 2, sl: Math.min(entry + dist * 1.2, liq * 0.998), liq };
+}
+
+function pnlAt(entry, qty, side, price) {
+  const q = Math.abs(qty);
+  if (side === 'BUY' || side === 'LONG' || qty > 0) return q * (price - entry);
+  return q * (entry - price);
+}
+
+function clearPriceLines(series, list) {
+  if (!list || !list.length) return;
+  list.forEach(pl => {
+    try {
+      if (series && typeof series.removePriceLine === 'function') series.removePriceLine(pl);
+      else if (pl && typeof pl.remove === 'function') pl.remove();
+    } catch (e) {}
+  });
+  list.length = 0;
+}
+
+function ensureLabelLayer(containerId, key) {
+  const box = document.getElementById(containerId);
+  if (!box) return null;
+  if (getComputedStyle(box).position === 'static') box.style.position = 'relative';
+  let layer = box.querySelector('.pos-line-labels');
+  if (!layer) {
+    layer = document.createElement('div');
+    layer.className = 'pos-line-labels';
+    layer.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:20;overflow:hidden;';
+    box.appendChild(layer);
+  }
+  _labelLayers[key] = layer;
+  return layer;
+}
+
+function clearLabels(key) {
+  const layer = _labelLayers[key];
+  if (layer) layer.innerHTML = '';
+}
+
+function addDashedLine(series, price, color) {
+  if (!series || !(price > 0)) return null;
+  try {
+    return series.createPriceLine({
+      price: +price,
+      color,
+      lineWidth: 1,
+      lineStyle: 2,
+      axisLabelVisible: false, // مهم: برچسب راست خاموش
+      title: ''
+    });
+  } catch (e) {
+    return null;
+  }
+}
+
+function placeLeftLabel(layer, series, price, text, color) {
+  if (!layer || !series || !(price > 0)) return;
+  let y = null;
+  try { y = series.priceToCoordinate(+price); } catch (e) { y = null; }
+  if (y == null || !isFinite(y)) return;
+
+  const el = document.createElement('div');
+  el.textContent = text;
+  el.style.cssText = [
+    'position:absolute',
+    'left:8px',
+    'top:' + Math.round(y - 9) + 'px',
+    'padding:2px 8px',
+    'border-radius:6px',
+    'font-size:11px',
+    'font-weight:700',
+    'font-variant-numeric:tabular-nums',
+    'letter-spacing:0.2px',
+    'color:#0b1220',
+    'background:' + color,
+    'box-shadow:0 2px 8px rgba(0,0,0,.35)',
+    'white-space:nowrap',
+    'max-width:70%',
+    'overflow:hidden',
+    'text-overflow:ellipsis',
+    'opacity:0.95'
+  ].join(';');
+  layer.appendChild(el);
+}
+
+/**
+ * رسم روی یک series داخل یک container
+ */
+export function drawPositionLinesOnSeries(series, bucketKey, containerId) {
+  if (!series) return;
+
+  clearPriceLines(series, _priceLines[bucketKey]);
+  _priceLines[bucketKey] = [];
+  clearLabels(bucketKey);
+
+  const sym = S.symbol || 'BTCUSDT';
+  const positions = (S.positions || []).filter(p => p.symbol === sym && isManualPos(p));
+  if (!positions.length) return;
+
+  // فقط آخرین پوزیشن دستی هم‌نماد (جلوگیری از شلوغی)
+  const p = positions[positions.length - 1];
+  const entry = Number(p.entry || p.price || 0);
+  if (!(entry > 0)) return;
+
+  const qty = Number(p.qty || 0);
+  const side = qty >= 0 ? 'BUY' : 'SELL';
+  const lev = Number(p.leverage || S.leverage || 10);
+  // TP/SL فقط اگر کاربر خودش تنظیم کرده باشد — پیش‌فرض خودکار نه
+  const userTp = Number(p.tp || p.takeProfit || 0);
+  const userSl = Number(p.sl || p.stopLoss || 0);
+  // از S.tpsl هم بخوان (اگر attach شده)
+  try {
+    (S.tpsl || []).forEach(t => {
+      if (!t || t.status !== 'ACTIVE') return;
+      if (t.posId && p.id && String(t.posId) !== String(p.id)) return;
+      if (t.symbol && t.symbol !== p.symbol) return;
+      if (t.kind === 'TP' || t.type === 'TP') { if (!(userTp > 0) && t.trigger > 0) {/* skip - use only explicit pos fields */} }
+    });
+  } catch (e) {}
+
+  const liq = Number(p.liq || p.liquidationPrice || 0) || liqPrice(entry, side, lev);
+  const margin = Math.abs(qty) * entry / Math.max(1, lev);
+
+  const lines = [
+    { price: entry, color: '#3b82f6', label: 'ENTRY  ' + entry.toFixed(2) + '  ·  x' + lev + '  ·  ' + Math.abs(qty).toFixed(4) + '  ·  mrg ' + margin.toFixed(1) },
+    { price: liq,   color: '#eab308', label: 'LIQ  ' + liq.toFixed(2) }
+  ];
+  if (userTp > 0) {
+    const tpPnl = pnlAt(entry, qty, side, userTp);
+    lines.push({ price: userTp, color: '#22c55e', label: 'TP  ' + userTp.toFixed(2) + '  ·  ' + (tpPnl >= 0 ? '+' : '') + tpPnl.toFixed(1) + ' USDT' });
+  }
+  if (userSl > 0) {
+    const slPnl = pnlAt(entry, qty, side, userSl);
+    lines.push({ price: userSl, color: '#ef4444', label: 'SL  ' + userSl.toFixed(2) + '  ·  ' + (slPnl >= 0 ? '+' : '') + slPnl.toFixed(1) + ' USDT' });
+  }
+
+  lines.forEach(L => {
+    const pl = addDashedLine(series, L.price, L.color);
+    if (pl) _priceLines[bucketKey].push(pl);
+  });
+
+  const layer = ensureLabelLayer(containerId, bucketKey);
+  if (layer) {
+    lines.forEach(L => placeLeftLabel(layer, series, L.price, L.label, L.color));
+  }
+}
+
+export function refreshAllPositionLines() {
+  try {
+    if (S.series) drawPositionLinesOnSeries(S.series, 'main', 'chartBox');
+  } catch (e) { console.warn('[POS-LINES] main', e); }
+  try {
+    if (S.focusSeries) drawPositionLinesOnSeries(S.focusSeries, 'focus', 'focusChartBox');
+  } catch (e) { console.warn('[POS-LINES] focus', e); }
+}
+
+export function clearAllPositionLines() {
+  try { if (S.series) clearPriceLines(S.series, _priceLines.main); } catch (e) {}
+  try { if (S.focusSeries) clearPriceLines(S.focusSeries, _priceLines.focus); } catch (e) {}
+  _priceLines.main = [];
+  _priceLines.focus = [];
+  clearLabels('main');
+  clearLabels('focus');
+}
+
+let _timer = null;
+export function schedulePositionLinesRefresh() {
+  if (_timer) clearTimeout(_timer);
+  _timer = setTimeout(refreshAllPositionLines, 80);
+}
+
 if (typeof window !== 'undefined') {
-  window.volumeProfile = volumeProfile;
-  window.fixedRangeVolumeProfile = fixedRangeVolumeProfile;
-  window.marketRegime = marketRegime;
+  window.refreshAllPositionLines = refreshAllPositionLines;
+  window.schedulePositionLinesRefresh = schedulePositionLinesRefresh;
+  window.clearAllPositionLines = clearAllPositionLines;
+
+  // همگام با اسکرول/زوم چارت — برچسب‌ها را جابه‌جا کن
+  setInterval(() => {
+    try {
+      if ((S.positions || []).some(isManualPos)) refreshAllPositionLines();
+    } catch (e) {}
+  }, 2000);
 }
 
+
+
+================================================================================
+FILE: js\chart\prediction.js
+SIZE: 17149
+SHA256: 06CE1301B08897FEC58B4734B729B48E8B970CB22AD4D74835A93C2812F2B207
+================================================================================
+/**
+ * js/chart/prediction.js
+ * Tabdeal Pro Terminal — موتور پیش‌بینی چندعاملی
+ */
+
+import { S } from '../core/state.js';
+import { TF_SEC } from '../config/constants.js';
+import { atr, rsi, macdCalc, bollinger, ema } from './indicators.js';
+import { fmt } from '../core/utils.js';
+
+// ─────────────────────────────────────────────
+// هسته امتیازدهی سیگنال
+// ─────────────────────────────────────────────
+export function coreSignalScore(data) {
+  if (!data || data.length < 40) {
+    return { dir: 0, score: 0, atr: 0, rsi: 50, agree: 0, detail: {} };
+  }
+  const n = data.length;
+  const last = data[n - 1];
+  const closes = data.map(c => c.close);
+
+  function emaArr(arr, p) {
+    const k = 2 / (p + 1);
+    const o = [];
+    let e = null;
+    for (let i = 0; i < arr.length; i++) {
+      if (e === null) {
+        if (i < p - 1) { o.push(null); continue; }
+        let s = 0;
+        for (let j = i - p + 1; j <= i; j++) s += arr[j];
+        e = s / p;
+      } else e = arr[i] * k + e * (1 - k);
+      o.push(e);
+    }
+    return o;
+  }
+
+  function linReg(arr, win) {
+    const m = Math.min(win, arr.length);
+    const s = arr.slice(-m);
+    let sx = 0, sy = 0, sxy = 0, sx2 = 0;
+    for (let i = 0; i < m; i++) { sx += i; sy += s[i]; sxy += i * s[i]; sx2 += i * i; }
+    const den = m * sx2 - sx * sx || 1;
+    return { slope: (m * sxy - sx * sy) / den };
+  }
+
+  const atrArr = atr(data, 14);
+  const lastAtr = atrArr.length ? atrArr[atrArr.length - 1].value : last.close * 0.008;
+  const rsiArr = rsi(data, 14);
+  const lastRsi = rsiArr.length ? rsiArr[rsiArr.length - 1].value : 50;
+  const macd = macdCalc(data);
+  const lastMacd = macd.line.length ? macd.line[macd.line.length - 1].value : 0;
+  const lastSig  = macd.signal.length ? macd.signal[macd.signal.length - 1].value : 0;
+
+  const e8  = emaArr(closes, 8);
+  const e21 = emaArr(closes, 21);
+  const e55 = emaArr(closes, 55);
+  const le8  = e8[n - 1], le21 = e21[n - 1], le55 = e55[n - 1];
+
+  const bb = bollinger(data, 20, 2);
+  const bbMid = bb.mid.length ? bb.mid[bb.mid.length - 1].value : last.close;
+  const bbUp  = bb.up.length  ? bb.up[bb.up.length - 1].value  : last.close * 1.01;
+  const bbLo  = bb.lo.length  ? bb.lo[bb.lo.length - 1].value  : last.close * 0.99;
+
+  const ret = (k) => {
+    const i = n - 1 - k;
+    if (i < 0) return 0;
+    return (last.close - data[i].close) / data[i].close;
+  };
+  const mom1 = ret(1), mom3 = ret(3), mom8 = ret(8);
+  const lr = linReg(closes, 20);
+  const slopePct = lr.slope / (last.close || 1);
+
+  // AR(1)
+  const rets = [];
+  for (let i = 1; i < n; i++) rets.push((closes[i] - closes[i - 1]) / (closes[i - 1] || 1));
+  const rs = rets.slice(-30);
+  let mr = 0;
+  rs.forEach(r => mr += r);
+  mr /= (rs.length || 1);
+  let num = 0, den = 0;
+  for (let i = 1; i < rs.length; i++) {
+    num += (rs[i - 1] - mr) * (rs[i] - mr);
+    den += (rs[i - 1] - mr) * (rs[i - 1] - mr);
+  }
+  const ar1 = den ? Math.max(-0.8, Math.min(0.8, num / den)) : 0;
+  const arPred = mr + ar1 * ((rets[rets.length - 1] || 0) - mr);
+
+  let score = 0, wSum = 0;
+  function add(w, v) { score += w * v; wSum += w; }
+  add(1.6, slopePct > 0.0001 ? 1 : slopePct < -0.0001 ? -1 : 0);
+  add(1.4, arPred > 0.00025 ? 1 : arPred < -0.00025 ? -1 : 0);
+  add(1.3, mom3 > 0.001 ? 1 : mom3 < -0.001 ? -1 : 0);
+  add(1.1, mom8 > 0.003 ? 1 : mom8 < -0.003 ? -1 : 0);
+  add(1.4, le8 > le21 ? 1 : -1);
+  add(1.1, le21 > le55 ? 1 : -1);
+  add(1.0, last.close > le21 ? 1 : -1);
+  add(1.1, lastMacd > lastSig ? 1 : -1);
+  add(0.9, lastRsi > 55 ? 1 : lastRsi < 45 ? -1 : 0);
+  add(0.8, last.close > bbMid ? 1 : -1);
+  if (last.close > bbUp || lastRsi > 78) add(1.2, -1);
+  if (last.close < bbLo || lastRsi < 22) add(1.2, 1);
+
+  let dirScore = wSum ? score / wSum : 0;
+  const h1 = mom1 > 0 ? 1 : mom1 < 0 ? -1 : 0;
+  const h3 = mom3 > 0 ? 1 : mom3 < 0 ? -1 : 0;
+  const h8 = mom8 > 0 ? 1 : mom8 < 0 ? -1 : 0;
+  const agree = ((h1 === h3 ? 1 : 0) + (h3 === h8 ? 1 : 0) + (h1 === h8 ? 1 : 0)) / 3;
+  if (agree < 0.34) dirScore *= 0.5;
+  else if (agree >= 1) dirScore *= 1.05;
+  if (Math.abs(dirScore) < 0.12) dirScore *= 0.4;
+
+  return {
+    dir: dirScore > 0.15 ? 1 : dirScore < -0.15 ? -1 : 0,
+    score: dirScore,
+    atr: lastAtr,
+    rsi: lastRsi,
+    agree,
+    detail: { slopePct, arPred, mom3, mom8, le8, le21, lastMacd, lastSig, bbMid }
+  };
+}
+
+// ─────────────────────────────────────────────
+// پیش‌بینی پیشرفته
+// ─────────────────────────────────────────────
+export function predictCandlesAdvanced(data, ahead, opts) {
+  opts = opts || {};
+  if (!data || data.length < 50) {
+    return { forecast: [], dir: 'neutral', acc: 50, target: 0, band: [], metrics: {} };
+  }
+  const last = data[data.length - 1];
+  const st = TF_SEC[S.tf] || 900;
+  ahead = Math.max(1, Math.min(24, ahead || 8));
+  const n = data.length;
+
+  const core = coreSignalScore(data);
+  let dirScore = core.score;
+
+  if (opts.forceDir != null) {
+    const fd = Number(opts.forceDir);
+    if (fd > 0.05) dirScore = Math.max(0.2, Math.abs(dirScore) * 0.35 + Math.min(1, fd) * 0.65);
+    else if (fd < -0.05) dirScore = -Math.max(0.2, Math.abs(dirScore) * 0.35 + Math.min(1, -fd) * 0.65);
+    else dirScore *= 0.25;
+  }
+  if (opts.forceScore != null) dirScore = Number(opts.forceScore);
+
+  // کالیبراسیون از تستر (اگر موجود باشد)
+  try {
+    const cal = (typeof window !== 'undefined' && (window.__predCal || (window.S && window.S.predCal))) || null;
+    if (cal) {
+      if (cal.dirBias) dirScore += Number(cal.dirBias) * 8; // تقویت اثر bias روی جهت
+      // اگر دقت تاریخی ضعیف بوده، strength را کمی محافظه‌کار کن
+      if (cal.samples >= 40 && cal._lastDirAcc != null && cal._lastDirAcc < 0.53) {
+        dirScore *= 0.85;
+      }
+    }
+  } catch (eCal) {}
+  const dir = dirScore > 0.12 ? 'up' : dirScore < -0.12 ? 'dn' : 'neutral';
+  let strength = Math.min(1, Math.abs(dirScore));
+  try {
+    const cal = (typeof window !== 'undefined' && (window.__predCal || (window.S && window.S.predCal))) || null;
+    if (cal && cal.rangeScale != null) {
+      // rangeScale روی ATR مؤثر می‌شود پایین‌تر
+    }
+  } catch (e2) {}
+  const lastAtr = core.atr || last.close * 0.008;
+
+  // calibration from recent conditional moves
+  const sampleRets = [];
+  for (let i = 40; i < n - 1; i++) {
+    const w = data.slice(0, i + 1);
+    const sc = coreSignalScore(w);
+    if (Math.abs(sc.score) < 0.12) continue;
+    const actual = (data[i + 1].close - data[i].close) / (data[i].close || 1);
+    if (sc.score > 0 && actual > 0) sampleRets.push(actual);
+    if (sc.score < 0 && actual < 0) sampleRets.push(Math.abs(actual));
+  }
+  sampleRets.sort((a, b) => a - b);
+  const medMove = sampleRets.length
+    ? sampleRets[Math.floor(sampleRets.length * 0.5)]
+    : lastAtr / last.close * 0.35;
+
+  const stepRet = medMove * strength * 0.55;
+  const sign = dir === 'up' ? 1 : dir === 'dn' ? -1 : 0;
+
+  // templates from history
+  const rawTemplates = [];
+  for (let i = Math.max(1, n - 100); i < n; i++) {
+    const c = data[i];
+    const tr = c.high - c.low;
+    if (tr <= 0) continue;
+    rawTemplates.push({
+      bull: c.close >= c.open,
+      tr,
+      body: Math.abs(c.close - c.open),
+      up: c.high - Math.max(c.open, c.close),
+      dn: Math.min(c.open, c.close) - c.low
+    });
+  }
+  const trs = rawTemplates.map(t => t.tr).sort((a, b) => a - b);
+  let medTR0 = trs.length ? trs[Math.floor(trs.length / 2)] : lastAtr;
+  try {
+    const calR = (typeof window !== 'undefined' && (
+      (typeof window.getPredCalibration === 'function' ? window.getPredCalibration() : null)
+      || window.__predCal || (window.S && window.S.predCal)
+    )) || null;
+    if (calR && calR.rangeScale != null && isFinite(+calR.rangeScale)) {
+      medTR0 = medTR0 * Math.max(0.55, Math.min(1.45, +calR.rangeScale));
+    }
+  } catch (eR) {}
+
+  // نسبت wick از رژیم اخیر (۲۰–۴۰ کندل) + تقارن ترند
+  let wickUpMed = 0.35, wickDnMed = 0.35;
+  try {
+    const win = Math.min(40, Math.max(20, n - 1));
+    const ups = [], dns = [];
+    let upMoves = 0, dnMoves = 0;
+    for (let i = Math.max(1, n - win); i < n; i++) {
+      const bar = data[i];
+      const bodyTop = Math.max(bar.open, bar.close);
+      const bodyBot = Math.min(bar.open, bar.close);
+      const rng = Math.max(1e-12, bar.high - bar.low);
+      ups.push((bar.high - bodyTop) / rng);
+      dns.push((bodyBot - bar.low) / rng);
+      if (bar.close >= bar.open) upMoves++; else dnMoves++;
+    }
+    if (ups.length) {
+      ups.sort(function (a, b) { return a - b; });
+      dns.sort(function (a, b) { return a - b; });
+      wickUpMed = ups[Math.floor(ups.length * 0.5)];
+      wickDnMed = dns[Math.floor(dns.length * 0.5)];
+      // در ترند صعودی: wick پایین معمولاً کوتاه‌تر؛ نزولی بالعکس
+      const bullish = upMoves > dnMoves * 1.15;
+      const bearish = dnMoves > upMoves * 1.15;
+      if (bullish) { wickDnMed *= 0.85; wickUpMed *= 1.05; }
+      if (bearish) { wickUpMed *= 0.85; wickDnMed *= 1.05; }
+      wickUpMed = Math.max(0.08, Math.min(0.55, wickUpMed));
+      wickDnMed = Math.max(0.08, Math.min(0.55, wickDnMed));
+    }
+  } catch (eW) {}
+
+  let seed = ((last.time || 1) ^ (Math.floor(last.close * 100))) >>> 0;
+  function rnd() {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  }
+
+  // حجم میانه برای پیش‌بینی volume
+  let medVol0 = 0;
+  try {
+    const vols = [];
+    for (let i = Math.max(1, n - 40); i < n; i++) {
+      const v = data[i].volume != null ? +data[i].volume : (data[i].v != null ? +data[i].v : null);
+      if (v != null && v > 0 && isFinite(v)) vols.push(v);
+    }
+    if (vols.length) {
+      vols.sort((a, b) => a - b);
+      medVol0 = vols[Math.floor(vols.length / 2)];
+    }
+    const calV = (typeof window !== 'undefined' && (window.__predCal || (window.S && window.S.predCal))) || null;
+    if (calV && calV.volScale != null && isFinite(+calV.volScale)) {
+      medVol0 = medVol0 * Math.max(0.4, Math.min(2.2, +calV.volScale));
+    }
+  } catch (eVol) {}
+
+  const forecast = [];
+  const band = [];
+  let price = last.close;
+  const pAlign = sign === 0 ? 0.5 : (0.58 + 0.28 * strength);
+
+  for (let i = 1; i <= ahead; i++) {
+    const wantBull = sign === 0
+      ? (rnd() > 0.5)
+      : (rnd() < (sign > 0 ? pAlign : (1 - pAlign)));
+    let pool = rawTemplates.filter(t => t.bull === wantBull);
+    if (pool.length < 2) pool = rawTemplates;
+    const tpl = pool[Math.floor(rnd() * pool.length)];
+
+    let tr = tpl.tr;
+    if (tr > medTR0 * 2.5) tr = medTR0 * 1.4;
+    if (tr < medTR0 * 0.35) tr = medTR0 * 0.7;
+
+    const bodyRatio = tpl.body / tpl.tr;
+    const upRatio   = tpl.up / tpl.tr;
+    const dnRatio   = tpl.dn / tpl.tr;
+    const body = tr * bodyRatio;
+    const up   = tr * Math.max(0.08, Math.min(0.70, (typeof wickUpMed === "number" ? wickUpMed * 0.70 + upRatio * 0.30 : upRatio)));
+    const dn   = tr * Math.max(0.08, Math.min(0.70, (typeof wickDnMed === "number" ? wickDnMed * 0.70 + dnRatio * 0.30 : dnRatio)));
+
+    const o = price;
+    let c = wantBull ? (o + body) : (o - body);
+
+    if (sign !== 0) {
+      const bias = sign * medTR0 * 0.08 * strength * Math.exp(-0.04 * (i - 1));
+      c += bias;
+      if (wantBull && c < o) c = o + body * 0.6;
+      if (!wantBull && c > o) c = o - body * 0.6;
+    }
+
+    let h = Math.max(o, c) + up;
+    let l = Math.min(o, c) - dn;
+    try {
+      const calHL = (typeof window !== 'undefined' && (
+        (typeof window.getPredCalibration === 'function' ? window.getPredCalibration() : null)
+        || window.__predCal || (window.S && window.S.predCal)
+      )) || null;
+      if (calHL) {
+        const mid0 = (h + l) / 2;
+        const up0 = h - Math.max(o, c);
+        const dn0 = Math.min(o, c) - l;
+        const hs = Math.max(0.55, Math.min(1.5, +(calHL.highScale || 1)));
+        const ls = Math.max(0.55, Math.min(1.5, +(calHL.lowScale || 1)));
+        h = Math.max(o, c) + up0 * hs;
+        l = Math.min(o, c) - dn0 * ls;
+      }
+    } catch (eHL) {}
+    // FRVP bias: اگر خارج از Value Area است، کمی به سمت POC بکش
+    try {
+      const vp = (typeof window !== 'undefined' && window.S && window.S._frvp) ? window.S._frvp : null;
+      if (vp && vp.poc > 0 && isFinite(vp.poc)) {
+        const poc = +vp.poc;
+        const vah = +vp.vah || poc;
+        const val = +vp.val || poc;
+        if (c > vah) c = c * 0.88 + Math.min(c, vah + (c - vah) * 0.35) * 0.12;
+        else if (c < val) c = c * 0.88 + Math.max(c, val - (val - c) * 0.35) * 0.12;
+        // جذب ضعیف به POC
+        c = c * 0.97 + poc * 0.03;
+        // جهت کلی اگر بایاس خرید/فروش قوی
+        if (vp.buySellRatio > 1.15) c = c * 0.995 + Math.max(c, o) * 0.005;
+        if (vp.buySellRatio < 0.87) c = c * 0.995 + Math.min(c, o) * 0.005;
+      }
+    } catch (eFrvp) {}
+    h = Math.max(h, o, c);
+    l = Math.min(l, o, c);
+
+    if (h - l < medTR0 * 0.4) {
+      const mid = (h + l) / 2;
+      h = mid + medTR0 * 0.25;
+      l = mid - medTR0 * 0.25;
+      h = Math.max(h, o, c);
+      l = Math.min(l, o, c);
+    }
+
+    const t = last.time + i * st;
+    // حجم پیش‌بینی: میانه × ضریب بر اساس قدرت حرکت و فاصله افق
+    let volPred = medVol0 > 0 ? medVol0 * (0.75 + 0.5 * strength) * Math.exp(-0.03 * (i - 1)) : null;
+    if (volPred != null) {
+      const trRatio = medTR0 > 0 ? (h - l) / medTR0 : 1;
+      volPred *= Math.max(0.5, Math.min(1.8, trRatio));
+    }
+    forecast.push({
+      time: t,
+      open:  +o.toFixed(8),
+      high:  +h.toFixed(8),
+      low:   +l.toFixed(8),
+      close: +c.toFixed(8),
+      volume: volPred != null ? +volPred.toFixed(4) : undefined
+    });
+    band.push({ time: t, up: h + medTR0 * 0.15, dn: l - medTR0 * 0.15 });
+    price = c;
+  }
+
+  // Walk-forward accuracy (honest)
+  let hits = 0, total = 0;
+  const btStart = Math.max(45, n - 90);
+  for (let i = btStart; i < n - 1; i++) {
+    const sc = coreSignalScore(data.slice(0, i + 1));
+    if (Math.abs(sc.score) < 0.14) continue;
+    const predUp = sc.score > 0;
+    const actual = data[i + 1].close > data[i].close;
+    total++;
+    if (predUp === actual) hits++;
+  }
+  const dirAcc = total ? Math.round((hits / total) * 100) : 50;
+
+  let highHits = 0, lowHits = 0, hl = 0;
+  for (let i = btStart; i < n - 1; i++) {
+    const a = atr(data.slice(0, i + 1), 14);
+    const la = a.length ? a[a.length - 1].value : data[i].close * 0.01;
+    hl++;
+    if (data[i + 1].high <= data[i].close + la * 0.9) highHits++;
+    if (data[i + 1].low  >= data[i].close - la * 0.9) lowHits++;
+  }
+  const highAcc = hl ? Math.round(highHits / hl * 100) : 50;
+  const lowAcc  = hl ? Math.round(lowHits  / hl * 100) : 50;
+  let acc = Math.round(dirAcc * 0.55 + highAcc * 0.225 + lowAcc * 0.225);
+  acc = Math.max(42, Math.min(dirAcc >= 55 ? 72 : 68, acc));
+
+  return {
+    forecast, band, dir, acc,
+    target: forecast.length ? forecast[forecast.length - 1].close : last.close,
+    metrics: {
+      dirAcc, highAcc, lowAcc, samples: total,
+      atr: lastAtr, rsi: core.rsi,
+      dirScore: +dirScore.toFixed(3),
+      strength: +strength.toFixed(3),
+      agree: +core.agree.toFixed(2),
+      medMove: +medMove.toFixed(6),
+      stepRet: +stepRet.toFixed(6),
+      method: 'signal-first-aligned-v4'
+    }
+  };
+}
+
+// ─── Wrapper برای سازگاری ───
+export function predictCandles(data, ahead) {
+  const r = predictCandlesAdvanced(data, ahead || 12);
+  return {
+    forecast: r.forecast || [],
+    dir: r.dir,
+    acc: r.acc,
+    slope: r.metrics && r.metrics.dirScore,
+    n: (r.forecast || []).length,
+    note: r.metrics && r.metrics.method
+  };
+}
+if (typeof window !== 'undefined') {
+  window.predictCandlesAdvanced = predictCandlesAdvanced;
+}
+
+
+/**
+ * منبع واحد پیش‌بینی برای Lab + فوکوس + تستر
+ */
+export function getSharedForecast(data, ahead, opts) {
+  opts = opts || {};
+  const n = Math.max(1, Math.min(24, ahead || 12));
+  try {
+    const r = predictCandlesAdvanced(data, n, opts);
+    const fc = (r && Array.isArray(r.forecast)) ? r.forecast : [];
+    return {
+      forecast: fc.map(function (c) {
+        return {
+          time: Math.floor(+c.time),
+          open: +c.open,
+          high: Math.max(+c.high, +c.open, +c.close),
+          low: Math.min(+c.low, +c.open, +c.close),
+          close: +c.close,
+          volume: c.volume != null ? +c.volume : undefined
+        };
+      }),
+      dir: r && r.dir,
+      metrics: r && r.metrics
+    };
+  } catch (e) {
+    return { forecast: [], dir: 'neutral', metrics: {} };
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.getSharedForecast = getSharedForecast;
+}
+
+
+
+================================================================================
+FILE: js\chart\pred-tester.js
+SIZE: 51979
+SHA256: EA16E3D92B7CF4EA64B65A4AD33DF2B897DAAE89E7669B06857F17AC1569737A
+================================================================================
+/**
+ * pred-tester.js
+ * تستر دقت پیش‌بینی کندل + گزارش + کالیبراسیون خودکار
+ *
+ * - هر بار پیش‌بینی ذخیره می‌شود
+ * - بعد از بسته شدن کندل واقعی، با پیش‌بینی مقایسه می‌شود
+ * - متریک: جهت، خطای High/Low، خطای Close، حجم (اگر باشد)
+ * - کالیبراسیون bias برای پیش‌بینی‌های بعدی
+ * - پنل گزارش در فوکوس
+ */
+import { S } from '../core/state.js';
+import { TF_SEC } from '../config/constants.js';
+
+const STORE_KEY = 'bitking_pred_tester_v1';
+const CAL_KEY = 'bitking_pred_cal_v1';
+const MAX_LOG = 1200;
+
+/** @type {{logs: any[], stats: object}} */
+let STATE = loadState();
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (!raw) return { logs: [], stats: emptyStats(), byKey: {} };
+    const o = JSON.parse(raw);
+    return {
+      logs: Array.isArray(o.logs) ? o.logs : [],
+      stats: Object.assign(emptyStats(), o.stats || {}),
+      byKey: (o.byKey && typeof o.byKey === 'object') ? o.byKey : {}
+    };
+  } catch (e) {
+    return { logs: [], stats: emptyStats(), byKey: {} };
+  }
+}
+
+function emptyStats() {
+  return {
+    n: 0,
+    dirHits: 0,
+    closeErrPctSum: 0,
+    highErrPctSum: 0,
+    lowErrPctSum: 0,
+    rangeErrPctSum: 0,
+    volErrPctSum: 0,
+    volN: 0,
+    strongN: 0,
+    strongDirHits: 0
+  };
+}
+
+function bucketKey(sym, tf) {
+  return String(sym || 'BTCUSDT') + '|' + String(tf || '15m');
+}
+
+
+/** پاک‌سازی ملایم: فقط تکرارهای الکی همان actC — یکی را نگه می‌دارد، بقیهٔ تکراری را حذف */
+function sanitizeCorruptedEvals() {
+  try {
+    if (!STATE.logs || !STATE.logs.length) return 0;
+    const evals = STATE.logs.filter(function (r) { return r && r.evaluated && r.actual; });
+    if (evals.length < 4) return 0;
+
+    const groups = {};
+    evals.forEach(function (r) {
+      const ac = r.actual && r.actual.c;
+      if (ac == null || !isFinite(+ac)) return;
+      // کلید: sym|tf|close + bucket زمان واقعی اگر باشد
+      const bt = r.actual.t != null ? Math.floor(+r.actual.t) : '';
+      const k = (r.sym || '') + '|' + (r.tf || '') + '|' + (+ac).toFixed(2) + '|' + bt;
+      if (!groups[k]) groups[k] = [];
+      groups[k].push(r);
+    });
+
+    let removed = 0;
+    const dropIds = {};
+    Object.keys(groups).forEach(function (k) {
+      const g = groups[k];
+      if (g.length <= 1) return;
+      // نگه داشتن اولین (قدیمی‌ترین predTime)، حذف تکرارها
+      g.sort(function (a, b) { return (a.predTime || 0) - (b.predTime || 0); });
+      for (let i = 1; i < g.length; i++) {
+        if (g[i] && g[i].id) dropIds[g[i].id] = true;
+      }
+    });
+
+    if (Object.keys(dropIds).length) {
+      STATE.logs = STATE.logs.filter(function (r) {
+        if (r && r.id && dropIds[r.id]) { removed++; return false; }
+        return true;
+      });
+      try { saveState(); } catch (eS) {}
+      console.warn('[PRED-TEST] soft-sanitize · removed duplicates=', removed, '· kept unique');
+    }
+    return removed;
+  } catch (e) {
+    return 0;
+  }
+}
+
+/** یک‌بار قله‌های غیرواقعی ۱۰۰٪ را از localStorage پاک کن */
+function scrubFakePeaks() {
+  try {
+    const PEAK_KEY = 'bitking_pred_peak_v1';
+    const raw = localStorage.getItem(PEAK_KEY);
+    if (!raw) return;
+    const peaks = JSON.parse(raw) || {};
+    let changed = false;
+    Object.keys(peaks).forEach(function (k) {
+      const p = peaks[k];
+      if (!p) return;
+      // قله ≥ ۹۵٪ با n کم یا مشکوک → حذف
+      if (p.peak50 != null && p.peak50 >= 95 && (p.peak50N || 0) < 40) {
+        delete peaks[k];
+        changed = true;
+      }
+      if (p.peak50 != null && p.peak50 >= 99) {
+        delete peaks[k];
+        changed = true;
+      }
+    });
+    if (changed) {
+      localStorage.setItem(PEAK_KEY, JSON.stringify(peaks));
+      console.warn('[PRED-TEST] scrubbed fake peaks (≥95–100%)');
+    }
+  } catch (e) {}
+}
+
+
+function ensureBucket(key) {
+  if (!STATE.byKey) STATE.byKey = {};
+  if (!STATE.byKey[key]) STATE.byKey[key] = emptyStats();
+  return STATE.byKey[key];
+}
+
+/** برای لاگ‌های قدیمی بدون horizon: داخل هر batch بر اساس زمان رتبه‌بندی کن */
+function backfillHorizons() {
+  try {
+    const byBatch = {};
+    (STATE.logs || []).forEach(function (r) {
+      if (!r) return;
+      if (r.horizon != null && Number(r.horizon) > 0) return;
+      const b = r.batchId || ('_solo_' + r.id);
+      if (!byBatch[b]) byBatch[b] = [];
+      byBatch[b].push(r);
+    });
+    Object.keys(byBatch).forEach(function (b) {
+      const arr = byBatch[b].slice().sort(function (a, c2) {
+        return Math.floor(Number(a.predTime)) - Math.floor(Number(c2.predTime));
+      });
+      // batch تکی (لاگ قدیمی): horizon=1
+      if (arr.length === 1) {
+        arr[0].horizon = 1;
+        return;
+      }
+      arr.forEach(function (r, i) { r.horizon = i + 1; });
+    });
+  } catch (e) {}
+}
+
+
+
+function saveState() {
+  try {
+    // trim
+    if (STATE.logs.length > MAX_LOG) STATE.logs = STATE.logs.slice(-MAX_LOG);
+    localStorage.setItem(STORE_KEY, JSON.stringify(STATE));
+  } catch (e) {}
+}
+
+function loadCal() {
+  try {
+    const raw = localStorage.getItem(CAL_KEY);
+    if (!raw) return { dirBias: 0, rangeScale: 1, highScale: 1, lowScale: 1, volScale: 1, updatedAt: 0, samples: 0 };
+    const o = Object.assign({ dirBias: 0, rangeScale: 1, highScale: 1, lowScale: 1, volScale: 1, samples: 0 }, JSON.parse(raw));
+    if (o.rangeScale != null) o.rangeScale = Math.max(0.72, Math.min(1.45, +o.rangeScale));
+    if (o.lowScale != null) o.lowScale = Math.max(0.65, Math.min(1.35, +o.lowScale));
+    if (o.highScale != null) o.highScale = Math.max(0.65, Math.min(1.35, +o.highScale));
+    return o;
+  } catch (e) {
+    return { dirBias: 0, rangeScale: 1, highScale: 1, lowScale: 1, volScale: 1, samples: 0 };
+  }
+}
+
+function saveCal(cal) {
+  try { localStorage.setItem(CAL_KEY, JSON.stringify(cal)); } catch (e) {}
+  try { window.__predCal = cal; } catch (e) {}
+}
+
+export function getPredCalibration() {
+  return loadCal();
+}
+
+/**
+ * ثبت یک دسته پیش‌بینی (مثلاً 8–14 کندل آینده)
+ * forecast: [{time, open, high, low, close, volume?}]
+ * meta: { source, strong, signalDir }
+ */
+function detectStrongContext(meta) {
+  try {
+    if (meta && meta.strong === true && meta.source === 'explicit') return true;
+    // فقط سیگنال واقعاً قوی — نه هر conf متوسط
+    const ls = (typeof S !== 'undefined' && S.labSignal) ? S.labSignal : (window.S && window.S.labSignal);
+    if (ls) {
+      const st = String(ls.state || ls.signal || ls.side || '').toUpperCase();
+      const conf = (+ls.confidence || +ls.conf || 0);
+      if (st.indexOf('STRONG') >= 0 && conf >= 72) return true;
+    }
+    if (window.__lastWhaleDanger && (Date.now() - (window.__lastWhaleDanger.at || 0) < 120000)) {
+      if ((window.__lastWhaleDanger.score || 0) >= 0.45) return true;
+    }
+  } catch (e) {}
+  return false;
+}
+
+export function recordPredictionSnapshot(forecast, meta) {
+  if (!Array.isArray(forecast) || !forecast.length) return;
+  const sym = S.symbol || 'BTCUSDT';
+  const tf = S.tf || '15m';
+  const now = Date.now();
+  const batchId = 'b' + now;
+  const isStrong = detectStrongContext(meta || {});
+  const sigDir = (meta && meta.signalDir) || 0;
+  forecast.forEach(function (bar, i) {
+    if (!bar || bar.time == null) return;
+    const pt = Math.floor(+bar.time);
+    const existIdx = STATE.logs.findIndex(function (r) {
+      return !r.evaluated && r.sym === sym && r.tf === tf && Math.floor(Number(r.predTime)) === pt;
+    });
+    const row = {
+      id: batchId + '_' + i,
+      batchId: batchId,
+      sym: sym,
+      tf: tf,
+      horizon: i + 1,
+      predTime: pt,
+      o: +bar.open,
+      h: +bar.high,
+      l: +bar.low,
+      c: +bar.close,
+      v: bar.volume != null ? +bar.volume : null,
+      source: (meta && meta.source) || 'focus',
+      strong: isStrong,
+      signalDir: sigDir,
+      evaluated: false,
+      at: now
+    };
+    if (existIdx >= 0) STATE.logs[existIdx] = row;
+    else STATE.logs.push(row);
+  });
+  saveState();
+}
+
+function normSec(t) {
+  let x = Math.floor(Number(t) || 0);
+  if (x > 1e12) x = Math.floor(x / 1000); // ms → sec
+  return x;
+}
+
+function findActualCandle(timeSec, usedTimes, rowTf) {
+  const bars = S.candles || [];
+  if (!bars.length) return null;
+  const tfKey = rowTf || S.tf || '15m';
+  // فقط وقتی TF ردیف با TF فعلی یکی است (کندل‌ها مال همین TF هستند)
+  if (tfKey !== (S.tf || '15m')) return null;
+  const tf = TF_SEC[tfKey] || TF_SEC[S.tf] || 900;
+  let target = normSec(timeSec);
+  // تراز به ابتدای باکت TF
+  target = Math.floor(target / tf) * tf;
+  if (usedTimes && usedTimes.has(target)) return null; // این افق قبلاً مصرف شده
+
+  let best = null;
+  let bestD = Infinity;
+  for (let i = 0; i < bars.length; i++) {
+    let t = normSec(bars[i].time != null ? bars[i].time : bars[i].t);
+    t = Math.floor(t / tf) * tf;
+    if (usedTimes && usedTimes.has(t)) continue;
+    const d = Math.abs(t - target);
+    if (d < bestD) { bestD = d; best = bars[i]; }
+  }
+  // فقط همان باکت زمانی — نزدیک‌ترین آزاد ممنوع (منبع عدد الکی)
+  if (!best || bestD > 0) return null;
+
+  const lastT = normSec(bars[bars.length - 1].time != null ? bars[bars.length - 1].time : bars[bars.length - 1].t);
+  const lastBucket = Math.floor(lastT / tf) * tf;
+  const bestT = normSec(best.time != null ? best.time : best.t);
+  const bestBucket = Math.floor(bestT / tf) * tf;
+  const nowSec = Math.floor(Date.now() / 1000);
+  // کندل در حال تشکیل را ارزیابی نکن
+  if (bestBucket === lastBucket && nowSec < lastBucket + tf - 5) return null;
+  // برچسب باکت واقعی برای usedTimes
+  best._bucketSec = bestBucket;
+  return best;
+}
+
+/**
+ * ارزیابی پیش‌بینی‌های بسته‌شده
+ */
+export function evaluateClosedPredictions() {
+  try { backfillHorizons(); } catch (eBf2) {}
+  let newly = 0;
+  const calSamples = [];
+  const usedTimes = new Set();
+  // یک predTime فقط یک‌بار ارزیابی شود (آخرین نسخه)
+  const byTime = new Map();
+  STATE.logs.forEach(row => {
+    if (row.evaluated) return;
+    if (row.sym && S.symbol && row.sym !== S.symbol) return;
+    // فقط ردیف‌های همین TF را با کندل‌های فعلی ارزیابی کن
+    if (row.tf && S.tf && row.tf !== S.tf) return;
+    const k = normSec(row.predTime);
+    const prev = byTime.get(k);
+    if (!prev || (row.at || 0) >= (prev.at || 0)) byTime.set(k, row);
+    else row.evaluated = true; // نسخه تکراری قدیمی را رد کن
+  });
+  const queue = Array.from(byTime.values()).sort((a, b) => a.predTime - b.predTime);
+  queue.forEach(row => {
+    if (row.evaluated) return;
+    const act = findActualCandle(row.predTime, usedTimes, row.tf);
+    if (!act) return;
+    const actT = (act._bucketSec != null)
+      ? act._bucketSec
+      : (Math.floor(normSec(act.time != null ? act.time : act.t) / (TF_SEC[row.tf] || TF_SEC[S.tf] || 900)) * (TF_SEC[row.tf] || TF_SEC[S.tf] || 900));
+    usedTimes.add(actT);
+    // افق هدف را هم قفل کن تا predTimeهای مختلف به یک کندل نچسبند
+    try {
+      const tf = TF_SEC[row.tf] || TF_SEC[S.tf] || 900;
+      usedTimes.add(Math.floor(normSec(row.predTime) / tf) * tf);
+    } catch (eU) {}
+
+    const ao = +(act.open != null ? act.open : act.o);
+    const ah = +(act.high != null ? act.high : act.h);
+    const al = +(act.low != null ? act.low : act.l);
+    const ac = +(act.close != null ? act.close : act.c);
+    const av = act.volume != null ? +act.volume : (act.v != null ? +act.v : null);
+
+    const predUp = row.c >= row.o;
+    const actUp = ac >= ao;
+    const dirHit = predUp === actUp ? 1 : 0;
+
+    const base = Math.max(1e-9, ao);
+    const closeErr = Math.abs(row.c - ac) / base;
+    const highErr = Math.abs(row.h - ah) / base;
+    const lowErr = Math.abs(row.l - al) / base;
+    const predRange = Math.max(1e-9, row.h - row.l);
+    const actRange = Math.max(1e-9, ah - al);
+    const rangeErr = Math.abs(predRange - actRange) / base;
+
+    let volErr = null;
+    if (row.v != null && av != null && av > 0) {
+      volErr = Math.abs(row.v - av) / av;
+    }
+
+    row.evaluated = true;
+    row.actual = { o: ao, h: ah, l: al, c: ac, v: av, t: actT };
+    row.dirHit = dirHit;
+    row.closeErr = closeErr;
+    row.highErr = highErr;
+    row.lowErr = lowErr;
+    row.rangeErr = rangeErr;
+    row.volErr = volErr;
+    newly++;
+
+    STATE.stats.n += 1;
+    STATE.stats.dirHits += dirHit;
+    STATE.stats.closeErrPctSum += closeErr * 100;
+    STATE.stats.highErrPctSum += highErr * 100;
+    STATE.stats.lowErrPctSum += lowErr * 100;
+    STATE.stats.rangeErrPctSum += rangeErr * 100;
+    if (volErr != null) {
+      STATE.stats.volErrPctSum += volErr * 100;
+      STATE.stats.volN += 1;
+    }
+    if (row.strong) {
+      STATE.stats.strongN += 1;
+      STATE.stats.strongDirHits += dirHit;
+    }
+
+    calSamples.push({
+      predDir: predUp ? 1 : -1,
+      actDir: actUp ? 1 : -1,
+      predRange,
+      actRange,
+      highErr: (row.h - ah) / base,
+      lowErr: (row.l - al) / base,
+      closeBias: (row.c - ac) / base,
+      volRatio: (row.v != null && av != null && row.v > 0) ? (av / row.v) : null,
+      horizon: row.horizon || 1,
+      sym: row.sym,
+      tf: row.tf
+    });
+    // dirAcc@1
+    try {
+      const hz = (row.horizon == null || row.horizon === 0) ? 1 : Number(row.horizon);
+      if (hz === 1) {
+        STATE.stats.n1 = (STATE.stats.n1 || 0) + 1;
+        STATE.stats.dirHits1 = (STATE.stats.dirHits1 || 0) + dirHit;
+        const bk = ensureBucket(bucketKey(row.sym, row.tf));
+        bk.n1 = (bk.n1 || 0) + 1;
+        bk.dirHits1 = (bk.dirHits1 || 0) + dirHit;
+      }
+    } catch (eH) {}
+  });
+
+  if (newly) {
+    saveState();
+    autoCalibrate(calSamples);
+  }
+  return newly;
+}
+
+/**
+ * کالیبراسیون خودکار — bias جهت و مقیاس سقف/کف
+ */
+function autoCalibrate(samples) {
+  if (!samples || !samples.length) return;
+  // گروه‌بندی per symbol|tf
+  const groups = {};
+  samples.forEach(function (s) {
+    const k = bucketKey(s.sym, s.tf);
+    if (!groups[k]) groups[k] = [];
+    groups[k].push(s);
+  });
+  Object.keys(groups).forEach(function (k) {
+    const parts = k.split('|');
+    const sym = parts[0] || 'BTCUSDT';
+    const tf = parts[1] || '15m';
+    let g = groups[k];
+    try {
+      const absClose = g.map(function (s) { return Math.abs(s.closeBias || 0); }).sort(function (a, b) { return a - b; });
+      const med = absClose.length ? absClose[Math.floor(absClose.length * 0.5)] : 0;
+      const lim = Math.max(0.012, Math.min(0.035, med * 3.5));
+      const filtered = g.filter(function (s) { return Math.abs(s.closeBias || 0) <= lim; });
+      if (filtered.length >= Math.max(1, Math.floor(g.length * 0.5))) g = filtered;
+    } catch (eOut) {}
+    const cal = loadCal(sym, tf);
+    let closeBias = 0, highBias = 0, lowBias = 0, rangeRatio = 0;
+    g.forEach(function (s) {
+      closeBias += s.closeBias;
+      highBias += s.highErr;
+      lowBias += s.lowErr;
+      rangeRatio += s.actRange / Math.max(1e-9, s.predRange);
+    });
+    const n = g.length;
+    closeBias /= n;
+    highBias /= n;
+    lowBias /= n;
+    rangeRatio /= n;
+    // وزن یادگیری کمتر برای TFهای نویزی (1m/3m/5m)
+    const noisyTf = (tf === '1m' || tf === '3m' || tf === '5m');
+    let a = Math.min(0.35, 0.04 + n * 0.025);
+    if (noisyTf) a = Math.min(a, 0.08) * 0.45; // خیلی آهسته‌تر
+    // اگر دقت اخیر این TF خیلی ضعیف است، cal را اصلاً آپدیت نکن
+    try {
+      const recent = (STATE.logs || []).filter(function (r) {
+        return r.evaluated && r.sym === sym && r.tf === tf;
+      }).slice(-30);
+      if (recent.length >= 15) {
+        let hits = 0;
+        recent.forEach(function (r) { if (r.dirHit) hits++; });
+        const accR = hits / recent.length;
+        if (accR < 0.42) {
+          console.log('[PRED-TEST] skip cal · weak TF', tf, 'recentAcc=', (accR * 100).toFixed(1) + '%');
+          return; // فقط همین group را رد کن (forEach callback return)
+        }
+      }
+    } catch (eSkip) {}
+    cal.dirBias = (1 - a) * (cal.dirBias || 0) + a * (-closeBias);
+    cal.rangeScale = (1 - a) * (cal.rangeScale || 1) + a * Math.max(0.75, Math.min(1.25, rangeRatio));
+    cal.highScale = (1 - a) * (cal.highScale || 1) + a * Math.max(0.7, Math.min(1.3, 1 - highBias * 6));
+    // low: اگر lowErr زیاد، lowScale را برای کشیدن wick پایین تنظیم کن
+    cal.lowScale = (1 - a) * (cal.lowScale || 1) + a * Math.max(0.7, Math.min(1.3, 1 + lowBias * 10));
+    try {
+      let volRatioSum = 0, volN = 0;
+      g.forEach(function (s) {
+        if (s.volRatio != null && isFinite(s.volRatio) && s.volRatio > 0) {
+          volRatioSum += s.volRatio;
+          volN++;
+        }
+      });
+      if (volN >= 2) {
+        const vr = volRatioSum / volN;
+        cal.volScale = (1 - a) * (cal.volScale || 1) + a * Math.max(0.5, Math.min(1.8, vr));
+      }
+    } catch (eV) {}
+    cal.samples = (cal.samples || 0) + n;
+    cal.updatedAt = Date.now();
+    try {
+      let n1 = 0, h1 = 0;
+      (STATE.logs || []).forEach(function (r) {
+        if (!r.evaluated || r.sym !== sym || r.tf !== tf) return;
+        const hz = (r.horizon == null || r.horizon === 0) ? 1 : Number(r.horizon);
+        if (hz !== 1) return;
+        n1++;
+        if (r.dirHit) h1++;
+      });
+      if (n1 > 0) cal._lastDirAcc1 = h1 / n1;
+      cal._lastDirAcc = cal._lastDirAcc1;
+    } catch (e) {}
+
+    // ── Phase C: walk-forward سبک روی cal ──
+    // نیمه‌ی جدیدتر نمونه‌ها = OOS؛ اگر بعد از اعمال cal فرضی dirAcc@1 افت کند، cal را commit نکن
+    try {
+      const prev = loadCal(sym, tf);
+      const evalRows = (STATE.logs || []).filter(function (r) {
+        if (!r.evaluated || r.sym !== sym || r.tf !== tf) return false;
+        const hz = (r.horizon == null || r.horizon === 0) ? 1 : Number(r.horizon);
+        return hz === 1;
+      }).sort(function (a, b) { return (a.predTime || 0) - (b.predTime || 0); });
+      if (evalRows.length >= 20) {
+        const cut = Math.floor(evalRows.length * 0.7);
+        const oos = evalRows.slice(cut);
+        let hits = 0;
+        oos.forEach(function (r) { if (r.dirHit) hits++; });
+        const oosAcc = hits / oos.length;
+        // best اولیه را از نمونه کوچک (مثلاً 100%) قفل نکن
+        let bestOos = prev._bestOos1;
+        if (bestOos == null || (prev._bestOosN || 0) < 12) {
+          bestOos = oosAcc;
+        }
+        const minOosN = 10;
+        if (oos.length < minOosN) {
+          cal._lastOos1 = oosAcc;
+          saveCal(cal, sym, tf);
+        } else if (oosAcc + 0.015 >= bestOos) {
+          cal._bestOos1 = Math.max(bestOos, oosAcc);
+          cal._bestOosN = Math.max(prev._bestOosN || 0, oos.length);
+          cal._lastOos1 = oosAcc;
+          saveCal(cal, sym, tf);
+        } else {
+          prev._lastOos1 = oosAcc;
+          prev._rejectedCalAt = Date.now();
+          saveCal(prev, sym, tf);
+          console.log('[PRED-TEST] cal rejected · OOS@1', (oosAcc * 100).toFixed(1) + '% < best', (bestOos * 100).toFixed(1) + '%');
+        }
+      } else {
+        saveCal(cal, sym, tf);
+      }
+    } catch (eWf) {
+      saveCal(cal, sym, tf);
+    }
+  });
+  try {
+    const cur = loadCal();
+    window.__predCal = cur;
+    if (window.S) {
+      window.S.predCal = cur;
+      window.S.predCalVersion = (window.S.predCalVersion || 0) + 1;
+    }
+    window.dispatchEvent(new CustomEvent('PRED_CAL_UPDATED', { detail: cur }));
+  } catch (e) {}
+  try {
+    const now = Date.now();
+    if (!window.__predCalLogAt || now - window.__predCalLogAt > 25000) {
+      window.__predCalLogAt = now;
+      console.log('[PRED-TEST] calibrate per-TF', loadCal());
+    }
+  } catch (eLog) {}
+}
+
+export function getPredReport(opts) {
+  evaluateClosedPredictions();
+  try { backfillHorizons(); } catch (eBf) {}
+  const sym = (opts && opts.sym) || S.symbol || 'BTCUSDT';
+  const tf = (opts && opts.tf) || S.tf || '15m';
+  const key = bucketKey(sym, tf);
+  // همیشه از لاگ‌ها برای scope فعلی بازشماری کن (جلوگیری از byKey کهنه)
+  const st = emptyStats();
+  (STATE.logs || []).forEach(function (r) {
+    if (!r || !r.evaluated) return;
+    if ((r.sym || 'BTCUSDT') !== sym) return;
+    if ((r.tf || '15m') !== tf) return;
+    st.n += 1;
+    st.dirHits += (r.dirHit ? 1 : 0);
+    const hz = (r.horizon == null || r.horizon === 0) ? 1 : Number(r.horizon);
+    if (hz === 1) {
+      st.n1 += 1;
+      st.dirHits1 += (r.dirHit ? 1 : 0);
+    }
+    st.closeErrPctSum += (r.closeErr || 0) * 100;
+    st.highErrPctSum += (r.highErr || 0) * 100;
+    st.lowErrPctSum += (r.lowErr || 0) * 100;
+    st.rangeErrPctSum += (r.rangeErr || 0) * 100;
+    if (r.volErr != null) { st.volErrPctSum += (r.volErr || 0) * 100; st.volN += 1; }
+    if (r.strong) { st.strongN += 1; st.strongDirHits += (r.dirHit ? 1 : 0); }
+  });
+  if (!STATE.byKey) STATE.byKey = {};
+  STATE.byKey[key] = st;
+  const n = st.n || 0;
+  const dirAcc = n ? (st.dirHits / n) * 100 : 0;
+  const n1 = st.n1 || 0;
+  const dirAcc1 = n1 ? (st.dirHits1 / n1) * 100 : 0;
+  // پنجرهٔ اخیر: وضعیت «الان» نه میانگین کل تاریخ
+  let dirAcc50 = 0, n50 = 0, dirAcc1_50 = 0, n1_50 = 0;
+  try {
+    const allE = (STATE.logs || []).filter(function (x) {
+      return x.evaluated && (x.sym || 'BTCUSDT') === sym && (x.tf || '15m') === tf;
+    }).slice().sort(function (a, b) {
+      return (a.predTime || 0) - (b.predTime || 0);
+    });
+    const win = allE.slice(-50);
+    n50 = win.length;
+    let h50 = 0;
+    win.forEach(function (r) { if (r.dirHit) h50++; });
+    dirAcc50 = n50 ? (h50 / n50) * 100 : 0;
+    const win1 = allE.filter(function (r) {
+      const hz = (r.horizon == null || r.horizon === 0) ? 1 : Number(r.horizon);
+      return hz === 1;
+    }).slice(-50);
+    n1_50 = win1.length;
+    let h1w = 0;
+    win1.forEach(function (r) { if (r.dirHit) h1w++; });
+    dirAcc1_50 = n1_50 ? (h1w / n1_50) * 100 : 0;
+  } catch (eW) {}
+
+  // بهترین ثبت‌شده (واقعی) — فقط وقتی نمونه کافی باشد؛ گزارش فعلی را دست نمی‌زند
+  let peak50 = null, peak50N = 0, peakAt = 0;
+  try {
+    const PEAK_KEY = 'bitking_pred_peak_v1';
+    let peaks = {};
+    try { peaks = JSON.parse(localStorage.getItem(PEAK_KEY) || '{}') || {}; } catch (e0) { peaks = {}; }
+    const pk = key;
+    const prev = peaks[pk] || {};
+    // خطای close تقریبی برای فیلتر قله
+    let _avgC = n ? st.closeErrPctSum / n : 0;
+    const peakOk = n50 >= 30 && dirAcc50 < 98 && _avgC < 0.65;
+    if (peakOk && dirAcc50 > (prev.peak50 || 0)) {
+      peaks[pk] = { peak50: dirAcc50, peak50N: n50, peakAt: Date.now(), dirAcc: dirAcc, n: n };
+      try { localStorage.setItem(PEAK_KEY, JSON.stringify(peaks)); } catch (e1) {}
+      prev.peak50 = dirAcc50;
+      prev.peak50N = n50;
+      prev.peakAt = Date.now();
+    }
+    if (prev.peak50 != null && prev.peak50 < 98 && (prev.peak50N || 0) >= 20) {
+      peak50 = prev.peak50;
+      peak50N = prev.peak50N || 0;
+      peakAt = prev.peakAt || 0;
+    } else {
+      peak50 = null; peak50N = 0; peakAt = 0;
+    }
+  } catch (eP) {}
+
+  const avgClose = n ? st.closeErrPctSum / n : 0;
+  const avgHigh = n ? st.highErrPctSum / n : 0;
+  const avgLow = n ? st.lowErrPctSum / n : 0;
+  const avgRange = n ? st.rangeErrPctSum / n : 0;
+  const avgVol = st.volN ? st.volErrPctSum / st.volN : null;
+  const strongAcc = st.strongN ? (st.strongDirHits / st.strongN) * 100 : null;
+  const seenT = new Set();
+  const recent = [];
+  const evals = STATE.logs.filter(function (x) {
+    return x.evaluated && (x.sym || 'BTCUSDT') === sym && (x.tf || '15m') === tf;
+  }).slice().reverse();
+  for (let i = 0; i < evals.length && recent.length < 12; i++) {
+    const r = evals[i];
+    const k = Math.floor(Number(r.predTime));
+    if (seenT.has(k)) continue;
+    seenT.add(k);
+    recent.push(r);
+  }
+  const pending = STATE.logs.filter(function (x) {
+    return !x.evaluated && (x.sym || 'BTCUSDT') === sym && (x.tf || '15m') === tf;
+  }).length;
+  const globalN = (STATE.stats && STATE.stats.n) || 0;
+  const cal = loadCal();
+
+  // نقایص خودکار
+  const issues = [];
+  if (n1 >= 8 && dirAcc1 < 52) issues.push('dirAcc@1 زیر ۵۲٪ — جهت کندل بعدی ضعیف است');
+  else if (n >= 12 && dirAcc < 52) issues.push('دقت جهت کلی زیر ۵۲٪ — مدل جهت‌دار ضعیف است');
+  if (n50 >= 20 && dirAcc50 < 48) issues.push('پنجرهٔ اخیر (۵۰) ضعیف است · dirAcc50=' + dirAcc50.toFixed(1) + '% — رژیم فعلی سخت‌تر از میانگین کل');
+  if (n50 >= 20 && dirAcc >= 60 && dirAcc50 < dirAcc - 12) issues.push('افت نسبت به میانگین کل: کل ' + dirAcc.toFixed(1) + '% ولی اخیر ' + dirAcc50.toFixed(1) + '%');
+  if (n >= 8 && avgHigh > 0.35) issues.push('خطای سقف (High) بالاست — wick بالا زیاد پیش‌بینی می‌شود');
+  if (n >= 8 && avgLow > 0.35) issues.push('خطای کف (Low) بالاست — wick پایین زیاد/کم است');
+  if (n >= 10 && dirAcc >= 90 && avgClose > 0.8) {
+    issues.push('دقت جهت خیلی بالا ولی خطای Close زیاد — ممکن است جهت‌ها در روند یک‌طرفه خوش‌شانس باشند؛ به dirAcc@1 و closeErr هم نگاه کنید');
+  }
+  if (n >= 8 && avgRange > 0.45) issues.push('بازه کندل (H-L) با واقعیت فاصله دارد — rangeScale نیاز به اصلاح');
+  if (strongAcc != null && st.strongN >= 5 && strongAcc < 55) issues.push('سیگنال‌های قوی/نهنگ دقت کافی ندارند');
+  // آستانه نمونه بر اساس خودِ TF فعلی (نه همیشه 15m)
+  const minN = (tf === '1m' || tf === '3m') ? 25 : (tf === '5m') ? 20 : (tf === '15m') ? 18 : 12;
+  if (n < minN) {
+    issues.push('نمونه این TF (' + tf + ') کم است (n=' + n + ') — حداقل ~' + minN + ' ارزیابی برای قضاوت دقت لازم است');
+  }
+
+  return {
+    n, pending, dirAcc, dirAcc1, n1, dirAcc50, n50, dirAcc1_50, n1_50,
+    peak50, peak50N, peakAt,
+    avgClose, avgHigh, avgLow, avgRange, avgVol, strongAcc,
+    strongN: st.strongN, cal: loadCal(sym, tf), recent, issues, updatedAt: Date.now(),
+    scope: key, sym: sym, tf: tf, globalN: globalN
+  };
+}
+
+export function resetPredTester(full) {
+  // full=true همه چیز پاک می‌شود. پیش‌فرض: فقط pending و لاگ‌های ارزیابی‌نشده
+  if (full === true) {
+    STATE = { logs: [], stats: emptyStats(), byKey: {} };
+    saveState();
+    saveCal({ dirBias: 0, rangeScale: 1, highScale: 1, lowScale: 1, volScale: 1, samples: 0, updatedAt: Date.now() });
+    console.warn('[PRED-TEST] FULL reset — یادگیری پاک شد');
+    return;
+  }
+  // soft: آمار و cal حفظ شود
+  STATE.logs = (STATE.logs || []).filter(function (r) { return r.evaluated; });
+  saveState();
+  console.log('[PRED-TEST] soft reset — آمار و cal حفظ شد · n=', STATE.stats && STATE.stats.n);
+}
+
+/** اعمال کالیبراسیون روی یک کندل پیش‌بینی */
+export function applyCalToCandle(c) {
+  if (!c) return c;
+  const cal = loadCal(S.symbol, S.tf);
+  const o = +c.open;
+  const rawClose = +c.close;
+  const wasUp = rawClose >= o; // جهت اصلی بدنه را حفظ کن
+  const body = Math.abs(rawClose - o);
+  // bias فقط جابه‌جایی خفیف — جهت کندل را برعکس نکند
+  let cl = rawClose + (cal.dirBias || 0) * o * 0.35;
+  if (wasUp && cl < o) cl = o + Math.max(body * 0.15, Math.abs(o) * 1e-8);
+  if (!wasUp && cl > o) cl = o - Math.max(body * 0.15, Math.abs(o) * 1e-8);
+  if (wasUp && cl === o) cl = o + Math.max(body * 0.1, Math.abs(o) * 1e-8);
+  if (!wasUp && cl === o) cl = o - Math.max(body * 0.1, Math.abs(o) * 1e-8);
+
+  let h = +c.high;
+  let l = +c.low;
+  const mid = (Math.max(o, cl, h) + Math.min(o, cl, l)) / 2;
+  const half = Math.max(h - l, Math.abs(cl - o)) / 2 * (cal.rangeScale || 1);
+  h = mid + half * (cal.highScale || 1);
+  l = mid - half * (cal.lowScale || 1);
+  h = Math.max(h, o, cl);
+  l = Math.min(l, o, cl);
+  let vol = c.volume != null ? +c.volume : (c.v != null ? +c.v : null);
+  if (vol != null && isFinite(vol) && cal.volScale != null) {
+    vol = vol * Math.max(0.4, Math.min(2.2, +cal.volScale || 1));
+  }
+  const out = Object.assign({}, c, {
+    open: o,
+    close: +cl.toFixed(8),
+    high: +h.toFixed(8),
+    low: +l.toFixed(8)
+  });
+  if (vol != null && isFinite(vol)) out.volume = +vol.toFixed(4);
+  return out;
+}
+
+export function applyCalToForecast(forecast) {
+  if (!Array.isArray(forecast)) return forecast;
+  return forecast.map(applyCalToCandle);
+}
+
+// UI
+
+export function copyPredReport() {
+  const rep = getPredReport();
+  const text = [
+    'BitKing Pred Report',
+    'scope=' + (rep.scope||'') + '\nn=' + rep.n + ' pending=' + rep.pending,
+    'dirAcc=' + rep.dirAcc.toFixed(2) + '%',
+    'dirAcc50=' + (rep.dirAcc50 != null ? rep.dirAcc50.toFixed(2) : 'n/a') + '% n50=' + (rep.n50 || 0),
+    'peak50=' + (rep.peak50 != null ? rep.peak50.toFixed(2) + '%' : 'n/a') + ' (best recorded, n>=12)',
+    'dirAcc@1=' + (rep.dirAcc1 != null ? rep.dirAcc1.toFixed(2) : 'n/a') + '% n1=' + (rep.n1 || 0),
+    'dirAcc@1_50=' + (rep.dirAcc1_50 != null ? rep.dirAcc1_50.toFixed(2) : 'n/a') + '% n1_50=' + (rep.n1_50 || 0),
+    'calOOS@1=' + (rep.cal && rep.cal._lastOos1 != null ? (rep.cal._lastOos1 * 100).toFixed(1) + '%' : 'n/a') +
+      ' best=' + (rep.cal && rep.cal._bestOos1 != null ? (rep.cal._bestOos1 * 100).toFixed(1) + '%' : 'n/a'),
+    'closeErr=' + rep.avgClose.toFixed(4) + '%',
+    'highErr=' + rep.avgHigh.toFixed(4) + '%',
+    'lowErr=' + rep.avgLow.toFixed(4) + '%',
+    'rangeErr=' + rep.avgRange.toFixed(4) + '%',
+    'strongAcc=' + (rep.strongAcc != null ? rep.strongAcc.toFixed(2) + '%' : 'n/a') + ' strongN=' + rep.strongN,
+    'cal: dirBias=' + (rep.cal.dirBias||0) + ' rangeScale=' + (rep.cal.rangeScale||1) + ' volScale=' + (rep.cal.volScale||1) + ' samples=' + (rep.cal.samples||0),
+    'issues:',
+    ...(rep.issues || []).map(i => '- ' + i),
+    'recent:',
+    ...(rep.recent || []).slice(0, 8).map(r => (r.dirHit?'OK':'MISS') + ' predC=' + r.c + ' actC=' + (r.actual&&r.actual.c) + ' err=' + (r.closeErr!=null?(r.closeErr*100).toFixed(3):'-'))
+  ].join('\n');
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function(){ alert('گزارش کپی شد'); }).catch(function(){ window.prompt('کپی کنید:', text); });
+    } else {
+      window.prompt('کپی کنید:', text);
+    }
+  } catch (e) {
+    window.prompt('کپی کنید:', text);
+  }
+  return text;
+}
+
+export function openPredTesterPanel() {
+  evaluateClosedPredictions();
+  const rep = getPredReport();
+  let panel = document.getElementById('predTesterPanel');
+  if (!panel) {
+    panel = document.createElement('div');
+    panel.id = 'predTesterPanel';
+    panel.style.cssText = 'position:fixed;top:72px;left:16px;z-index:200;width:min(420px,94vw);max-height:78vh;overflow:auto;background:rgba(12,18,28,.94);backdrop-filter:blur(12px);border:1px solid rgba(148,163,184,.3);border-radius:14px;box-shadow:0 12px 40px rgba(0,0,0,.5);color:#e2e8f0;font-size:12px;display:none';
+    document.body.appendChild(panel);
+  }
+
+  const issuesHtml = (rep.issues || []).map(i => `<div style="padding:6px 8px;margin:4px 0;border-radius:8px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.3);color:#fecaca">⚠ ${i}</div>`).join('') ||
+    '<div style="opacity:.7">نقص جدی ثبت نشده</div>';
+
+  const recentHtml = (rep.recent || []).map(r => {
+    const ok = r.dirHit ? '✅' : '❌';
+    const ac = r.actual || {};
+    return `<tr>
+      <td style="padding:3px 4px">${ok}</td>
+      <td style="padding:3px 4px">${r.predTime}</td>
+      <td style="padding:3px 4px">${(+r.c).toFixed(1)}→${ac.c != null ? (+ac.c).toFixed(1) : '-'}</td>
+      <td style="padding:3px 4px">${r.closeErr != null ? (r.closeErr * 100).toFixed(2) + '%' : '-'}</td>
+    </tr>`;
+  }).join('');
+
+  panel.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-bottom:1px solid rgba(148,163,184,.25)">
+      <b>📊 تستر · <span style="color:#38bdf8">${rep.tf || ""} · ${(rep.sym||"").replace("USDT","")}</span></b>
+      <button onclick="document.getElementById('predTesterPanel').style.display='none'" style="background:none;border:none;color:#94a3b8;font-size:16px;cursor:pointer">✕</button>
+    </div>
+    <div style="padding:12px">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px">
+        <div style="background:rgba(30,41,59,.8);border-radius:10px;padding:8px"><div style="opacity:.65;font-size:10px">دقت کل / @1</div><div style="font-size:18px;font-weight:800;color:${(rep.dirAcc1||rep.dirAcc)>=55?'#22c55e':(rep.dirAcc1||rep.dirAcc)>=50?'#eab308':'#ef4444'}">${rep.dirAcc.toFixed(1)}% <span style="font-size:12px;opacity:.85">(@1 ${rep.dirAcc1!=null?rep.dirAcc1.toFixed(1):'—'}%)</span></div><div style="font-size:10px;opacity:.6">n=${rep.n} · n1=${rep.n1||0}</div></div>
+        <div style="background:rgba(30,41,59,.8);border-radius:10px;padding:8px"><div style="opacity:.65;font-size:10px">الان (۵۰ اخیر)</div><div style="font-size:18px;font-weight:800;color:${(rep.dirAcc50||0)>=55?'#22c55e':(rep.dirAcc50||0)>=50?'#eab308':'#ef4444'}">${rep.dirAcc50!=null?rep.dirAcc50.toFixed(1):'—'}%</div><div style="font-size:10px;opacity:.6">n50=${rep.n50||0} · @1_50=${rep.dirAcc1_50!=null?rep.dirAcc1_50.toFixed(1)+'%':'—'}</div></div>
+        <div style="background:rgba(30,41,59,.8);border-radius:10px;padding:8px"><div style="opacity:.65;font-size:10px">بهترین ثبت‌شده</div><div style="font-size:18px;font-weight:800;color:#38bdf8">${rep.peak50!=null?rep.peak50.toFixed(1)+'%':'—'}</div><div style="font-size:10px;opacity:.6">فقط با n≥12 · گزارش واقعی را عوض نمی‌کند</div></div>
+        <div style="background:rgba(30,41,59,.8);border-radius:10px;padding:8px"><div style="opacity:.65;font-size:10px">خطای Close</div><div style="font-size:18px;font-weight:800">${rep.avgClose.toFixed(3)}%</div></div>
+        <div style="background:rgba(30,41,59,.8);border-radius:10px;padding:8px"><div style="opacity:.65;font-size:10px">خطای High</div><div style="font-size:16px;font-weight:700">${rep.avgHigh.toFixed(3)}%</div></div>
+        <div style="background:rgba(30,41,59,.8);border-radius:10px;padding:8px"><div style="opacity:.65;font-size:10px">خطای Low</div><div style="font-size:16px;font-weight:700">${rep.avgLow.toFixed(3)}%</div></div>
+      </div>
+      <div style="margin-bottom:8px;opacity:.8">در انتظار ارزیابی: <b>${rep.pending}</b> · قوی/نهنگ: ${rep.strongAcc != null ? rep.strongAcc.toFixed(1) + '% (n=' + rep.strongN + ')' : '—'}</div>
+      <div style="margin:8px 0;padding:8px;border-radius:10px;background:rgba(59,130,246,.1);border:1px solid rgba(59,130,246,.25)">
+        <b>کالیبراسیون خودکار</b>
+        <div style="font-size:11px;margin-top:4px;line-height:1.6">
+          dirBias=${(rep.cal.dirBias || 0).toFixed(5)} · rangeScale=${(rep.cal.rangeScale || 1).toFixed(3)} · samples=${rep.cal.samples || 0}
+        </div>
+      </div>
+      <div style="margin-top:8px"><b>نقایص تشخیص‌داده‌شده</b>${issuesHtml}</div>
+      <div style="margin-top:10px"><b>آخرین ارزیابی‌ها</b>
+        <table style="width:100%;border-collapse:collapse;margin-top:4px;font-size:11px">
+          <thead><tr style="opacity:.6"><th></th><th>time</th><th>pred→act</th><th>err</th></tr></thead>
+          <tbody>${recentHtml || '<tr><td colspan="4" style="opacity:.6">هنوز نمونه‌ای نیست</td></tr>'}</tbody>
+        </table>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+        <button onclick="window.evaluateClosedPredictions&&window.evaluateClosedPredictions();window.openPredTesterPanel&&window.openPredTesterPanel()" style="flex:1;padding:8px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;cursor:pointer">بروزرسانی</button>
+        <button onclick="window.copyPredReport&&window.copyPredReport()" style="flex:1;padding:8px;border-radius:8px;border:1px solid #0e7490;background:#164e63;color:#a5f3fc;cursor:pointer">📋 کپی گزارش</button>
+        <button onclick="window.resetPredTester&&window.resetPredTester(false);window.openPredTesterPanel&&window.openPredTesterPanel()" style="padding:8px 10px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#94a3b8;cursor:pointer" title="فقط صف در انتظار — آمار حفظ می‌شود">پاک‌سازی صف</button>
+      </div>
+      <div style="margin-top:10px;font-size:10px;opacity:.55;line-height:1.5">
+        این گزارش را می‌توانید کپی کنید و برای اصلاح سیستم ارسال کنید. سیستم بعد از چند کندل بسته، bias را خودکار اصلاح می‌کند.
+      </div>
+    </div>`;
+  panel.style.display = 'block';
+}
+
+// حلقه ارزیابی
+let _evalTimer = null;
+function buildBgForecast() {
+  const S = window.S;
+  if (!S) return null;
+  // 1) اولویت: forecast لاب
+  if (S.labSignal && Array.isArray(S.labSignal.forecast) && S.labSignal.forecast.length) {
+    return { fc: S.labSignal.forecast, source: 'bg-lab', strong: detectStrongContext({}) };
+  }
+  // 2) بدون Lab/فوکوس: از کندل‌های اصلی بساز
+  const bars = S.candles;
+  if (!bars || bars.length < 50) return null;
+  try {
+    let fc = null;
+    if (typeof window.getSharedForecast === 'function') {
+      const r = window.getSharedForecast(bars, 12, {});
+      fc = r && r.forecast ? r.forecast : null;
+    } else if (typeof window.predictCandlesAdvanced === 'function') {
+      const r = window.predictCandlesAdvanced(bars, 12);
+      fc = r && r.forecast ? r.forecast : null;
+    }
+    if (!fc || !fc.length) return null;
+    // برای همخوانی بعدی در labSignal هم بنویس (سبک)
+    try {
+      if (!S.labSignal) S.labSignal = {};
+      S.labSignal.forecast = fc;
+      S.labSignal._forecastSource = 'bg-auto';
+    } catch (e0) {}
+    return { fc: fc, source: 'bg-auto', strong: detectStrongContext({}) };
+  } catch (e) {
+    return null;
+  }
+}
+
+export function startPredTesterLoop() {
+  if (_evalTimer) return;
+
+  function tick(forceSnap) {
+    try { evaluateClosedPredictions(); } catch (e) {}
+    try {
+      const now = Date.now();
+      const gap = (typeof document !== 'undefined' && document.visibilityState === 'hidden') ? 120000 : 45000;
+      if (!forceSnap && window.__lastPredSnapAt && now - window.__lastPredSnapAt < gap) return;
+      const pack = buildBgForecast();
+      if (!pack || !pack.fc || !pack.fc.length) return;
+      window.__lastPredSnapAt = now;
+      recordPredictionSnapshot(pack.fc, { source: pack.source, strong: pack.strong });
+      try { evaluateClosedPredictions(); } catch (e4) {}
+    } catch (e2) {}
+  }
+
+  _evalTimer = setInterval(function () { tick(false); }, 5000);
+
+  // بیدار شدن تب بعد از خواب شب مرورگر
+  try {
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') {
+        console.log('[PRED-TEST] tab visible → force evaluate');
+        tick(true);
+      }
+    });
+  } catch (eVis) {}
+
+  // تشخیص کندل جدید از روی last bar time
+  setInterval(function () {
+    try {
+      const bars = window.S && window.S.candles;
+      if (!bars || !bars.length) return;
+      const t = normSec(bars[bars.length - 1].time || bars[bars.length - 1].t);
+      if (window.__predLastBarT != null && t !== window.__predLastBarT) {
+        window.__predLastBarT = t;
+        tick(true);
+      } else if (window.__predLastBarT == null) {
+        window.__predLastBarT = t;
+      }
+    } catch (eBar) {}
+  }, 3000);
+
+  setTimeout(function () { tick(true); }, 6000);
+  setTimeout(function () { tick(true); }, 20000);
+
+  // با عوض شدن TF، snapshot و ارزیابی مخصوص همان TF
+  try {
+    let lastTf = (window.S && window.S.tf) || '';
+    setInterval(function () {
+      try {
+        const cur = (window.S && window.S.tf) || '';
+        if (cur && cur !== lastTf) {
+          lastTf = cur;
+          window.__lastPredSnapAt = 0;
+          console.log('[PRED-TEST] TF changed →', cur);
+          tick(true);
+        }
+      } catch (eTf) {}
+    }, 2000);
+  } catch (eTf2) {}
+}
+
+
+
+// ═══════════════════════════════════════════
+// تست خودکار همهٔ تایم‌فریم‌ها (شبانه / پس‌زمینه)
+// ═══════════════════════════════════════════
+const MULTI_TF_LIST = ['1m', '3m', '5m', '15m', '30m', '1h', '4h'];
+const MULTI_KEY = 'bitking_multi_tf_tester';
+let _multiOn = false;
+let _multiTimer = null;
+let _multiBusy = false;
+let _multiIdx = 0;
+let _multiStats = { rounds: 0, lastTf: '', lastAt: 0, errors: 0, bestTf: '', bestAcc: 0, bestN: 0, lastAnnounceAt: 0 };
+
+function isMultiTfOn() {
+  try {
+    if (localStorage.getItem(MULTI_KEY) === '1') return true;
+  } catch (e) {}
+  return _multiOn;
+}
+
+async function fetchKlinesForTf(symbol, tf, limit) {
+  limit = limit || 220;
+  const q = 'symbol=' + encodeURIComponent(symbol) + '&interval=' + encodeURIComponent(tf) + '&limit=' + limit;
+  const urls = [
+    'https://fapi.binance.com/fapi/v1/klines?' + q,
+    'https://api.binance.com/api/v3/klines?' + q,
+    'https://data-api.binance.vision/api/v3/klines?' + q
+  ];
+  for (let i = 0; i < urls.length; i++) {
+    try {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const to = setTimeout(function () { try { ctrl && ctrl.abort(); } catch (e) {} }, 8000);
+      const r = await fetch(urls[i], { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+      clearTimeout(to);
+      if (!r.ok) continue;
+      const d = await r.json();
+      if (Array.isArray(d) && d.length > 30) {
+        return d.map(function (k) {
+          return {
+            time: Math.floor(k[0] / 1000),
+            open: +k[1],
+            high: +k[2],
+            low: +k[3],
+            close: +k[4],
+            volume: +k[5]
+          };
+        });
+      }
+    } catch (e) {}
+  }
+  return null;
+}
+
+async function multiTfRunOne() {
+  if (_multiBusy || !_multiOn) return;
+  _multiBusy = true;
+  const sym = (window.S && S.symbol) || 'BTCUSDT';
+  const tf = MULTI_TF_LIST[_multiIdx % MULTI_TF_LIST.length];
+  _multiIdx++;
+  try {
+    const bars = await fetchKlinesForTf(sym, tf, 200);
+    if (!bars || bars.length < 50) {
+      _multiStats.errors++;
+      return;
+    }
+    let fc = null;
+    // افق کوتاه‌تر برای TF نویزی → کمتر pending و کمتر آلودگی cal
+    const ahead = (tf === '1m' || tf === '3m' || tf === '5m') ? 6 : 10;
+    if (typeof window.getSharedForecast === 'function') {
+      const r = window.getSharedForecast(bars, ahead, {});
+      fc = r && r.forecast;
+    } else if (typeof window.predictCandlesAdvanced === 'function') {
+      const r = window.predictCandlesAdvanced(bars, ahead);
+      fc = r && r.forecast;
+    }
+    if (!fc || !fc.length) return;
+
+    // موقت TF/candles را عوض کن فقط برای ثبت/ارزیابی — UI را دست نزن
+    const prevTf = S.tf;
+    const prevCandles = S.candles;
+    try {
+      S.tf = tf;
+      S.candles = bars;
+      recordPredictionSnapshot(fc, {
+        source: 'multi-tf',
+        strong: typeof detectStrongContext === 'function' ? detectStrongContext({}) : false
+      });
+      evaluateClosedPredictions();
+    } finally {
+      S.tf = prevTf;
+      S.candles = prevCandles;
+    }
+    _multiStats.rounds++;
+    _multiStats.lastTf = tf;
+    _multiStats.lastAt = Date.now();
+    updateMultiTfBtn();
+    // هر ۷ دور یک‌بار بهترین را اعلام کن
+    if (_multiStats.rounds % 7 === 0) {
+      try { announceBestTf(false); } catch (eA) {}
+    }
+  } catch (e) {
+    _multiStats.errors++;
+  } finally {
+    _multiBusy = false;
+  }
+}
+
+function multiTfScheduleNext() {
+  if (_multiTimer) {
+    clearTimeout(_multiTimer);
+    _multiTimer = null;
+  }
+  if (!_multiOn) return;
+  // اگر تب مخفی است آهسته‌تر؛ اگر فعال سریع‌تر — بدون هنگ
+  let gap = 3500;
+  try {
+    if (document.visibilityState === 'hidden') gap = 8000;
+    // TFهای سنگین‌تر کمی بیشتر فاصله
+    const nextTf = MULTI_TF_LIST[_multiIdx % MULTI_TF_LIST.length];
+    if (nextTf === '1h' || nextTf === '4h') gap += 1500;
+    if (nextTf === '5m' || nextTf === '3m') gap += 2000; // کمتر فشار روی TF نویزی
+    if (nextTf === '1m') gap = Math.max(4000, gap); // 1m را هم آهسته‌تر
+  } catch (e) {}
+  _multiTimer = setTimeout(function () {
+    multiTfRunOne().finally(function () {
+      multiTfScheduleNext();
+    });
+  }, gap);
+}
+
+export function setMultiTfTester(on) {
+  _multiOn = !!on;
+  try { localStorage.setItem(MULTI_KEY, _multiOn ? '1' : '0'); } catch (e) {}
+  if (_multiOn) {
+    console.log('[PRED-TEST] multi-TF ON ·', MULTI_TF_LIST.join(','));
+    multiTfScheduleNext();
+  } else {
+    if (_multiTimer) clearTimeout(_multiTimer);
+    _multiTimer = null;
+    console.log('[PRED-TEST] multi-TF OFF · rounds=', _multiStats.rounds);
+  }
+  updateMultiTfBtn();
+  return _multiOn;
+}
+
+export function toggleMultiTfTester() {
+  return setMultiTfTester(!isMultiTfOn());
+}
+
+/**
+ * انتخاب بهترین TF از روی آمار تستر (ترجیح dirAcc50، حداقل نمونه)
+ */
+export function pickBestTfFromTester(sym) {
+  sym = sym || (window.S && S.symbol) || 'BTCUSDT';
+  const rows = [];
+  MULTI_TF_LIST.forEach(function (tf) {
+    try {
+      const rep = getPredReport({ sym: sym, tf: tf });
+      if (!rep || !(rep.n > 0)) return;
+      const n = rep.n || 0;
+      const acc = (rep.n50 >= 8 && rep.dirAcc50 != null) ? rep.dirAcc50 : rep.dirAcc;
+      const acc1 = (rep.n1_50 >= 5 && rep.dirAcc1_50 != null) ? rep.dirAcc1_50
+        : (rep.n1 >= 5 && rep.dirAcc1 != null ? rep.dirAcc1 : null);
+      // امتیاز: دقت + کمی پاداش نمونه بیشتر
+      const score = (acc || 0) + Math.min(6, Math.log10(Math.max(1, n)) * 2)
+        + (acc1 != null ? (acc1 - 50) * 0.08 : 0);
+      rows.push({
+        tf: tf, n: n, acc: acc, acc1: acc1, score: score,
+        dirAcc50: rep.dirAcc50, n50: rep.n50
+      });
+    } catch (e) {}
+  });
+  if (!rows.length) return null;
+  // حداقل n=8 برای اعلام برنده؛ وگرنه بهترین موجود با پرچم provisional
+  rows.sort(function (a, b) { return b.score - a.score; });
+  const solid = rows.filter(function (r) { return r.n >= 8; });
+  const best = (solid.length ? solid : rows)[0];
+  best.provisional = !(best.n >= 8);
+  best.all = rows;
+  return best;
+}
+
+function announceBestTf(force) {
+  try {
+    const best = pickBestTfFromTester();
+    if (!best) return null;
+    const now = Date.now();
+    const changed = best.tf !== _multiStats.bestTf;
+    // هر ~۳ دقیقه یا وقتی قهرمان عوض شد
+    if (!force && !changed && _multiStats.lastAnnounceAt && now - _multiStats.lastAnnounceAt < 180000) {
+      return best;
+    }
+    // با n خیلی کم اسپم نکن
+    if (!force && best.n < 5) return best;
+
+    _multiStats.bestTf = best.tf;
+    _multiStats.bestAcc = best.acc;
+    _multiStats.bestN = best.n;
+    _multiStats.lastAnnounceAt = now;
+
+    const tag = best.provisional ? 'موقت' : 'منتخب';
+    const msg = '🏆 بهترین TF ' + tag + ': ' + best.tf +
+      ' · دقت ' + (best.acc != null ? best.acc.toFixed(1) : '—') + '%' +
+      ' (n=' + best.n + ')';
+
+    console.log('[PRED-TEST]', msg, best.all && best.all.map(function (r) {
+      return r.tf + ':' + (r.acc != null ? r.acc.toFixed(0) : '-') + '%(n=' + r.n + ')';
+    }));
+
+    try {
+      if (typeof window.toast === 'function') window.toast(msg, 'ok');
+    } catch (e) {}
+
+    // کادر شیشه‌ای کوتاه
+    try {
+      let el = document.getElementById('bestTfGlass');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'bestTfGlass';
+        el.style.cssText = 'position:fixed;bottom:24px;right:16px;z-index:9997;padding:12px 16px;border-radius:12px;background:rgba(15,23,42,.92);border:1px solid rgba(34,197,94,.55);color:#bbf7d0;font-weight:800;font-size:13px;box-shadow:0 10px 30px rgba(0,0,0,.4);max-width:90vw';
+        document.body.appendChild(el);
+      }
+      el.innerHTML = '🏆 <b>' + best.tf + '</b> منتخب · ' +
+        (best.acc != null ? best.acc.toFixed(1) : '—') + '% · n=' + best.n +
+        (best.provisional ? ' <span style="opacity:.7">(موقت)</span>' : '');
+      el.style.display = 'block';
+      clearTimeout(announceBestTf._t);
+      announceBestTf._t = setTimeout(function () { el.style.display = 'none'; }, 12000);
+    } catch (e2) {}
+
+    return best;
+  } catch (e) {
+    return null;
+  }
+}
+
+function updateMultiTfBtn() {
+  try {
+    const btn = document.getElementById('fcMultiTfBtn');
+    if (!btn) return;
+    const on = _multiOn;
+    btn.classList.toggle('on', on);
+    btn.style.borderColor = on ? 'rgba(34,197,94,.7)' : 'rgba(148,163,184,.35)';
+    btn.style.background = on ? 'rgba(34,197,94,.2)' : 'rgba(30,41,59,.6)';
+    btn.style.color = on ? '#86efac' : '#94a3b8';
+    let st = '';
+    if (on && _multiStats.bestTf) {
+      st = ' · 🏆' + _multiStats.bestTf + ' ' +
+        (_multiStats.bestAcc != null ? _multiStats.bestAcc.toFixed(0) + '%' : '');
+    } else if (on && _multiStats.lastTf) {
+      st = ' · ' + _multiStats.lastTf + ' #' + _multiStats.rounds;
+    }
+    btn.textContent = (on ? '● همه TF: روشن' : '○ همه TF: خاموش') + st;
+    btn.title = on
+      ? ('بهترین: ' + (_multiStats.bestTf || '—') + ' · rounds=' + _multiStats.rounds)
+      : 'تست خودکار همه تایم‌فریم‌ها + اعلام بهترین TF';
+  } catch (e) {}
+}
+
+// restore on boot
+try {
+  if (localStorage.getItem(MULTI_KEY) === '1') {
+    setTimeout(function () { setMultiTfTester(true); }, 12000);
+  }
+} catch (e) {}
+
+
+if (typeof window !== 'undefined') {
+  window.recordPredictionSnapshot = recordPredictionSnapshot;
+  window.evaluateClosedPredictions = evaluateClosedPredictions;
+  window.getPredReport = getPredReport;
+  window.openPredTesterPanel = openPredTesterPanel;
+  window.resetPredTester = resetPredTester;
+  window.copyPredReport = copyPredReport;
+  window.getPredCalibration = getPredCalibration;
+  window.applyCalToForecast = applyCalToForecast;
+  window.startPredTesterLoop = startPredTesterLoop;
+  window.toggleMultiTfTester = toggleMultiTfTester;
+  window.setMultiTfTester = setMultiTfTester;
+  window.isMultiTfOn = isMultiTfOn;
+  window.updateMultiTfBtn = updateMultiTfBtn;
+  window.pickBestTfFromTester = pickBestTfFromTester;
+  window.announceBestTf = announceBestTf;
+  window.sanitizeCorruptedEvals = sanitizeCorruptedEvals;
+  window.scrubFakePeaks = scrubFakePeaks;
+  startPredTesterLoop();
+}
+
+
+
+================================================================================
+FILE: js\config\constants.js
+SIZE: 3517
+SHA256: 7B2B65DA31EB2F2CD778E4F953AE5550E9E4CAD3F70657BC97CDFFDB809A76BC
+================================================================================
+/**
+ * js/config/constants.js
+ * Tabdeal Pro Terminal — ثابت‌های سراسری
+ */
+
+// بازه‌های زمانی (ثانیه)
+export const TF_SEC = {
+  '1m':  60,
+  '3m':  180,
+  '5m':  300,
+  '15m': 900,
+  '30m': 1800,
+  '1h':  3600,
+  '2h':  7200,
+  '4h':  14400,
+  '6h':  21600,
+  '12h': 43200,
+  '1d':  86400,
+  '1w':  604800,
+  '1M':  2592000
+};
+
+// تنظیمات عمومی
+export const CFG = {
+  // Market Data — سرعت زنده (قیمت/کندل جدا از هدر سنگین)
+  KLINE_LIMIT: 300,
+  DEPTH_LIMIT: 20,
+  TICKER_INTERVAL_MS: 2000,      // هدر / ۲۴س / فاندینگ (سنگین)
+  QUICK_TICK_INTERVAL_MS: 20,    // قیمت + کندل زنده (دمو) — خیلی سریع
+  LIVE_BRIDGE_MS: 55,
+  DEMO_PRICE_MS: 120,            // Live: قیمت/کندل حداکثر سرعت
+  BRIDGE_TIMEOUT_MS: 70,         // timeout خیلی کوتاه — کندل را معطل نکند
+  ORDERBOOK_MS: 1500,             // اردربوک (جدا از تیک قیمت)
+  WS_RECONNECT_MS: 1500,
+  
+  // Trading
+  MIN_NOTIONAL_USDT: 1,
+  DEFAULT_LEVERAGE: 10,
+  MAX_LEVERAGE: 125,
+  MAX_RISK_PCT: 0.35,        // حداکثر ۳۵٪ موجودی در هر معامله
+
+  // کارمزد دمو — نزدیک قوانین صرافی (Binance/Tabdeal-like)
+  // اسپات: ۰.۱٪ تیکر / ۰.۱٪ میکر
+  FEE_SPOT_TAKER: 0.001,
+  FEE_SPOT_MAKER: 0.001,
+  // فیوچرز: ۰.۰۴٪ تیکر / ۰.۰۲٪ میکر
+  FEE_FUT_TAKER: 0.0004,
+  FEE_FUT_MAKER: 0.0002,
+  // فاندینگ: هر ۱ ساعت یک‌بار (در واقعیت ۸ساعته؛ برای دمو ساعتی)
+  FUNDING_INTERVAL_MS: 60 * 60 * 1000,
+  // اگر نرخ فاندینگ از API نبود، نرخ پیش‌فرض ساعتی
+  FUNDING_DEFAULT_HOURLY: 0.0001, // 0.01% در ساعت
+  
+  // Demo
+  DEMO_WALLET_DEFAULT: 10000,
+  
+  // Signal Watch
+  SIG_WARN_MS: 2 * 60 * 1000,     // ۲ دقیقه
+  SIG_STABLE_MS: 25 * 1000,       // ۲۵ ثانیه
+  SIG_POLL_MS: 3000,
+  
+  // Vol Radar
+  VOL_SCAN_INTERVAL_MS: 30000,
+  VOL_THRESHOLD_PCT: 3,
+  VOL_TOP_N: 40
+};
+
+// API endpoints
+export const API = {
+  TABDEAL_DIRECT: 'https://api1.tabdeal.org',
+  TABDEAL_PROXY: 'http://127.0.0.1:8787',
+  
+  // Binance mirrors (به ترتیب اولویت)
+  BINANCE_KLINE: [
+    'https://data-api.binance.vision/api/v3/klines',
+    'https://api.binance.com/api/v3/klines',
+    'https://fapi.binance.com/fapi/v1/klines',
+    'https://api.binance.us/api/v3/klines'
+  ],
+  BINANCE_TICKER: [
+    'https://data-api.binance.vision/api/v3/ticker/24hr',
+    'https://api.binance.com/api/v3/ticker/24hr',
+    'https://api.binance.us/api/v3/ticker/24hr'
+  ],
+  BINANCE_TICKER_FUT: [
+    'https://fapi.binance.com/fapi/v1/ticker/24hr',
+    'https://data-api.binance.vision/api/v3/ticker/24hr',
+    'https://api.binance.com/api/v3/ticker/24hr'
+  ],
+  BINANCE_DEPTH: [
+    'https://data-api.binance.vision/api/v3/depth',
+    'https://api.binance.com/api/v3/depth'
+  ],
+  BINANCE_DEPTH_FUT: [
+    'https://fapi.binance.com/fapi/v1/depth',
+    'https://api.binance.com/api/v3/depth',
+    'https://data-api.binance.vision/api/v3/depth'
+  ],
+  
+  // WebSocket streams
+  WS_SPOT: 'wss://stream.binance.com:9443/ws/',
+  WS_FUT:  'wss://fstream.binance.com/ws/'
+};
+/** کارمزد تقریبی تب‌دیل فیوچرز (رفت‌وبرگشت) — در صورت تغییر صرافی تنظیم شود */
+export const TABDEAL_FEE_RT = 0.0008;
+export const TABDEAL_FEE_MAKER = 0.0002;
+export const TABDEAL_FEE_TAKER = 0.0004;
+
+
+
+================================================================================
+FILE: js\config\symbols.js
+SIZE: 1763
+SHA256: 9FEDC534345BB1640E34487E7374EAD41ED0B80594B954709A6091419BC99735
+================================================================================
+/**
+ * js/config/symbols.js
+ * Tabdeal Pro Terminal — لیست نمادهای پشتیبانی‌شده
+ */
+
+export const FUT_SYMS = [
+  'BTCUSDT','ETHUSDT','BNBUSDT','SOLUSDT','XRPUSDT','DOGEUSDT','ADAUSDT',
+  'AVAXUSDT','LINKUSDT','DOTUSDT','MATICUSDT','POLUSDT','TRXUSDT','LTCUSDT',
+  'BCHUSDT','ATOMUSDT','UNIUSDT','APTUSDT','NEARUSDT','ARBUSDT','OPUSDT',
+  'SUIUSDT','SEIUSDT','TIAUSDT','INJUSDT','FETUSDT','RNDRUSDT','RENDERUSDT',
+  'FILUSDT','ICPUSDT','HBARUSDT','VETUSDT','ALGOUSDT','AAVEUSDT','MKRUSDT',
+  'CRVUSDT','LDOUSDT','PEPEUSDT','SHIBUSDT','WIFUSDT','BONKUSDT','FLOKIUSDT',
+  'ORDIUSDT','STXUSDT','IMXUSDT','RUNEUSDT','EGLDUSDT','FTMUSDT','SANDUSDT',
+  'MANAUSDT','AXSUSDT','GALAUSDT','APEUSDT','CHZUSDT','ENSUSDT','GRTUSDT',
+  'SNXUSDT','COMPUSDT','YFIUSDT','1INCHUSDT','SUSHIUSDT','BATUSDT','ZRXUSDT',
+  'ENJUSDT','FLOWUSDT','THETAUSDT','XTZUSDT','EOSUSDT','XLMUSDT','XMRUSDT',
+  'ETCUSDT','ZECUSDT','DASHUSDT','KAVAUSDT','ROSEUSDT','CELOUSDT','ONEUSDT',
+  'ZILUSDT','IOTAUSDT','NEOUSDT','QTUMUSDT','ONTUSDT','ICXUSDT','WAVESUSDT',
+  'KSMUSDT','DYDXUSDT','GMXUSDT','PENDLEUSDT','JUPUSDT','WLDUSDT','STRKUSDT',
+  'BLURUSDT','MASKUSDT','LPTUSDT','SSVUSDT','RPLUSDT','ANKRUSDT','SKLUSDT',
+  'STORJUSDT','CTSIUSDT','BANDUSDT','API3USDT','OCEANUSDT','AGIXUSDT',
+  'TAOUSDT','ONDOUSDT','ENAUSDT','ETHFIUSDT','WUSDT','BBUSDT','NOTUSDT',
+  'TONUSDT','HMSTRUSDT','CATIUSDT','EIGENUSDT','REZUSDT','LISTAUSDT',
+  'ZKUSDT','MOVEUSDT','MEUSDT','PENGUUSDT','AI16ZUSDT','VIRTUALUSDT',
+  'AIXBTUSDT','GRASSUSDT','ACTUSDT','PNUTUSDT','GOATUSDT','MOODENGUSDT',
+  'CHILLGUYUSDT'
+];
+
+export const SPOT_SYMS = [
+  // همان لیست فیوچرز برای سادگی (در آینده می‌تونه جدا بشه)
+  ...FUT_SYMS
+];
+
+
+================================================================================
+FILE: js\core\events.js
+SIZE: 1878
+SHA256: 3CE14FC3721EE0112F48F1B0ACE0B8DD75063CDB4E2D149906D30B8F39079165
+================================================================================
+/**
+ * js/core/events.js
+ * Tabdeal Pro Terminal — Event Bus ساده
+ * 
+ * برای شکستن وابستگی‌های حلقه‌ای بین ماژول‌ها
+ * 
+ * مثال:
+ *   import { on, emit } from './events.js';
+ *   on('position:opened', pos => console.log(pos));
+ *   emit('position:opened', { symbol: 'BTCUSDT', qty: 0.1 });
+ */
+
+const listeners = new Map();
+
+/**
+ * ثبت listener
+ * @param {string} event
+ * @param {Function} fn
+ * @returns {Function} تابع برای unsubscribe
+ */
+export function on(event, fn) {
+  if (!listeners.has(event)) listeners.set(event, new Set());
+  listeners.get(event).add(fn);
+  return () => off(event, fn);
+}
+
+/**
+ * حذف listener
+ */
+export function off(event, fn) {
+  const set = listeners.get(event);
+  if (set) set.delete(fn);
+}
+
+/**
+ * ارسال event
+ */
+export function emit(event, data) {
+  const set = listeners.get(event);
+  if (!set) return;
+  set.forEach(fn => {
+    try {
+      fn(data);
+    } catch (err) {
+      console.error(`[events] listener error for "${event}":`, err);
+    }
+  });
+}
+
+/**
+ * لیسنر یک‌باره
+ */
+export function once(event, fn) {
+  const wrapper = (data) => {
+    off(event, wrapper);
+    fn(data);
+  };
+  on(event, wrapper);
+}
+
+/**
+ * پاک کردن همه listener ها
+ */
+export function clearAll() {
+  listeners.clear();
+}
+
+// ─── نام‌های استاندارد event ها (برای مرجع) ───
+export const EV = {
+  TICKER_UPDATE:   'ticker:update',
+  CANDLE_UPDATE:   'candle:update',
+  SYMBOL_CHANGE:   'symbol:change',
+  MARKET_CHANGE:   'market:change',
+  ORDER_FILLED:    'order:filled',
+  POSITION_OPENED: 'position:opened',
+  POSITION_CLOSED: 'position:closed',
+  TPSL_HIT:        'tpsl:hit',
+  SIGNAL_CHANGE:   'signal:change',
+  TOAST:           'ui:toast'
+};
+
+
+================================================================================
+FILE: js\core\offline-guard.js
+SIZE: 3345
+SHA256: 9108AAAB8820252D8EABC3D9F478ED6F07282CE5BE7ADA619FEE5A693B13F01F
+================================================================================
+/**
+ * offline-guard.js — اعلام قطع اتصال (VPN/شبکه)
+ */
+function ensureBanner() {
+  let el = document.getElementById('offlineGlassBanner');
+  if (el) return el;
+  el = document.createElement('div');
+  el.id = 'offlineGlassBanner';
+  el.style.cssText = 'position:fixed;inset:0;z-index:100000;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.55);backdrop-filter:blur(6px);pointer-events:none';
+  el.innerHTML = '<div style="padding:28px 36px;border-radius:18px;background:rgba(127,29,29,.92);border:3px solid #ef4444;color:#fecaca;font-size:22px;font-weight:900;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.5);animation:offBlink .8s ease-in-out infinite;max-width:90vw">⚠️ اتصال قطع است · OFFLINE<br><span style="font-size:13px;font-weight:600;opacity:.9">VPN یا اینترنت را بررسی کنید</span></div>';
+  document.body.appendChild(el);
+  if (!document.getElementById('offBlinkStyle')) {
+    const st = document.createElement('style');
+    st.id = 'offBlinkStyle';
+    st.textContent = '@keyframes offBlink{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.7;transform:scale(1.02)}}';
+    document.head.appendChild(st);
+  }
+  return el;
+}
+
+let _offline = false;
+let _failStreak = 0;
+
+export function setOffline(on, reason) {
+  _offline = !!on;
+  const el = ensureBanner();
+  el.style.display = on ? 'flex' : 'none';
+  if (on) console.warn('[OFFLINE]', reason || 'connection lost');
+  else console.log('[ONLINE] restored');
+}
+
+export function isOffline() { return _offline; }
+
+async function pingOnce() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    _failStreak++;
+    if (_failStreak >= 1) setOffline(true, 'navigator.offLine');
+    return;
+  }
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(function () { ctrl.abort(); }, 3500);
+    // Binance ping سبک — با VPN کاربر سازگار
+    const r = await fetch('https://api.binance.com/api/v3/ping', { method: 'GET', mode: 'cors', cache: 'no-store', signal: ctrl.signal });
+    clearTimeout(t);
+    if (r && r.ok) {
+      _failStreak = 0;
+      if (_offline) setOffline(false, 'ping ok');
+      return;
+    }
+    _failStreak++;
+  } catch (e) {
+    _failStreak++;
+  }
+  // پینگ محلی هم
+  try {
+    const ctrl2 = new AbortController();
+    const t2 = setTimeout(function () { ctrl2.abort(); }, 1500);
+    await fetch(location.origin + '/?_ping=' + Date.now(), { cache: 'no-store', signal: ctrl2.signal });
+    clearTimeout(t2);
+    // سرور محلی بالاست ولی ممکن است API خارجی قطع باشد
+    if (_failStreak >= 3) setOffline(true, 'external API unreachable');
+    else if (_failStreak === 0 && _offline) setOffline(false);
+  } catch (e2) {
+    _failStreak++;
+    if (_failStreak >= 3) setOffline(true, 'local+remote fail');
+  }
+}
+
+export function startOfflineGuard() {
+  ensureBanner();
+  window.addEventListener('offline', function () { setOffline(true, 'window.offline'); });
+  window.addEventListener('online', function () { _failStreak = 0; pingOnce(); });
+  setInterval(pingOnce, 12000);
+  setTimeout(pingOnce, 2000);
+}
+
+if (typeof window !== 'undefined') {
+  window.setOffline = setOffline;
+  window.isOffline = isOffline;
+  window.startOfflineGuard = startOfflineGuard;
+  startOfflineGuard();
+}
+
+
+
+================================================================================
+FILE: js\core\state.js
+SIZE: 2504
+SHA256: 8383913AD54756945EE10ECB68A04567C4C17DC8EABAFD0A8BBDB9CECDAF3D12
+================================================================================
+/**
+ * js/core/state.js
+ * Tabdeal Pro Terminal — State مرکزی (Single Source of Truth)
+ * 
+ * ⚠️ همه ماژول‌ها باید از همین S استفاده کنن، نه State محلی
+ */
+
+import { CFG } from '../config/constants.js';
+
+export const S = {
+  // ─── بازار و نماد ───
+  market: 'futures',       // 'futures' | 'spot'
+  mode: 'demo',            // 'demo'   | 'live'
+  symbol: 'BTCUSDT',
+  tf: '15m',               // تایم‌فریم فعال
+  
+  // ─── فرم سفارش ───
+  side: 'BUY',
+  type: 'LIMIT',
+  leverage: CFG.DEFAULT_LEVERAGE,
+  margin: 'cross',         // 'cross' | 'isolated'
+  posMode: 'oneway',       // 'oneway' | 'hedge'
+  
+  // ─── قیمت‌های لحظه‌ای ───
+  last: 0,
+  mark: 0,
+  chg: 0,
+  hi: 0,
+  lo: 0,
+  vol: 0,
+  fund: 0,
+  oi: 0,
+  _lastTickAt: 0,
+  
+  // ─── کیف پول و دارایی ───
+  wallet: CFG.DEMO_WALLET_DEFAULT,
+  baseBal: {},             // { BTC: 0.5, ETH: 2.1, ... }
+  assets: {},              // { USDT: { free, spot, futures, ... }, ... } — Live
+  
+  // ─── پوزیشن‌ها و سفارش‌ها ───
+  positions: [],
+  orders: [],
+  history: [],
+  tpsl: [],
+  oid: 1000,
+  
+  // ─── چارت ───
+  chart: null,
+  series: null,
+  candles: [],
+  liveCandle: null,
+  ws: null,
+  _wsOk: false,
+  
+  // ─── اندیکاتورها ───
+  inds: {
+    ma: true, 
+    ema: false, 
+    bb: false, 
+    ichimoku: false,
+    supertrend: false, 
+    vwap: false, 
+    rsi: false, 
+    stoch: false,
+    macd: false, 
+    atr: false, 
+    vol: false,
+    frvp: false, 
+    predict: false
+  },
+  
+  // ─── Series های چارت ───
+  maSeries: [], emaSeries: null, bbSeries: [], volSeries: null, frvpSeries: [], frvpLines: [],
+  ichiSeries: [], stSeries: [], vwapSeries: null, predSeries: null, predLine: null,
+  
+  rsiChart: null, rsiSeries: null,
+  macdChart: null, macdSeries: null, macdSignal: null, macdHist: null,
+  stochChart: null, stochK: null, stochD: null,
+  atrChart: null, atrSeries: null,
+  
+  // ─── Focus Chart ───
+  focusChart: null, 
+  focusSeries: null, 
+  focusPredSeries: null, 
+  focusPredOn: true,
+  focusGeneration: 0,
+  
+  // ─── Prediction Chart (Modal) ───
+  predChart: null, predCandleSeries: null, predHistSeries: null,
+  predBandUp: null, predBandDn: null,
+  
+  // ─── Selected ───
+  selectedPos: null,
+  _lastPred: null,
+  localIntel: null
+};
+
+
+
+================================================================================
+FILE: js\core\theme.js
+SIZE: 2262
+SHA256: D48559A859577485820816093392189A5401F606796CE4FE73FFD6D9EC52280D
+================================================================================
+/**
+ * js/core/theme.js
+ * Tabdeal Pro Terminal — مدیریت تم روز/شب
+ */
+
+import { S } from './state.js';
+
+const STORAGE_KEY = 'tabdeal-theme';
+
+/**
+ * اعمال تم اولیه از localStorage
+ */
+export function initTheme() {
+  const saved = localStorage.getItem(STORAGE_KEY);
+  if (saved === 'light' || saved === 'dark') {
+    document.documentElement.setAttribute('data-theme', saved);
+    updateThemeBtn(saved);
+  }
+}
+
+/**
+ * تغییر تم
+ */
+export function toggleTheme() {
+  const html = document.documentElement;
+  const current = html.getAttribute('data-theme') || 'dark';
+  const next = current === 'dark' ? 'light' : 'dark';
+  
+  html.setAttribute('data-theme', next);
+  localStorage.setItem(STORAGE_KEY, next);
+  updateThemeBtn(next);
+  
+  // آپدیت چارت‌ها
+  applyChartTheme();
+}
+
+function updateThemeBtn(theme) {
+  const btn = document.getElementById('themeBtn');
+  if (btn) btn.textContent = theme === 'dark' ? '🌙' : '☀️';
+}
+
+/**
+ * اعمال تم روی چارت‌های Lightweight Charts
+ */
+export function applyChartTheme() {
+  const dark = document.documentElement.getAttribute('data-theme') !== 'light';
+  const opts = {
+    layout: {
+      background: { type: 'solid', color: dark ? '#0d1117' : '#ffffff' },
+      textColor:  dark ? '#8b949e' : '#656d76'
+    },
+    grid: {
+      vertLines: { color: dark ? '#21262d' : '#eaeef2' },
+      horzLines: { color: dark ? '#21262d' : '#eaeef2' }
+    }
+  };
+  
+  // چارت‌های فرعی
+  if (S.rsiChart)   S.rsiChart.applyOptions(opts);
+  if (S.macdChart)  S.macdChart.applyOptions(opts);
+  if (S.stochChart) S.stochChart.applyOptions(opts);
+  if (S.atrChart)   S.atrChart.applyOptions(opts);
+  
+  // چارت اصلی
+  if (S.chart) {
+    S.chart.applyOptions({
+      ...opts,
+      rightPriceScale: { borderColor: dark ? '#30363d' : '#d0d7de' },
+      timeScale:       { borderColor: dark ? '#30363d' : '#d0d7de' }
+    });
+  }
+  
+  // Focus chart
+  if (S.focusChart) {
+    S.focusChart.applyOptions({
+      ...opts,
+      rightPriceScale: { borderColor: dark ? '#30363d' : '#d0d7de' },
+      timeScale:       { borderColor: dark ? '#30363d' : '#d0d7de' }
+    });
+  }
+}
+
+
+================================================================================
+FILE: js\core\utils.js
+SIZE: 9687
+SHA256: 5DBD0D0710DFA499F3DEF30AADCABEBA421D38AE9508414ED85292EA593B2B4D
+================================================================================
+/**
+ * js/core/utils.js
+ * Tabdeal Pro Terminal — توابع کمکی عمومی
+ */
+
+import { S } from './state.js';
+import { CFG as _CFG } from '../config/constants.js';
+
+// ─── فرمت اعداد ───
+
+export function fmt(n, d = 2) {
+  if (n == null || isNaN(n)) return '—';
+  return Number(n).toLocaleString('en-US', {
+    minimumFractionDigits: d,
+    maximumFractionDigits: d
+  });
+}
+
+export function fmtV(n) {
+  if (n == null || isNaN(n)) return '—';
+  if (n >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+  if (n >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+  return fmt(n, 0);
+}
+
+// ─── نماد ───
+
+export function baseAsset(sym) {
+  return String(sym || '').replace('USDT', '');
+}
+
+// ─── Toast ───
+
+export function toast(msg, type = 'ok') {
+  const el = document.getElementById('toast');
+  if (!el) {
+    console.log('[toast]', msg);
+    return;
+  }
+  el.textContent = msg;
+  el.className = 'toast show ' + (type === 'er' ? 'er' : 'ok');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.remove('show'), 2400);
+}
+
+// ─── Network helpers ───
+
+export async function fetchJson(url, timeoutMs = 8000) {
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  try {
+    const r = await fetch(url, {
+      signal: ctrl ? ctrl.signal : undefined,
+      mode: 'cors'
+    });
+    if (timer) clearTimeout(timer);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.json();
+  } catch (err) {
+    if (timer) clearTimeout(timer);
+    throw err;
+  }
+}
+
+/**
+ * اولین URL که جواب بده رو برمی‌گردونه
+ * @param {string[]} urls
+ * @returns {Promise<{data:any, url:string}>}
+ */
+export async function fetchFirst(urls) {
+  let lastErr = null;
+  for (const u of urls) {
+    try {
+      const data = await fetchJson(u);
+      if (data != null) return { data, url: u };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('all sources failed');
+}
+
+// ─── Storage ───
+
+export function saveLocal(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch { return false; }
+}
+
+export function loadLocal(key, fallback = null) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw == null) return fallback;
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+// ─── Timers ───
+
+export function debounce(fn, ms = 200) {
+  let t = null;
+  return function (...args) {
+    clearTimeout(t);
+    t = setTimeout(() => fn.apply(this, args), ms);
+  };
+}
+
+export function throttle(fn, ms = 200) {
+  let last = 0;
+  let timer = null;
+  return function (...args) {
+    const now = Date.now();
+    const remaining = ms - (now - last);
+    if (remaining <= 0) {
+      if (timer) { clearTimeout(timer); timer = null; }
+      last = now;
+      fn.apply(this, args);
+    } else if (!timer) {
+      timer = setTimeout(() => {
+        last = Date.now();
+        timer = null;
+        fn.apply(this, args);
+      }, remaining);
+    }
+  };
+}
+
+// ─── DOM helpers ───
+
+export function $(sel) {
+  return document.querySelector(sel);
+}
+
+export function $$(sel) {
+  return document.querySelectorAll(sel);
+}
+
+export function setVal(sel, val) {
+  const el = typeof sel === 'string' ? $(sel) : sel;
+  if (el) el.value = val;
+}
+
+export function getVal(sel) {
+  const el = typeof sel === 'string' ? $(sel) : sel;
+  return el ? el.value : '';
+}
+
+export function show(sel, display = '') {
+  const el = typeof sel === 'string' ? $(sel) : sel;
+  if (el) el.style.display = display;
+}
+
+export function hide(sel) {
+  const el = typeof sel === 'string' ? $(sel) : sel;
+  if (el) el.style.display = 'none';
+}
+
+// ─── Math ───
+
+export function clamp(v, min, max) {
+  return Math.min(max, Math.max(min, v));
+}
+
+export function round(n, decimals = 2) {
+  const f = Math.pow(10, decimals);
+  return Math.round(n * f) / f;
+}
+
+// ─── Demo persistence (موجودی + پوزیشن + سفارش + تاریخچه) ───
+const DEMO_STORE_KEY = 'td_demo_state_v1';
+const DEMO_WALLET_KEY = 'td_demo_wallet';
+
+/**
+ * ذخیره کامل وضعیت دمو در localStorage
+ * — با خاموش/روشن شدن مرورگر از بین نمی‌رود
+ */
+export function saveDemoState() {
+  if (S.mode !== 'demo') return false;
+  try {
+    const payload = {
+      v: 1,
+      ts: Date.now(),
+      wallet: S.wallet,
+      baseBal: S.baseBal || {},
+      positions: S.positions || [],
+      orders: S.orders || [],
+      history: (S.history || []).slice(0, 200),
+      tpsl: S.tpsl || [],
+      oid: S.oid || 1000,
+      leverage: S.leverage,
+      margin: S.margin,
+      posMode: S.posMode
+    };
+    localStorage.setItem(DEMO_STORE_KEY, JSON.stringify(payload));
+    localStorage.setItem(DEMO_WALLET_KEY, String(S.wallet));
+    return true;
+  } catch (e) {
+    console.warn('saveDemoState failed', e);
+    return false;
+  }
+}
+
+/**
+ * بارگذاری وضعیت دمو از localStorage
+ */
+export function loadDemoState() {
+  try {
+    // اول state کامل
+    const raw = localStorage.getItem(DEMO_STORE_KEY);
+    if (raw) {
+      const d = JSON.parse(raw);
+      if (d && typeof d === 'object') {
+        if (d.wallet != null && !isNaN(+d.wallet)) S.wallet = +d.wallet;
+        if (d.baseBal && typeof d.baseBal === 'object') S.baseBal = d.baseBal;
+        if (Array.isArray(d.positions)) S.positions = d.positions;
+        if (Array.isArray(d.orders)) S.orders = d.orders;
+        if (Array.isArray(d.history)) S.history = d.history;
+        if (Array.isArray(d.tpsl)) S.tpsl = d.tpsl;
+        if (d.oid != null) S.oid = +d.oid || S.oid;
+        if (d.leverage != null) S.leverage = +d.leverage || S.leverage;
+        if (d.margin) S.margin = d.margin;
+        if (d.posMode) S.posMode = d.posMode;
+        console.log('💾 Demo state loaded · wallet=', S.wallet,
+          '· positions=', (S.positions || []).length,
+          '· orders=', (S.orders || []).length);
+        return true;
+      }
+    }
+    // fallback: فقط wallet قدیمی
+    const w = localStorage.getItem(DEMO_WALLET_KEY);
+    if (w != null) {
+      S.wallet = parseFloat(w) || S.wallet;
+      console.log('💾 Demo wallet loaded (legacy):', S.wallet);
+      return true;
+    }
+  } catch (e) {
+    console.warn('loadDemoState failed', e);
+  }
+  return false;
+}
+
+/** سازگاری با کد قبلی */
+export function loadDemoWallet() {
+  loadDemoState();
+}
+
+export function saveDemoWallet(n) {
+  if (n != null && !isNaN(+n)) S.wallet = +n;
+  saveDemoState();
+}
+
+/** پاک کردن حافظه دمو (فقط با ریست) */
+export function clearDemoState() {
+  try {
+    localStorage.removeItem(DEMO_STORE_KEY);
+    localStorage.removeItem(DEMO_WALLET_KEY);
+  } catch {}
+}
+
+// ─── کارمزد دمو (قوانین صرافی) ───
+
+/**
+ * نرخ کارمزد: isMaker=false → taker
+ * market: 'spot' | 'futures'
+ */
+export function getFeeRate(market, isMaker) {
+  if (market === 'spot') {
+    return isMaker ? (_CFG.FEE_SPOT_MAKER || 0.001) : (_CFG.FEE_SPOT_TAKER || 0.001);
+  }
+  return isMaker ? (_CFG.FEE_FUT_MAKER || 0.0002) : (_CFG.FEE_FUT_TAKER || 0.0004);
+}
+
+/** کارمزد به USDT روی notional */
+export function calcTradeFee(notional, market, isMaker) {
+  const n = Math.abs(Number(notional) || 0);
+  if (!(n > 0)) return 0;
+  return +(n * getFeeRate(market, !!isMaker)).toFixed(8);
+}
+
+/**
+ * اعمال فاندینگ ساعتی روی پوزیشن‌های باز دمو
+ * rate: نرخ فاندینگ دوره (مثلاً S.fund از premiumIndex — معمولاً ۸ساعته)
+ * برای دمو هر ساعت یک‌بار اعمال می‌شود؛ اگر fund از API بود تقسیم بر ۸
+ */
+export function applyHourlyFunding() {
+  if (typeof S === 'undefined' || S.mode !== 'demo') return 0;
+  const positions = S.positions || [];
+  if (!positions.length) return 0;
+
+  // نرخ ساعتی: اگر S.fund موجود (۸ساعته)، /8 ؛ وگرنه پیش‌فرض
+  let hourly = Number(S.fund) || 0;
+  if (hourly !== 0) hourly = hourly / 8;
+  else hourly = _CFG.FUNDING_DEFAULT_HOURLY || 0.0001;
+
+  let total = 0;
+  const mark = Number(S.mark || S.last) || 0;
+  positions.forEach(p => {
+    if (!p || !p.qty) return;
+    const px = mark > 0 ? mark : (Number(p.entry) || 0);
+    const notional = Math.abs(p.qty) * px;
+    // Long پرداخت می‌کند وقتی fund > 0 ؛ Short وقتی fund < 0
+    const pay = p.qty > 0 ? hourly : -hourly;
+    const fee = +(notional * pay).toFixed(8);
+    if (fee !== 0) {
+      S.wallet = +(S.wallet - fee).toFixed(8);
+      total += fee;
+      p._lastFunding = Date.now();
+      p._fundingPaid = (p._fundingPaid || 0) + fee;
+    }
+  });
+
+  if (Math.abs(total) > 1e-8) {
+    try {
+      S.history = S.history || [];
+      S.history.unshift({
+        ts: Date.now(),
+        symbol: 'FUNDING',
+        market: 'futures',
+        side: total > 0 ? 'FEE' : 'CREDIT',
+        price: 0,
+        qty: 0,
+        pnl: -total,
+        note: 'فاندینگ ساعتی'
+      });
+    } catch (e) {}
+    console.log('💸 Demo funding applied · total=', total.toFixed(6), 'wallet=', S.wallet);
+  }
+  return total;
+}
+
+
+
+================================================================================
+FILE: js\css\hide-float-banners.css
+SIZE: 645
+SHA256: 08C21DFDE5ABFE6740199BF224C95C2F478202C6E142697A404F120E39698099
+================================================================================
+
+#advTestBadge, #aiOpsBadge, #advTestBadge_DISABLED, #aiOpsBadge_DISABLED,
+button#advTestBadge, button#aiOpsBadge {
+  display: none !important;
+  visibility: hidden !important;
+  height: 0 !important;
+  max-height: 0 !important;
+  width: 0 !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: none !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  position: absolute !important;
+  left: -99999px !important;
+  overflow: hidden !important;
+  font-size: 0 !important;
+  line-height: 0 !important;
+}
+#precisionBadge {
+  display: block !important;
+  z-index: 99999 !important;
+}
+
+
+
+================================================================================
+FILE: js\lab\advanced-veto-engine.js
+SIZE: 4763
+SHA256: BE4795027E21A7BB990A3D74832D89E9D978CE10F358A7A07CBCCDA861BCCF0A
+================================================================================
+/**
+ * js/lab/advanced-veto-engine.js
+ * لایه وتو پیشرفته — حالت HARD برای محافظت کامل
+ * window.VETO_SOFT = false (HARD) | true برای حالت نرم
+ */
+import { S } from '../core/state.js';
+
+const API_URL = 'http://127.0.0.1:5001';
+const TIMEOUT_MS = 12000;
+
+function softMode() {
+  try {
+    // پیش‌فرض SOFT تا سیگنال‌ها قاطی و conf سقوط نکند
+    // برای HARD: window.VETO_SOFT = false
+    if (typeof window !== 'undefined' && window.VETO_SOFT === false) return false;
+  } catch (e) {}
+  return true;
+}
+
+export async function fetchAdvancedMetrics() {
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    const url = `${API_URL}/advanced-metrics?symbol=${S.symbol || 'BTCUSDT'}`;
+    const response = await fetch(url, { signal: controller.signal });
+    clearTimeout(timeoutId);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await response.json();
+  } catch (e) {
+    // سرور خاموش = بدون وتو (سیگنال Lab سالم بماند)
+    return { ok: false };
+  }
+}
+
+function isBuySignal(sig) {
+  return sig === 'BUY' || sig === 'STRONG_BUY';
+}
+function isSellSignal(sig) {
+  return sig === 'SELL' || sig === 'STRONG_SELL';
+}
+
+export function applyVetoRules(signal, metrics) {
+  if (!metrics || !metrics.ok) return signal;
+
+  const soft = softMode();
+  let modified = { ...signal };
+  let vetoReason = [];
+  const { regime, correlation_eth, ob_imbalance } = metrics;
+  const currentSig = modified.signal || modified.state || 'HOLD';
+  const conf0 = +(modified.confidence || 50);
+
+  // ۱) HMM — در HARD، هر تعارضی را HOLD کن
+  if (isBuySignal(currentSig) && regime === 'trending_bearish') {
+    if (soft) {
+      modified.confidence = Math.max(20, conf0 - 18);
+      vetoReason.push('HMM soft: bearish regime · conf↓');
+    } else {
+      modified.signal = 'HOLD';
+      modified.state = 'NO_TRADE';
+      vetoReason.push('HMM: بازار نزولی است');
+    }
+  } else if (isSellSignal(currentSig) && regime === 'trending_bullish') {
+    if (soft) {
+      modified.confidence = Math.max(20, conf0 - 18);
+      vetoReason.push('HMM soft: bullish regime · conf↓');
+    } else {
+      modified.signal = 'HOLD';
+      modified.state = 'NO_TRADE';
+      vetoReason.push('HMM: بازار صعودی است');
+    }
+  } else if (regime === 'choppy_range' && (isBuySignal(currentSig) || isSellSignal(currentSig))) {
+    // 🆕 در HARD، رنج هم HOLD می‌کند
+    if (soft) {
+      modified.confidence = Math.max(25, (modified.confidence || conf0) - 10);
+      vetoReason.push('HMM soft: range · conf↓');
+    } else {
+      modified.signal = 'HOLD';
+      modified.state = 'NO_TRADE';
+      vetoReason.push('HMM: بازار رنج است');
+    }
+  }
+
+  // ۲) همبستگی ETH
+  if (typeof correlation_eth === 'number' && correlation_eth < -0.5 && isBuySignal(currentSig)) {
+    if (soft) {
+      modified.confidence = Math.max(0, (modified.confidence || 0) - 12);
+      vetoReason.push('ETH corr soft');
+    } else {
+      modified.confidence = Math.max(0, (modified.confidence || 0) - 15);
+      vetoReason.push('ETH corr: همبستگی منفی شدید');
+    }
+  }
+
+  // ۳) اوردربوک — در HARD، تعارض شدید را HOLD کن
+  const ob = +(ob_imbalance || 0);
+  if (isBuySignal(currentSig) && ob < -0.65) {
+    if (soft) {
+      modified.confidence = Math.max(15, (modified.confidence || 0) - 20);
+      vetoReason.push('OB soft: فشار فروش');
+    } else {
+      modified.signal = 'HOLD';
+      modified.state = 'NO_TRADE';
+      vetoReason.push('اوردربوک: فشار فروش شدید');
+    }
+  } else if (isSellSignal(currentSig) && ob > 0.65) {
+    if (soft) {
+      modified.confidence = Math.max(15, (modified.confidence || 0) - 20);
+      vetoReason.push('OB soft: فشار خرید');
+    } else {
+      modified.signal = 'HOLD';
+      modified.state = 'NO_TRADE';
+      vetoReason.push('اوردربوک: فشار خرید شدید');
+    }
+  }
+
+  if (vetoReason.length) {
+    modified.vetoed = modified.signal === 'HOLD' || modified.state === 'NO_TRADE';
+    modified.vetoSoft = soft;
+    modified.vetoReasons = vetoReason;
+    modified.reason = (modified.reason || '') + ' | Veto: ' + vetoReason.join(' + ');
+    console.log('[VETO] Applied · soft=' + soft + ' · reasons:', vetoReason);
+  }
+  return modified;
+}
+
+if (typeof window !== 'undefined') {
+  window.fetchAdvancedMetrics = fetchAdvancedMetrics;
+  window.applyVetoRules = applyVetoRules;
+  window.VETO_SOFT = false;  // 🆕 SOFT mode default
+  console.log('[VETO] Advanced Veto Engine loaded · SOFT mode default');
+}
+
+
+================================================================================
+FILE: js\lab\bayesian-veto-engine.js
+SIZE: 2960
+SHA256: 0BFAD4E6C6D50CE9D04D53210C68A28A8B90EACB6F57877F5D0117DA70755791
+================================================================================
+/**
+ * js/lab/bayesian-veto-engine.js
+ * وتوی بیزی نرم — تغییر رژیم دیگر همیشه HOLD نمی‌کند
+ */
+import { S } from '../core/state.js';
+
+const API_URL = 'http://127.0.0.1:5001';
+const TIMEOUT_MS = 12000;
+
+function softMode() {
+  try {
+    if (typeof window !== 'undefined' && window.VETO_SOFT === false) return false;
+  } catch (e) {}
+  return true;
+}
+
+export async function fetchBayesianRegime() {
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    const response = await fetch(`${API_URL}/bayesian-regime?symbol=${S.symbol || 'BTCUSDT'}`, {
+      signal: controller.signal
+    });
+    clearTimeout(timeoutId);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await response.json();
+  } catch (e) {
+    return { ok: false };
+  }
+}
+
+export function applyBayesianVeto(signal, regimeData) {
+  if (!regimeData || !regimeData.ok) return signal;
+
+  const soft = softMode();
+  let modified = { ...signal };
+  let vetoReasons = [];
+  const { regime, uncertainty, change_probability } = regimeData;
+  const cp = +(change_probability || 0);
+  const unc = +(uncertainty || 0);
+  const conf0 = +(modified.confidence || 50);
+
+  // تغییر رژیم محتمل: فقط conf↓ مگر حالت سخت و cp خیلی بالا
+  if (cp > 0.75) {
+    if (soft) {
+      modified.confidence = Math.max(20, conf0 - 15);
+      vetoReasons.push('تغییر رژیم محتمل · conf↓');
+    } else if (cp > 0.85) {
+      modified.signal = 'HOLD';
+      vetoReasons.push(`احتمال تغییر رژیم بالا (${(cp * 100).toFixed(0)}%)`);
+    }
+  }
+
+  if (regime === 'bearish' && (modified.signal === 'BUY' || modified.signal === 'STRONG_BUY')) {
+    if (soft) modified.confidence = Math.max(22, (modified.confidence || conf0) - 12);
+    else modified.signal = 'HOLD';
+    vetoReasons.push(soft ? 'رژیم نزولی soft' : 'رژیم نزولی - خرید لغو');
+  }
+  if (regime === 'bullish' && (modified.signal === 'SELL' || modified.signal === 'STRONG_SELL')) {
+    if (soft) modified.confidence = Math.max(22, (modified.confidence || conf0) - 12);
+    else modified.signal = 'HOLD';
+    vetoReasons.push(soft ? 'رژیم صعودی soft' : 'رژیم صعودی - فروش لغو');
+  }
+
+  if (unc > 0.55 && modified.signal !== 'HOLD') {
+    modified.confidence = Math.max(0, (modified.confidence || 0) - 8);
+    vetoReasons.push('عدم قطعیت');
+  }
+
+  if (vetoReasons.length) {
+    modified.bayesianVetoed = !soft && modified.signal === 'HOLD';
+    modified.bayesianVetoReasons = vetoReasons;
+    modified.reason = (modified.reason || '') + ' | Bayesian: ' + vetoReasons.join(' + ');
+  }
+  return modified;
+}
+
+if (typeof window !== 'undefined') {
+  window.fetchBayesianRegime = fetchBayesianRegime;
+  window.applyBayesianVeto = applyBayesianVeto;
+  console.log('[BAYES] Bayesian Veto Engine loaded · SOFT');
+}
+
+
+
+================================================================================
+FILE: js\lab\bookt-calibrate.js
+SIZE: 7913
+SHA256: 386CF088DA226AF2A707272F4A63218317B65D382D5374809FDD6EEDBA0E13B6
+================================================================================
+/**
+ * bookt-calibrate.js — کالیبراسیون دقیق آستانه روی داده واقعی
+ * هدف: روی سیگنال‌های قوی (STRONG) به دقت ~70% نزدیک شویم
+ */
+import { booktDecide } from './bookt-engine.js';
+import { S } from '../core/state.js';
+import { toast } from '../core/utils.js';
+
+const STORAGE = 'tabdeal_bookt_cal_v1';
+
+export const BooktCal = {
+  thresholds: {
+    thStrong: 2.0,
+    thNormal: 1.25,
+    minConfirmsStrong: 1,
+    minConfirmsNormal: 2
+  },
+  lastTest: null,
+  loaded: false
+};
+
+export function loadCalibration() {
+  try {
+    const raw = localStorage.getItem(STORAGE);
+    if (raw) {
+      const o = JSON.parse(raw);
+      if (o.thresholds) Object.assign(BooktCal.thresholds, o.thresholds);
+      if (o.lastTest) BooktCal.lastTest = o.lastTest;
+    }
+  } catch (e) {}
+  BooktCal.loaded = true;
+  return BooktCal.thresholds;
+}
+
+export function saveCalibration() {
+  try {
+    localStorage.setItem(STORAGE, JSON.stringify({
+      thresholds: BooktCal.thresholds,
+      lastTest: BooktCal.lastTest,
+      at: Date.now()
+    }));
+  } catch (e) {}
+}
+
+/**
+ * ارزیابی آستانه روی سری کندل — فقط سیگنال‌های با |score|>=th و confirms
+ * horizon=1: جهت کندل بعدی
+ */
+export function evaluateThresholds(data, th, horizon) {
+  horizon = horizon || 1;
+  th = th || BooktCal.thresholds;
+  let hits = 0, n = 0, strongHits = 0, strongN = 0;
+  const start = Math.max(60, data.length - 500);
+  for (let i = start; i < data.length - horizon; i++) {
+    const slice = data.slice(0, i + 1);
+    const d = booktDecide(slice, { tf: S.tf || '15m' });
+    if (!d || d.decision === 'AVOID') continue;
+    const predUp = d.signal > 0;
+    const up = data[i + horizon].close > data[i].close;
+    // فیلتر نویز: حرکت کمتر از 0.1 ATR حساب نشود
+    const a = Math.max(1e-9, Math.abs(data[i].high - data[i].low));
+    const move = Math.abs(data[i + horizon].close - data[i].close);
+    if (move < a * 0.12) continue;
+
+    n++;
+    if (predUp === up) hits++;
+    if (d.decision.indexOf('STRONG') >= 0) {
+      strongN++;
+      if (predUp === up) strongHits++;
+    }
+  }
+  return {
+    accuracy: n ? hits / n : null,
+    strongAccuracy: strongN ? strongHits / strongN : null,
+    samples: n,
+    strongSamples: strongN
+  };
+}
+
+/**
+ * جستجوی شبکه برای آستانه‌ای که strongAccuracy به target نزدیک شود
+ * و samples کافی بماند
+ */
+export function calibrateOnData(data, opts) {
+  opts = opts || {};
+  const target = opts.target != null ? opts.target : 0.70;
+  const horizon = opts.horizon || 1;
+  if (!data || data.length < 120) {
+    return { ok: false, message: 'داده ناکافی برای کالیبراسیون' };
+  }
+
+  const gridStrong = [1.6, 1.8, 2.0, 2.2, 2.4, 2.6];
+  const gridNormal = [1.0, 1.15, 1.25, 1.4, 1.55];
+  let best = null;
+
+  // موقت thresholds را روی bookt اعمال نمی‌کنیم در engine؛ evaluate از decide فعلی استفاده می‌کند
+  // پس برای کالیبراسیون، score خام را با آستانه دستی فیلتر می‌کنیم
+  const start = Math.max(60, data.length - Math.min(500, data.length - 10));
+
+  for (let si = 0; si < gridStrong.length; si++) {
+    for (let ni = 0; ni < gridNormal.length; ni++) {
+      const thS = gridStrong[si];
+      const thN = gridNormal[ni];
+      if (thN >= thS) continue;
+      let hits = 0, n = 0, sHits = 0, sN = 0;
+      for (let i = start; i < data.length - horizon; i++) {
+        const slice = data.slice(0, i + 1);
+        const d = booktDecide(slice, { tf: opts.tf || S.tf || '15m' });
+        if (!d) continue;
+        const abs = Math.abs(d.score);
+        const conf = d.confirms || 0;
+        let use = false, isStrong = false;
+        if (abs >= thS && conf >= 1) { use = true; isStrong = true; }
+        else if (abs >= thN && conf >= 2) { use = true; }
+        if (!use) continue;
+        const a = Math.max(1e-9, Math.abs(data[i].high - data[i].low));
+        const move = Math.abs(data[i + horizon].close - data[i].close);
+        if (move < a * 0.12) continue;
+        const predUp = d.score > 0;
+        const up = data[i + horizon].close > data[i].close;
+        n++;
+        if (predUp === up) hits++;
+        if (isStrong) {
+          sN++;
+          if (predUp === up) sHits++;
+        }
+      }
+      if (sN < 6 && n < 12) continue;
+      const strongAcc = sN ? sHits / sN : (n ? hits / n : 0);
+      const acc = n ? hits / n : 0;
+      // امتیاز: نزدیکی strong به target + جریمه کمبود نمونه
+      const dist = Math.abs(strongAcc - target);
+      const score = (1 - dist) * 0.7 + Math.min(1, sN / 20) * 0.2 + Math.min(1, n / 40) * 0.1;
+      // ترجیح strongAcc >= target - 0.03
+      const bonus = strongAcc >= target - 0.03 ? 0.08 : 0;
+      const total = score + bonus;
+      if (!best || total > best.total) {
+        best = {
+          total, thStrong: thS, thNormal: thN,
+          accuracy: acc, strongAccuracy: strongAcc,
+          samples: n, strongSamples: sN
+        };
+      }
+    }
+  }
+
+  if (!best) {
+    return { ok: false, message: 'کالیبراسیون ناموفق — نمونه کافی نیست' };
+  }
+
+  BooktCal.thresholds.thStrong = best.thStrong;
+  BooktCal.thresholds.thNormal = best.thNormal;
+  BooktCal.lastTest = {
+    accuracy: best.accuracy,
+    strongAccuracy: best.strongAccuracy,
+    samples: best.samples,
+    strongSamples: best.strongSamples,
+    thStrong: best.thStrong,
+    thNormal: best.thNormal,
+    target,
+    nCandles: data.length,
+    at: Date.now()
+  };
+  saveCalibration();
+  // اعمال روی window برای bookt-engine
+  if (typeof window !== 'undefined') {
+    window.__booktThresholds = {
+      thStrong: best.thStrong,
+      thNormal: best.thNormal
+    };
+  }
+  return { ok: true, ...BooktCal.lastTest };
+}
+
+/** دریافت تا ۵۰۰ کندل BTC و کالیبره */
+export async function calibrateBTC(tf) {
+  tf = tf || S.tf || '15m';
+  const sym = S.symbol || 'BTCUSDT';
+  const urls = [
+    'https://fapi.binance.com/fapi/v1/klines?symbol=' + sym + '&interval=' + tf + '&limit=500',
+    'https://api.binance.com/api/v3/klines?symbol=' + sym + '&interval=' + tf + '&limit=500'
+  ];
+  let raw = null;
+  for (let i = 0; i < urls.length; i++) {
+    try {
+      const r = await fetch(urls[i]);
+      if (r.ok) {
+        raw = await r.json();
+        if (Array.isArray(raw) && raw.length >= 200) break;
+      }
+    } catch (e) {}
+  }
+  if (!raw || !raw.length) {
+    // fallback to chart candles
+    if (S.candles && S.candles.length >= 120) {
+      const res = calibrateOnData(S.candles, { target: 0.70, tf });
+      if (res.ok) toast('کالیبراسیون روی چارت · Strong ' + pct(res.strongAccuracy), 'ok');
+      return res;
+    }
+    toast('داده BTC برای کالیبراسیون در دسترس نیست', 'err');
+    return { ok: false };
+  }
+  const data = raw.map(k => ({
+    time: Math.floor(k[0] / 1000),
+    open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5]
+  }));
+  const res = calibrateOnData(data, { target: 0.70, tf });
+  if (res.ok) {
+    toast(
+      'کالیبراسیون BTC · ' + data.length + ' کندل · Strong ' + pct(res.strongAccuracy) +
+      ' · همه ' + pct(res.accuracy) + ' · th=' + res.thStrong + '/' + res.thNormal,
+      'ok'
+    );
+    console.log('[CAL]', res);
+  } else {
+    toast(res.message || 'کالیبراسیون ناموفق', 'err');
+  }
+  return res;
+}
+
+function pct(x) {
+  if (x == null || !isFinite(x)) return '—';
+  return (x * 100).toFixed(1) + '%';
+}
+
+loadCalibration();
+
+if (typeof window !== 'undefined') {
+  window.calibrateBTC = calibrateBTC;
+  window.calibrateOnData = calibrateOnData;
+  window.BooktCal = BooktCal;
+}
+
+export default { calibrateBTC, calibrateOnData, evaluateThresholds, BooktCal, loadCalibration };
+
+
+
+================================================================================
+FILE: js\lab\bookt-engine.js
+SIZE: 17051
+SHA256: 3FE32DAB19EDA01DAF3A662FB822DF5C6D170D940B718B8CCCE8E4BF8C496DE8
+================================================================================
+/**
+ * bookt-engine.js — موتور دقت‌محور از تجربه واقعی ربات
+ * اصل: کیفیت > تعداد | سیگنال زود فقط وقتی شواهد تاریخی قوی است
+ */
+// ResearchWorker اختیاری — جلوگیری از import دایره‌ای
+
+function atr(data, n) {
+  n = Math.min(n || 14, data.length - 1);
+  if (n < 1) return 0;
+  let s = 0;
+  for (let i = data.length - n; i < data.length; i++) {
+    const c = data[i], p = data[i - 1] || c;
+    s += Math.max(c.high - c.low, Math.abs(c.high - p.close), Math.abs(c.low - p.close));
+  }
+  return s / n;
+}
+
+function ema(vals, p) {
+  if (!vals.length) return [];
+  const k = 2 / (p + 1);
+  const out = [vals[0]];
+  for (let i = 1; i < vals.length; i++) out.push(vals[i] * k + out[i - 1] * (1 - k));
+  return out;
+}
+
+function rsi(closes, p) {
+  p = p || 14;
+  if (closes.length < p + 1) return 50;
+  let g = 0, l = 0;
+  for (let i = closes.length - p; i < closes.length; i++) {
+    const d = closes[i] - closes[i - 1];
+    if (d >= 0) g += d; else l -= d;
+  }
+  if (l < 1e-12) return 100;
+  return 100 - 100 / (1 + g / l);
+}
+
+function macdHist(closes) {
+  if (closes.length < 35) return 0;
+  const e12 = ema(closes, 12);
+  const e26 = ema(closes, 26);
+  const macd = e12.map((v, i) => v - e26[i]);
+  const sig = ema(macd, 9);
+  return macd[macd.length - 1] - sig[sig.length - 1];
+}
+
+function body(x) { return Math.abs(x.close - x.open); }
+function range(x) { return Math.max(1e-12, x.high - x.low); }
+function isBull(x) { return x.close > x.open; }
+function isBear(x) { return x.close < x.open; }
+
+/**
+ * تشخیص الگو — کامل + در حال شکل‌گیری (برای سیگنال زودتر با همان دقت)
+ * early=true یعنی کندل آخر هنوز بسته نشده ولی ساختار ۸۰٪ شکل گرفته
+ */
+export function detectPattern(data, opts) {
+  opts = opts || {};
+  if (!data || data.length < 3) return { name: '', strength: 0, early: false };
+  const a = data[data.length - 3];
+  const b = data[data.length - 2];
+  const c = data[data.length - 1];
+
+  // Engulfing کامل
+  if (isBear(c) && isBull(b) && c.open >= b.close && c.close <= b.open && body(c) > body(b) * 0.95)
+    return { name: 'BearEngulf', strength: 0.9, early: false };
+  if (isBull(c) && isBear(b) && c.open <= b.close && c.close >= b.open && body(c) > body(b) * 0.95)
+    return { name: 'BullEngulf', strength: 0.9, early: false };
+
+  // Engulfing زود (بدنه از نصف گذشته)
+  if (isBull(b) && c.open >= b.close * 0.999 && c.close < b.open && body(c) > body(b) * 0.55)
+    return { name: 'BearEngulf', strength: 0.65, early: true };
+  if (isBear(b) && c.open <= b.close * 1.001 && c.close > b.open && body(c) > body(b) * 0.55)
+    return { name: 'BullEngulf', strength: 0.65, early: true };
+
+  // Morning / Evening Star کامل
+  if (isBear(a) && body(b) / range(b) < 0.35 && isBull(c) && c.close > (a.open + a.close) / 2)
+    return { name: 'MorningStar', strength: 0.95, early: false };
+  if (isBull(a) && body(b) / range(b) < 0.35 && isBear(c) && c.close < (a.open + a.close) / 2)
+    return { name: 'EveningStar', strength: 0.95, early: false };
+
+  // Star زود: بعد از کندل میانی کوچک، کندل سوم هم‌جهت شروع شده
+  if (isBear(a) && body(b) / range(b) < 0.35 && isBull(c) && c.close > b.close)
+    return { name: 'MorningStar', strength: 0.7, early: true };
+  if (isBull(a) && body(b) / range(b) < 0.35 && isBear(c) && c.close < b.close)
+    return { name: 'EveningStar', strength: 0.7, early: true };
+
+  // Hammer / ShootingStar
+  const upper = c.high - Math.max(c.open, c.close);
+  const lower = Math.min(c.open, c.close) - c.low;
+  if (lower > body(c) * 2.0 && upper < body(c) * 0.45 && body(c) / range(c) > 0.08)
+    return { name: 'Hammer', strength: 0.75, early: false };
+  if (upper > body(c) * 2.0 && lower < body(c) * 0.45 && body(c) / range(c) > 0.08)
+    return { name: 'ShootingStar', strength: 0.75, early: false };
+
+  if (body(c) / range(c) < 0.22)
+    return { name: 'HighWave', strength: 0.4, early: false };
+
+  return { name: '', strength: 0, early: false };
+}
+
+export function detectRegime(data) {
+  if (!data || data.length < 40) return 'range';
+  const closes = data.map(d => d.close);
+  const last = closes[closes.length - 1];
+  const past = closes[closes.length - 30];
+  const drift = Math.abs(last - past) / past;
+  const a = atr(data, 14);
+  const aLong = atr(data, 40);
+  if (a > aLong * 1.45) return 'high_vol';
+  if (drift > 0.028) return 'trend';
+  return 'range';
+}
+
+/** تجربه bookt از Worker یا کش سراسری */
+function getBooktExperience() {
+  try {
+    if (typeof window !== 'undefined') {
+      if (window.ResearchWorker && window.ResearchWorker.bookt) return window.ResearchWorker.bookt;
+      if (window.__booktExp) return window.__booktExp;
+    }
+  } catch (e) {}
+  return null;
+}
+
+/** وزن تاریخی الگو از bookt-experience (نه حدس) */
+function patternHistoricalEdge(patName) {
+  const exp = getBooktExperience();
+  const fallback = {
+    EveningStar: { bias: -1, edge: 0.60, n: 20 },   // 12/20 trade shortish
+    MorningStar: { bias: +1, edge: 0.58, n: 19 },
+    BearEngulf: { bias: -1, edge: 0.29, n: 7 },
+    BullEngulf: { bias: +1, edge: 0.40, n: 5 },
+    Hammer: { bias: +1, edge: 0.50, n: 4 },
+    ShootingStar: { bias: -1, edge: 0.40, n: 1 },
+    HighWave: { bias: 0, edge: 0.25, n: 475 }
+  };
+  if (exp && exp.patterns && exp.patterns[patName]) {
+    const p = exp.patterns[patName];
+    const bias = p.hint === 'bullish_bias' ? 1 : p.hint === 'bearish_bias' ? -1 : (p.long_bias || 0);
+    const trade = 1 - (p.avoid_pct || 0.5);
+    return { bias: Math.sign(bias) || Math.sign(p.long_bias || 0), edge: Math.max(0.2, trade), n: p.n || 0, long_bias: p.long_bias || 0 };
+  }
+  return fallback[patName] || { bias: 0, edge: 0.3, n: 0 };
+}
+
+/**
+ * امتیاز چندعاملی — هم‌تراز با توزیع واقعی bookt
+ * تأیید حجم + شتاب برای دقت بالاتر
+ */
+export function booktScore(data) {
+  if (!data || data.length < 30) {
+    return { score: 0, components: {}, pattern: '', patternMeta: null, regime: 'range', confirms: 0 };
+  }
+  const closes = data.map(d => d.close);
+  const vols = data.map(d => +(d.volume || 0));
+  const last = data[data.length - 1];
+  const a = atr(data, 14) || last.close * 0.005;
+  const patMeta = detectPattern(data);
+  const pattern = patMeta.name || '';
+  const regime = detectRegime(data);
+
+  let score = 0;
+  const components = {};
+  let confirms = 0; // تعداد تأیید مستقل
+
+  // 1) Momentum چند افق (هم‌راستایی = دقت)
+  const mom3 = (closes[closes.length - 1] - closes[closes.length - 4]) / a;
+  const mom8 = (closes[closes.length - 1] - closes[closes.length - 9]) / a;
+  const mom15 = (closes[closes.length - 1] - closes[closes.length - 16]) / a;
+  let momS = 0;
+  if (Math.sign(mom3) === Math.sign(mom8) && Math.sign(mom8) === Math.sign(mom15) && Math.abs(mom8) > 0.15) {
+    momS = Math.max(-1.3, Math.min(1.3, mom8 * 0.5 + mom3 * 0.25));
+    confirms++;
+  } else {
+    momS = Math.max(-0.7, Math.min(0.7, mom8 * 0.35));
+  }
+  score += momS;
+  components.mom = +momS.toFixed(3);
+
+  // 2) RSI — در range بازگشت به میانگین؛ در trend دنبال‌کننده (از تجربه regime)
+  const r = rsi(closes, 14);
+  let rsiS = 0;
+  if (regime === 'range' || regime === 'high_vol') {
+    if (r < 28) { rsiS = 1.0; confirms++; }
+    else if (r > 72) { rsiS = -1.0; confirms++; }
+    else if (r < 38) rsiS = 0.4;
+    else if (r > 62) rsiS = -0.4;
+  } else {
+    if (r > 58 && mom8 > 0) { rsiS = 0.55; confirms++; }
+    else if (r < 42 && mom8 < 0) { rsiS = -0.55; confirms++; }
+  }
+  score += rsiS;
+  components.rsi = +rsiS.toFixed(3);
+
+  // 3) MACD hist + شتاب (زودتر از کراس کامل)
+  const mh = macdHist(closes);
+  const closes2 = closes.slice(0, -1);
+  const mhPrev = closes2.length >= 35 ? macdHist(closes2) : 0;
+  const accel = mh - mhPrev;
+  let mhS = Math.max(-0.95, Math.min(0.95, (mh / a) * 7));
+  if (Math.sign(mh) === Math.sign(accel) && Math.abs(accel) > a * 0.02) {
+    mhS *= 1.25;
+    confirms++;
+  }
+  score += mhS;
+  components.macd = +mhS.toFixed(3);
+
+  // 4) الگو با وزن تاریخی واقعی bookt
+  let patS = 0;
+  if (pattern) {
+    const hist = patternHistoricalEdge(pattern);
+    const base = hist.bias * (0.7 + hist.edge * 0.9) * (patMeta.strength || 0.7);
+    // فقط الگوهایی با سابقه معامله واقعی در داده
+    if (hist.n >= 4 && hist.edge >= 0.35) {
+      patS = base * (patMeta.early ? 0.85 : 1.0);
+      if (hist.edge >= 0.55) confirms++;
+    } else if (hist.n >= 4) {
+      patS = base * 0.45; // ضعیف‌تر — دقت مهم است
+    }
+    if (hist.long_bias) patS += hist.long_bias * 0.5;
+  }
+  score += patS;
+  components.pattern = +patS.toFixed(3);
+
+  // 5) حجم: تأیید حرکت (بدون حجم = دقت پایین)
+  const volSma = vols.slice(-20).reduce((s, v) => s + v, 0) / 20 || 1;
+  const volRatio = vols[vols.length - 1] / volSma;
+  let volS = 0;
+  if (volRatio > 1.25 && Math.abs(mom3) > 0.1) {
+    volS = 0.35 * Math.sign(mom3 || score || 1);
+    confirms++;
+  } else if (volRatio < 0.7) {
+    volS = -0.15 * Math.sign(score || 1); // حرکت کم‌حجم مشکوک
+  }
+  score += volS;
+  components.vol = +volS.toFixed(3);
+
+  // 6) رژیم
+  let regS = 0;
+  if (regime === 'range') regS = -0.12 * Math.sign(score || 1);
+  if (regime === 'trend') regS = 0.28 * Math.sign(momS || score || 1);
+  if (regime === 'high_vol') regS = -0.18;
+  score += regS;
+  components.regime = +regS.toFixed(3);
+
+  // 7) CLV
+  const clv = ((last.close - last.low) - (last.high - last.close)) / range(last);
+  score += clv * 0.3;
+  components.clv = +(clv * 0.3).toFixed(3);
+
+  // 8) هم‌راستایی EMA
+  const e8 = ema(closes.slice(-60), 8);
+  const e21 = ema(closes.slice(-80), 21);
+  const align = (e8[e8.length - 1] > e21[e21.length - 1]) ? 0.35 : -0.35;
+  if (Math.sign(align) === Math.sign(mom8)) confirms++;
+  score += align * (Math.sign(align) === Math.sign(mom8) ? 1.1 : 0.5);
+  components.ema = +align.toFixed(3);
+
+  return {
+    score: +score.toFixed(4),
+    components,
+    pattern,
+    patternMeta: patMeta,
+    regime,
+    rsi: +r.toFixed(1),
+    atr: a,
+    confirms,
+    volRatio: +volRatio.toFixed(2)
+  };
+}
+
+/**
+ * تصمیم دقت‌محور — آستانه‌ها از توزیع واقعی STRONG در CSV (|score|>=2)
+ * سیگنال زود فقط با confirms>=2 و الگوی با edge تاریخی
+ */
+export function booktDecide(data, opts) {
+  let _polTrend = 0;
+  try {
+    const p = (window.getResearchPolicy && window.getResearchPolicy()) || window.__rwPolicy || {};
+    _polTrend = p.trendBias || 0;
+  } catch (e) {}
+
+  opts = opts || {};
+  const tf = String(opts.tf || (typeof window !== 'undefined' && window.S && window.S.tf) || '15m');
+  const raw = booktScore(data);
+  let score = raw.score;
+  const confirms = raw.confirms || 0;
+
+  const a = raw.atr || 1;
+  const last = data[data.length - 1];
+  const pred_dir = Math.max(-0.012, Math.min(0.012, (score / 3.5) * (a / last.close)));
+  const pred_range = Math.max(0.004, Math.min(0.014, (a / last.close) * (1.05 + Math.min(0.3, confirms * 0.05))));
+
+  // آستانه‌ها: پیش‌فرض از CSV؛ اگر کالیبراسیون BTC ذخیره شده جایگزین می‌شود
+  const cal = (typeof window !== 'undefined' && window.__booktThresholds) || {};
+  const thStrong = cal.thStrong != null ? cal.thStrong : 2.0;
+  const thNormal = cal.thNormal != null ? cal.thNormal : 1.25;
+  const earlyOk = raw.patternMeta && raw.patternMeta.early && raw.patternMeta.strength >= 0.65 && confirms >= 2;
+
+  let decision = 'AVOID';
+  let signal = 0;
+  let size = 0;
+  let reason = 'weak';
+
+  if (score >= thStrong && confirms >= 1) {
+    decision = 'STRONG_LONG'; signal = 1;
+    size = Math.min(1.5, 0.9 + (score - thStrong) * 0.2 + confirms * 0.05);
+    reason = 'strong+confirm';
+  } else if (score <= -thStrong && confirms >= 1) {
+    decision = 'STRONG_SHORT'; signal = -1;
+    size = -Math.min(1.5, 0.9 + (Math.abs(score) - thStrong) * 0.2 + confirms * 0.05);
+    reason = 'strong+confirm';
+  } else if (score >= thNormal && confirms >= 2) {
+    decision = 'LONG'; signal = 0.5;
+    size = Math.min(0.8, 0.5 + (score - thNormal) * 0.25);
+    reason = 'confluence';
+  } else if (score <= -thNormal && confirms >= 2) {
+    decision = 'SHORT'; signal = -0.5;
+    size = -Math.min(0.8, 0.5 + (Math.abs(score) - thNormal) * 0.25);
+    reason = 'confluence';
+  } else if (earlyOk && Math.abs(score) >= 1.0) {
+    // سیگنال زودتر — فقط با الگوی تاریخی قوی
+    const hist = patternHistoricalEdge(raw.pattern);
+    if (hist.edge >= 0.50 && hist.n >= 10) {
+      if (hist.bias > 0 && score > 0) {
+        decision = 'LONG'; signal = 0.5; size = 0.45; reason = 'early_pattern';
+      } else if (hist.bias < 0 && score < 0) {
+        decision = 'SHORT'; signal = -0.5; size = -0.45; reason = 'early_pattern';
+      }
+    }
+  }
+
+  // HighWave بدون تأیید قوی → AVOID (از تجربه ~۷۳٪ avoid)
+  if (raw.pattern === 'HighWave' && confirms < 3 && Math.abs(score) < 2.4) {
+    decision = 'AVOID'; signal = 0; size = 0; reason = 'highwave_noise';
+  }
+
+  // range بدون تأیید کافی
+  if (raw.regime === 'range' && decision !== 'AVOID' && confirms < 2 && Math.abs(score) < 2.0) {
+    decision = 'AVOID'; signal = 0; size = 0; reason = 'range_no_confirm';
+  }
+
+  let labSignal = 'HOLD';
+  if (decision === 'STRONG_LONG' || decision === 'LONG') labSignal = 'BUY';
+  if (decision === 'STRONG_SHORT' || decision === 'SHORT') labSignal = 'SELL';
+
+  const conf = decision === 'AVOID'
+    ? Math.round(38 + Math.min(18, Math.abs(score) * 6))
+    : Math.round(58 + Math.min(32, Math.abs(score) * 8 + confirms * 4));
+
+  return {
+    ok: true,
+    decision,
+    score,
+    signal,
+    size: +size.toFixed(4),
+    pred_dir: +pred_dir.toFixed(6),
+    pred_range: +pred_range.toFixed(6),
+    pattern: raw.pattern,
+    patternMeta: raw.patternMeta,
+    regime: raw.regime,
+    components: raw.components,
+    confirms,
+    reason,
+    rsi: raw.rsi,
+    labSignal,
+    confidence: conf,
+    dir: signal,
+    source: 'bookt',
+    tf
+  };
+}
+
+export function engBookt(data, horizon, opts) {
+  opts = opts || {};
+  const tf = opts.tf || (typeof window !== 'undefined' && window.S && window.S.tf) || '15m';
+  const d = booktDecide(data, { tf });
+  const dir = d.signal;
+  const prob = d.decision === 'AVOID' ? 0.5
+    : (d.signal > 0 ? 0.5 + Math.min(0.38, Math.abs(d.score) * 0.09 + d.confirms * 0.02)
+                    : 0.5 - Math.min(0.38, Math.abs(d.score) * 0.09 + d.confirms * 0.02));
+
+  const forecast = [];
+  if (data && data.length && horizon) {
+    let px = data[data.length - 1].close;
+    const step = d.pred_dir * px;
+    const rng = d.pred_range * px;
+    const lastT = data[data.length - 1].time || Math.floor(Date.now() / 1000);
+    for (let i = 1; i <= horizon; i++) {
+      const o = px;
+      const c = px + step * (1 - (i - 1) * 0.07);
+      forecast.push({
+        time: lastT + i * 60,
+        open: o,
+        high: Math.max(o, c) + rng * 0.3,
+        low: Math.min(o, c) - rng * 0.3,
+        close: c
+      });
+      px = c;
+    }
+  }
+
+  return {
+    name: 'Bookt',
+    dir,
+    prob,
+    valid: d.decision !== 'AVOID',
+    decision: d.decision,
+    score: d.score,
+    size: d.size,
+    pattern: d.pattern,
+    regime: d.regime,
+    confidence: d.confidence,
+    confirms: d.confirms,
+    reason: d.reason,
+    forecast,
+    detail: d
+  };
+}
+
+export function booktToLabSignal(decision) {
+  if (!decision || !decision.ok) return null;
+  const map = {
+    STRONG_LONG: { signal: 'BUY', strength: 'strong' },
+    LONG: { signal: 'BUY', strength: 'normal' },
+    STRONG_SHORT: { signal: 'SELL', strength: 'strong' },
+    SHORT: { signal: 'SELL', strength: 'normal' },
+    AVOID: { signal: 'HOLD', strength: 'none' }
+  };
+  const m = map[decision.decision] || map.AVOID;
+  return {
+    signal: m.signal,
+    reason: 'bookt ' + decision.decision + ' · ' + (decision.reason || '') +
+      ' · score=' + decision.score.toFixed(2) +
+      ' · confrms=' + decision.confirms +
+      (decision.pattern ? ' · ' + decision.pattern : ''),
+    prob: decision.signal > 0 ? 0.5 + Math.min(0.38, Math.abs(decision.score) * 0.09)
+      : decision.signal < 0 ? 0.5 - Math.min(0.38, Math.abs(decision.score) * 0.09) : 0.5,
+    agree: decision.decision.indexOf('STRONG') >= 0 ? 0.88 : (decision.decision === 'AVOID' ? 0.35 : 0.7),
+    confidence: decision.confidence,
+    bookt: decision
+  };
+}
+
+if (typeof window !== 'undefined') {
+  window.booktDecide = booktDecide;
+  window.engBookt = engBookt;
+  window.detectPattern = detectPattern;
+  window.detectRegime = detectRegime;
+}
+
+export default { booktDecide, engBookt, detectPattern, detectRegime, booktToLabSignal, booktScore };
+
+try { window.getBooktExperience = getBooktExperience; } catch (e) {}
+
+
+
+================================================================================
+FILE: js\lab\bookt-trainer.js
+SIZE: 7375
+SHA256: B00BBBB0398A128D3AECB5FB2F51A495C766029815EB876F7EF96A39A2327C47
+================================================================================
+/**
+ * js/lab/bookt-trainer.js
+ * 🧠 بازآموزی خودکار bookt هر ۶ ساعت
+ * 
+ * 🔒 محافظت از افت دقت:
+ *   - فقط اگر acc جدید >= acc قبلی + 0.5% باشد، جایگزین می‌شود
+ *   - در غیر این صورت، acc قبلی حفظ می‌شود
+ * 
+ * 📊 تاریخچه:
+ *   - همه‌ی promote/reject ها در localStorage ذخیره می‌شوند
+ *   - قابل مشاهده با getBooktHistory()
+ */
+
+const BOOKT_TRAIN_KEY = 'tabdeal_bookt_train_v1';
+const BOOKT_HISTORY_KEY = 'tabdeal_bookt_history_v1';
+const RETRAIN_MS = 6 * 3600000;  // ۶ ساعت
+const MIN_ACC_IMPROVEMENT = 0.005; // 0.5٪ بهبود حداقل
+
+export const BooktTrainer = {
+  running: false,
+  busy: false,
+  lastTrain: 0,
+  lastAcc: null,
+  lastTf: null,
+  timer: null,
+  retrainCount: 0
+};
+
+function loadState() {
+  try {
+    const o = JSON.parse(localStorage.getItem(BOOKT_TRAIN_KEY) || '{}');
+    BooktTrainer.lastTrain = o.lastTrain || 0;
+    BooktTrainer.lastAcc = o.lastAcc || null;
+    BooktTrainer.lastTf = o.lastTf || null;
+    BooktTrainer.retrainCount = o.retrainCount || 0;
+  } catch (e) {}
+}
+
+function saveState() {
+  try {
+    localStorage.setItem(BOOKT_TRAIN_KEY, JSON.stringify({
+      lastTrain: BooktTrainer.lastTrain,
+      lastAcc: BooktTrainer.lastAcc,
+      lastTf: BooktTrainer.lastTf,
+      retrainCount: BooktTrainer.retrainCount
+    }));
+  } catch (e) {}
+}
+
+/** 🆕 ذخیره تاریخچه */
+function saveHistory(entry) {
+  try {
+    const hist = JSON.parse(localStorage.getItem(BOOKT_HISTORY_KEY) || '[]');
+    hist.unshift(entry);
+    if (hist.length > 100) hist.length = 100;
+    localStorage.setItem(BOOKT_HISTORY_KEY, JSON.stringify(hist));
+  } catch (e) {}
+}
+
+async function fetchBars(tf, limit) {
+  const sym = (window.S && window.S.symbol) || 'BTCUSDT';
+  const urls = [
+    'https://data-api.binance.vision/api/v3/klines?symbol=' + sym + '&interval=' + tf + '&limit=' + limit,
+    'https://fapi.binance.com/fapi/v1/klines?symbol=' + sym + '&interval=' + tf + '&limit=' + limit
+  ];
+  for (const u of urls) {
+    try {
+      const r = await fetch(u, { cache: 'no-store' });
+      if (!r.ok) continue;
+      const raw = await r.json();
+      if (Array.isArray(raw) && raw.length >= 100) {
+        return raw.map(k => ({
+          time: Math.floor(k[0] / 1000),
+          open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5]
+        }));
+      }
+    } catch (e) {}
+  }
+  return null;
+}
+
+async function retrainBookt() {
+  if (BooktTrainer.busy) return;
+  BooktTrainer.busy = true;
+  BooktTrainer.running = true;
+  
+  try {
+    console.log('[BOOKT-TRAIN] 🔄 شروع بازآموزی...');
+    
+    // ۱. دریافت داده‌ی تازه
+    const tf = (window.S && window.S.tf) || '15m';
+    const bars = await fetchBars(tf, 1000);
+    if (!bars || bars.length < 200) {
+      console.warn('[BOOKT-TRAIN] ⚠️ داده کافی نیست · n=' + (bars ? bars.length : 0));
+      return;
+    }
+    
+    // ۲. ارزیابی دقت با walk-forward
+    const { runWalkForward } = await import('./lab-walkforward.js');
+    const result = runWalkForward(bars, {
+      horizon: 1,
+      trainSize: 60,
+      testSize: 12,
+      step: 12,
+      tf: tf
+    });
+    
+    if (!result || !result.ok || !result.summary) {
+      console.warn('[BOOKT-TRAIN] ⚠️ ارزیابی ناموفق');
+      return;
+    }
+    
+    const newAcc = result.summary.direction_accuracy != null
+      ? result.summary.direction_accuracy 
+      : result.summary.accuracy;
+    const newSamples = result.summary.samples || 0;
+    const prevAcc = BooktTrainer.lastAcc;
+    
+    console.log('[BOOKT-TRAIN] 📊 ارزیابی · tf=' + tf +
+      ' · جدید=' + (newAcc * 100).toFixed(1) + '%' +
+      ' (n=' + newSamples + ')' +
+      (prevAcc != null ? ' · قبلی=' + (prevAcc * 100).toFixed(1) + '%' : ' · اولین'));
+    
+    // ۳. 🆕 محافظت: فقط اگه جدید بهتر باشه
+    if (prevAcc != null && newAcc < prevAcc + MIN_ACC_IMPROVEMENT) {
+      console.log('[BOOKT-TRAIN] ❌ رد شد · جدید=' + (newAcc * 100).toFixed(1) +
+        '% < قبلی=' + (prevAcc * 100).toFixed(1) + '% + ' + (MIN_ACC_IMPROVEMENT * 100) + '%');
+      
+      saveHistory({
+        ts: Date.now(),
+        tf: tf,
+        decision: 'reject',
+        newAcc: newAcc,
+        prevAcc: prevAcc,
+        samples: newSamples,
+        reason: 'new < prev + ' + (MIN_ACC_IMPROVEMENT * 100) + '%'
+      });
+      
+      return;
+    }
+    
+    // ۴. ✅ قبولی
+    BooktTrainer.lastAcc = newAcc;
+    BooktTrainer.lastTrain = Date.now();
+    BooktTrainer.lastTf = tf;
+    BooktTrainer.retrainCount++;
+    saveState();
+    
+    saveHistory({
+      ts: Date.now(),
+      tf: tf,
+      decision: 'promote',
+      newAcc: newAcc,
+      prevAcc: prevAcc,
+      samples: newSamples,
+      reason: 'better'
+    });
+    
+    console.log('[BOOKT-TRAIN] ✅ promote · acc=' + (newAcc * 100).toFixed(1) + '%' +
+      (prevAcc != null ? ' (قبلی ' + (prevAcc * 100).toFixed(1) + '%)' : '') +
+      ' · بازآموزی #' + BooktTrainer.retrainCount);
+    
+    try {
+      if (window.toast) {
+        window.toast(
+          '🧠 bookt بازآموزی شد · ' + (newAcc * 100).toFixed(1) + '%' +
+          (prevAcc != null ? ' (قبلی ' + (prevAcc * 100).toFixed(1) + '%)' : ''),
+          'ok'
+        );
+      }
+    } catch (e) {}
+    
+  } catch (e) {
+    console.warn('[BOOKT-TRAIN] ❌', e);
+  } finally {
+    BooktTrainer.busy = false;
+    BooktTrainer.running = false;
+  }
+}
+
+export function startBooktTrainer() {
+  loadState();
+  if (BooktTrainer.timer) clearInterval(BooktTrainer.timer);
+  
+  // تکرار هر ۶ ساعت · اولین بار بعد از ۳ دقیقه (UI سبک)
+  BooktTrainer.timer = setInterval(retrainBookt, RETRAIN_MS);
+  setTimeout(function () {
+    if (!BooktTrainer.busy) retrainBookt().catch(function () {});
+  }, 180000);
+  
+  console.log('[BOOKT-TRAIN] 🚀 started · هر ' + (RETRAIN_MS / 3600000) + ' ساعت');
+  console.log('[BOOKT-TRAIN] 🔒 محافظت از افت دقت: هرگز acc جدید < acc قبلی + 0.5% جایگزین نمی‌شود');
+  if (BooktTrainer.lastAcc != null) {
+    console.log('[BOOKT-TRAIN] 📊 آخرین دقت: ' + (BooktTrainer.lastAcc * 100).toFixed(1) + '%');
+  }
+}
+
+export function stopBooktTrainer() {
+  if (BooktTrainer.timer) clearInterval(BooktTrainer.timer);
+  BooktTrainer.timer = null;
+  console.log('[BOOKT-TRAIN] ⏹ stopped');
+}
+
+export function getBooktHistory() {
+  try {
+    return JSON.parse(localStorage.getItem(BOOKT_HISTORY_KEY) || '[]');
+  } catch (e) { return []; }
+}
+
+export function getBooktStats() {
+  return {
+    lastTrain: BooktTrainer.lastTrain,
+    lastAcc: BooktTrainer.lastAcc,
+    lastTf: BooktTrainer.lastTf,
+    retrainCount: BooktTrainer.retrainCount,
+    running: BooktTrainer.running,
+    busy: BooktTrainer.busy
+  };
+}
+
+export function forceRetrainBookt() {
+  console.log('[BOOKT-TRAIN] 🔄 بازآموزی دستی...');
+  return retrainBookt();
+}
+
+// تزریق به window
+try {
+  window.BooktTrainer = BooktTrainer;
+  window.startBooktTrainer = startBooktTrainer;
+  window.stopBooktTrainer = stopBooktTrainer;
+  window.getBooktHistory = getBooktHistory;
+  window.getBooktStats = getBooktStats;
+  window.forceRetrainBookt = forceRetrainBookt;
+} catch (e) {}
+
+
+================================================================================
+FILE: js\lab\brain-bridge.js
+SIZE: 4374
+SHA256: 9BC074A89C8BFFCE90A6BBA754E0563EC881A5117B3ABE7AB877165899D8CFEB
+================================================================================
+/**
+ * brain-bridge.js
+ * پل اتصال Lab/JS به Brain پایتون (:8791)
+ * سیگنال سرور را با Meta/Strict سمت کلاینت هم هماهنگ می‌کند.
+ */
+
+const BRAIN_URL = 'http://127.0.0.1:8791';
+const TIMEOUT_MS = 12000;
+
+async function brainFetch(path, params = {}, timeoutMs) {
+  const q = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v != null && v !== '') q.set(k, String(v));
+  });
+  try {
+    if (typeof window !== 'undefined' && window.isStrictOn && window.isStrictOn()) {
+      q.set('strict', '1');
+    }
+  } catch (e) {}
+
+  const url = BRAIN_URL + path + (q.toString() ? '?' + q.toString() : '');
+  const ctrl = new AbortController();
+  const ms = timeoutMs != null ? timeoutMs : TIMEOUT_MS;
+  const t = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const r = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.json();
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+/** بک‌تست سنگین روی پایتون (ویندوز) */
+export async function fetchBrainBtScan(symbol, limit = 500) {
+  return brainFetch('/bt-scan', { symbol: symbol || 'BTCUSDT', limit: limit }, 120000);
+}
+
+/** ژنتیک استراتژی روی پایتون */
+export async function fetchBrainStratEvo(symbol, generations = 8, pop = 12) {
+  return brainFetch('/strat-evo', {
+    symbol: symbol || 'BTCUSDT',
+    generations: generations,
+    pop: pop
+  }, 180000);
+}
+
+/**
+ * دریافت سیگنال از Brain + اعمال لایه کلاینت Strict در صورت نیاز
+ */
+export async function fetchBrainSignal(symbol, tf, limit = 800) {
+  const data = await brainFetch('/signal', { symbol, tf, limit });
+  return postFilterBrainSignal(data);
+}
+
+export async function fetchBrainAnalyze(symbol, tf, limit = 800) {
+  const data = await brainFetch('/analyze', { symbol, tf, limit });
+  return postFilterBrainSignal(data);
+}
+
+export async function fetchBrainLabAnalyze(symbol, tf, limit = 500) {
+  const data = await brainFetch('/lab-analyze', { symbol, tf, limit });
+  return postFilterBrainSignal(data);
+}
+
+/**
+ * اگر سرور gate کرده که تمام؛ اگر نه و Strict کلاینت روشن است، دوباره فیلتر کن
+ */
+export function postFilterBrainSignal(data) {
+  if (!data || typeof data !== 'object') return data;
+  const sig = data.signal || {};
+  const gate = data.meta_gate || sig.gate || {};
+
+  // سرور قبلاً مسدود کرده
+  if (gate.blocked || sig.side === 'NO_TRADE') {
+    return data;
+  }
+
+  // لایه کلاینت Strict (هم‌تراز UI)
+  try {
+    if (typeof window !== 'undefined' && window.isStrictOn && window.isStrictOn() && window.applyStrictFilter) {
+      const wf = data.walkforward || {};
+      const res = window.applyStrictFilter({
+        side: sig.side || 'NO_TRADE',
+        confidence: sig.conf || 0,
+        agree: 0.65, // Brain ensemble جداگانه agree دقیق ندارد
+        dir: sig.score || 0,
+        metaTradable: sig.tradable !== false && !gate.blocked,
+        booktDecision: '',
+        oosAcc: wf.acc,
+        oosN: wf.trades || wf.n || 0,
+        reason: sig.reason || ''
+      });
+      if (!res.allow) {
+        data = Object.assign({}, data, {
+          signal: Object.assign({}, sig, {
+            side: 'NO_TRADE',
+            tradable: false,
+            conf: res.confidence,
+            reason: (sig.reason || '') + ' · ' + res.reason,
+            gate: { blocked: true, strict: true, source: 'client-strict', reasons: [res.reason] }
+          }),
+          meta_gate: { blocked: true, strict: true, source: 'client-strict' }
+        });
+      }
+    }
+  } catch (e) {
+    console.warn('[BRAIN-BRIDGE] postFilter', e);
+  }
+  return data;
+}
+
+export async function brainHealth() {
+  try {
+    const d = await brainFetch('/health');
+    return !!(d && (d.ok || d.status === 'ok' || d.status === 'running'));
+  } catch (e) {
+    return false;
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.fetchBrainSignal = fetchBrainSignal;
+  window.fetchBrainAnalyze = fetchBrainAnalyze;
+  window.fetchBrainLabAnalyze = fetchBrainLabAnalyze;
+  window.fetchBrainBtScan = fetchBrainBtScan;
+  window.fetchBrainStratEvo = fetchBrainStratEvo;
+  window.brainHealth = brainHealth;
+  window.postFilterBrainSignal = postFilterBrainSignal;
+}
+
+
+
+================================================================================
+FILE: js\lab\bt-scanner.js
+SIZE: 23892
+SHA256: 4E9AE94C500636009367147D7095FB57A1A354E7322809D5030440704C14FF58
+================================================================================
+/**
+ * js/lab/bt-scanner.js
+ * 🔧 v2.4 (Hysteresis & Stability):
+ *   - جلوگیری از تغییر مداوم TF (نیاز به ۳ بار برنده شدن متوالی و 1.5% برتری)
+ */
+import { S } from '../core/state.js';
+import { API, CFG } from '../config/constants.js';
+import { fetchJson, toast } from '../core/utils.js';
+import { runWalkForward } from './lab-walkforward.js';
+
+export const SCAN_TFS = ['30m', '15m', '1h', '5m', '1d', '1m'];
+export const BLACKLIST_TFS = ['3m', '4h'];
+
+const STORAGE_KEY = 'tabdeal_bt_best_v1';
+const HISTORY_KEY = 'tabdeal_bt_history_v1';
+const SESSION_STARTED_KEY = 'bt_scan_started';
+const SESSION_MANUAL_STOP_KEY = 'bt_scan_manual_stop';
+const HYSTERESIS_KEY = 'tabdeal_tf_hysteresis_v1';
+
+const SCAN_GAP_MS =
+  (typeof window !== 'undefined' && window.__TABDEAL_PERF && window.__TABDEAL_PERF.SCAN_GAP_MS) || 15000;
+const ROUND_PAUSE_MS =
+  (typeof window !== 'undefined' && window.__TABDEAL_PERF && window.__TABDEAL_PERF.ROUND_PAUSE_MS) || 30000;
+
+const KLINE_LIMIT = 280;
+const ONLY_CURRENT_SYMBOL = true;
+const HYSTERESIS_WINS = 3;
+const HYSTERESIS_MARGIN = 0.015;
+
+export const BTScan = {
+  running: false,
+  busy: false,
+  timer: null,
+  idx: 0,
+  lastTf: null,
+  lastMsg: '',
+  rounds: 0,
+  promotes: 0,
+  rejects: 0,
+  best: {},
+  history: [],
+  _started: false,
+  _manualStop: false
+};
+
+function loadHysteresis() {
+  try {
+    return JSON.parse(localStorage.getItem(HYSTERESIS_KEY) || '{}');
+  } catch (e) { return {}; }
+}
+function saveHysteresis(o) {
+  try { localStorage.setItem(HYSTERESIS_KEY, JSON.stringify(o)); } catch (e) {}
+}
+
+function saveHistory(entry) {
+  try {
+    const hist = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+    hist.unshift(entry);
+    if (hist.length > 200) hist.length = 200;
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(hist));
+  } catch (e) {}
+}
+
+function minSamplesForTf(tf) {
+  if (tf === '1m') return 80;
+  if (tf === '3m') return 60;
+  if (tf === '5m') return 50;
+  if (tf === '15m' || tf === '30m') return 40;
+  return 30;
+}
+
+function entryIsValid(e) {
+  if (!e) return false;
+  const tf = e.tf || '';
+  const samples =
+    e.summary && e.summary.samples != null
+      ? e.summary.samples
+      : e.samples != null
+      ? e.samples
+      : 0;
+  const acc =
+    e.accuracy != null
+      ? e.accuracy
+      : e.summary &&
+        (e.summary.direction_accuracy != null
+          ? e.summary.direction_accuracy
+          : e.summary.accuracy);
+  if (samples < minSamplesForTf(tf)) return false;
+  if (acc != null && acc >= 0.72 && samples < 100) return false;
+  if (acc != null && acc >= 0.68 && samples < 70) return false;
+  if (acc != null && acc >= 0.80) return false;
+  if (acc != null && acc >= 0.75 && samples < 150) return false;
+  return true;
+}
+
+function publishBestToLab() {
+  try {
+    const map = {};
+    Object.keys(BTScan.best || {}).forEach(function (k) {
+      const e = BTScan.best[k];
+      if (!e || !e.tf) return;
+      const acc = e.accuracy != null ? e.accuracy : 0;
+      if (!map[e.tf] || acc > map[e.tf].acc) {
+        map[e.tf] = { tf: e.tf, acc: acc, samples: e.samples || 0, at: e.at };
+      }
+    });
+    window.__btBestMap = map;
+    if (typeof S !== 'undefined') S.btBestMap = map;
+    
+    // 🆕 Hysteresis Logic
+    const currentTf = S.tf || '15m';
+    let bestCandidate = null;
+    Object.keys(map).forEach(k => {
+        const e = map[k];
+        if (!bestCandidate || e.acc > bestCandidate.acc) bestCandidate = e;
+    });
+
+    if (bestCandidate && bestCandidate.tf !== currentTf) {
+        const currentAcc = map[currentTf] ? map[currentTf].acc : 0;
+        if (bestCandidate.acc - currentAcc >= HYSTERESIS_MARGIN) {
+            const hyst = loadHysteresis();
+            hyst.wins = hyst.wins || {};
+            hyst.wins[bestCandidate.tf] = (hyst.wins[bestCandidate.tf] || 0) + 1;
+            
+            if (hyst.wins[bestCandidate.tf] >= HYSTERESIS_WINS) {
+                // اعمال تغییر
+                if (window.smartTF && window.smartTF.policy) {
+                    window.smartTF.policy.preferTf = bestCandidate.tf;
+                }
+                console.log(`🔄 [TF-HYST] Changed preferTf to ${bestCandidate.tf} (acc ${bestCandidate.acc*100}%)`);
+                hyst.wins = {}; // ریست
+            }
+            saveHysteresis(hyst);
+        }
+    }
+
+    try {
+      if (typeof window.onBtBestUpdated === 'function') window.onBtBestUpdated();
+    } catch (e) {}
+  } catch (e) {}
+}
+
+function loadBest() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return;
+    const o = JSON.parse(raw);
+    if (o && typeof o === 'object') {
+      const cleaned = {};
+      Object.keys(o).forEach(function (k) {
+        const e = o[k];
+        if (!e) return;
+        if (e.accuracy == null && e.summary) {
+          const acc =
+            e.summary.direction_accuracy != null
+              ? e.summary.direction_accuracy
+              : e.summary.accuracy;
+          if (acc != null) e.accuracy = acc;
+        }
+        if (!e.tf && k.indexOf('|') >= 0) e.tf = k.split('|')[1];
+        if (!e.tf && SCAN_TFS.indexOf(k) >= 0) e.tf = k;
+        if (BLACKLIST_TFS.indexOf(e.tf) >= 0) {
+          console.log('[BT-SCAN] purged blacklisted entry', k);
+          return;
+        }
+        if (entryIsValid(e)) {
+          cleaned[k] = e;
+          if (e.symbol && e.tf) cleaned[e.symbol + '|' + e.tf] = e;
+          if (e.tf) cleaned[e.tf] = e;
+        } else {
+          console.log('[BT-SCAN] purged weak entry', k);
+        }
+      });
+      const sym0 = S.symbol || 'BTCUSDT';
+      const cleaned2 = {};
+      Object.keys(cleaned).forEach(function (k) {
+        const e = cleaned[k];
+        if (!ONLY_CURRENT_SYMBOL) {
+          cleaned2[k] = e;
+          return;
+        }
+        if (e.symbol && e.symbol !== sym0) return;
+        if (k.indexOf('|') >= 0 && k.split('|')[0] !== sym0) return;
+        cleaned2[k] = e;
+      });
+      BTScan.best = cleaned2;
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
+      } catch (e2) {}
+    }
+  } catch (e) {}
+}
+
+function saveBest() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(BTScan.best));
+    publishBestToLab();
+  } catch (e) {}
+}
+
+function isFutures() {
+  return S.market === 'futures';
+}
+
+async function fetchCandlesForTf(symbol, tf) {
+  const q =
+    'symbol=' +
+    encodeURIComponent(symbol) +
+    '&interval=' +
+    encodeURIComponent(tf) +
+    '&limit=' +
+    KLINE_LIMIT;
+  const urls = [];
+  if (isFutures()) urls.push('https://fapi.binance.com/fapi/v1/klines?' + q);
+  (API.BINANCE_KLINE || []).forEach((u) => urls.push(u + '?' + q));
+  urls.push('https://api.binance.com/api/v3/klines?' + q);
+
+  for (let i = 0; i < urls.length; i++) {
+    try {
+      const r = await fetchJson(urls[i], 9000);
+      if (Array.isArray(r) && r.length >= 60) {
+        return r.map((k) => ({
+          time: Math.floor(k[0] / 1000),
+          open: +k[1],
+          high: +k[2],
+          low: +k[3],
+          close: +k[4],
+          volume: +k[5]
+        }));
+      }
+    } catch (e) {}
+  }
+  return null;
+}
+
+function getBooktExp() {
+  try {
+    if (window.ResearchWorker && window.ResearchWorker.bookt) {
+      return window.ResearchWorker.bookt;
+    }
+  } catch (e) {}
+  return BTScan._bookt || null;
+}
+
+async function ensureBooktExp() {
+  if (getBooktExp()) return getBooktExp();
+  try {
+    const r = await fetch('data/research/bookt-experience.json?v=' + Date.now(), {
+      cache: 'no-store'
+    });
+    if (r.ok) {
+      BTScan._bookt = await r.json();
+      return BTScan._bookt;
+    }
+  } catch (e) {}
+  return null;
+}
+
+function scoreOf(summary, tf) {
+  if (!summary) return -1;
+  const acc =
+    summary.direction_accuracy != null
+      ? summary.direction_accuracy
+      : summary.accuracy != null
+      ? summary.accuracy
+      : null;
+  if (acc == null || !isFinite(acc)) return -1;
+
+  const samples = summary.samples != null ? summary.samples : 0;
+  const need = minSamplesForTf(tf);
+
+  if (samples < need) return -1;
+  const netReturn = summary.net_return != null ? Number(summary.net_return) : null;
+  const profitFactor = summary.profit_factor != null ? Number(summary.profit_factor) : null;
+  // Accuracy بدون edge اقتصادی قابل promotion نیست.
+  if (netReturn != null && (!isFinite(netReturn) || netReturn <= 0)) return -1;
+  if (profitFactor != null && (!isFinite(profitFactor) || profitFactor <= 1)) return -1;
+  if (acc >= 0.80) return -1;
+  if (acc >= 0.72 && samples < 120) return -1;
+  if (acc >= 0.68 && samples < 80) return -1;
+  if (acc >= 0.75 && samples < need * 1.5) return -1;
+  if (acc >= 0.85 && samples < 100) return -1;
+  if (acc >= 0.70 && samples < 25) return -1;
+
+  const strong =
+    summary.direction_accuracy_strong != null ? summary.direction_accuracy_strong : acc;
+  const coverage = summary.coverage != null ? summary.coverage : 0.5;
+
+  const sampleFactor = Math.min(1.2, Math.sqrt(samples / (need * 2)));
+  let score = acc * 0.55 + strong * 0.25 + Math.min(coverage, 1) * 0.1;
+  score *= sampleFactor;
+
+  if (tf === '1m') score *= 0.72;
+  else if (tf === '3m') score *= 0.82;
+  else if (tf === '5m') score *= 0.9;
+
+  const exp = getBooktExp();
+  if (exp) {
+    const hv = exp.regimes && exp.regimes.high_vol;
+    if (hv && hv.avoid_pct >= 0.9 && (tf === '1m' || tf === '3m')) {
+      score *= 0.8;
+    }
+    if (strong >= 0.58 && (tf === '15m' || tf === '1h' || tf === '4h' || tf === '1d')) {
+      score += 0.015;
+    }
+    if ((exp.strong_samples || 0) < 80 && (tf === '1m' || tf === '3m') && acc > 0.7) {
+      score *= 0.7;
+    }
+  } else {
+    if (tf === '1m' || tf === '3m') score *= 0.88;
+  }
+
+  return score;
+}
+
+function isBetter(newSummary, oldEntry, tf) {
+  if (!newSummary) return false;
+  const samples = newSummary.samples != null ? newSummary.samples : 0;
+  if (samples < minSamplesForTf(tf)) return false;
+  if (newSummary.net_return != null && Number(newSummary.net_return) <= 0) return false;
+  if (newSummary.profit_factor != null && Number(newSummary.profit_factor) <= 1) return false;
+  const ns = scoreOf(newSummary, tf);
+  if (ns < 0) return false;
+  if (!oldEntry || !oldEntry.summary) return true;
+
+  const oldSamples =
+    oldEntry.summary && oldEntry.summary.samples != null
+      ? oldEntry.summary.samples
+      : oldEntry.samples || 0;
+  const oldAcc = oldEntry.summary
+    ? oldEntry.summary.direction_accuracy != null
+      ? oldEntry.summary.direction_accuracy
+      : oldEntry.summary.accuracy
+    : oldEntry.accuracy;
+
+  if (oldSamples < minSamplesForTf(oldEntry.tf || tf)) return true;
+  if (oldAcc != null && oldAcc >= 0.72 && oldSamples < 100) return true;
+
+  const newAcc =
+    newSummary.direction_accuracy != null ? newSummary.direction_accuracy : newSummary.accuracy;
+  if (newAcc != null && newAcc >= 0.72 && samples < 120) return false;
+  if (oldEntry.symbol && S.symbol && oldEntry.symbol !== S.symbol) return true;
+
+  const os = scoreOf(oldEntry.summary, oldEntry.tf || tf);
+  if (os < 0) return true;
+  return ns > os + 0.003;
+}
+
+function fmtPct(x) {
+  if (x == null || !isFinite(x)) return '—';
+  return (x * 100).toFixed(1) + '%';
+}
+
+function pushHistory(msg) {
+  BTScan.history.unshift({ t: Date.now(), msg });
+  if (BTScan.history.length > 40) BTScan.history.length = 40;
+}
+
+function updateScanButton() {
+  const btn = document.getElementById('btScanBtn');
+  if (!btn) return;
+  if (BTScan.running) {
+    btn.classList.add('scanning');
+    btn.classList.remove('off');
+    btn.title = 'اسکنر بک‌تست روشن · کلیک = توقف';
+  } else {
+    btn.classList.remove('scanning');
+    btn.classList.add('off');
+    btn.title = 'اسکنر بک‌تست خاموش · کلیک = شروع';
+  }
+  const meta = document.getElementById('btScanMeta');
+  if (meta) {
+    meta.textContent = BTScan.running ? (BTScan.lastTf ? '· ' + BTScan.lastTf : '· ON') : '';
+  }
+}
+
+function notifyUpdate(tf, summary, prev) {
+  const acc =
+    summary.direction_accuracy != null ? summary.direction_accuracy : summary.accuracy;
+  const b = getBooktExp();
+  const tag = b ? ' · bookt' : '';
+  const msg =
+    tf +
+    ' بک‌تست با دقت ' +
+    fmtPct(acc) +
+    ' آماده شد' +
+    tag +
+    (prev && prev.summary
+      ? ' (قبلی ' +
+        fmtPct(prev.summary.direction_accuracy || prev.summary.accuracy) +
+        ')'
+      : '');
+  BTScan.lastMsg = msg;
+  pushHistory(msg);
+  try {
+    toast('🔄 ' + msg, 'ok');
+  } catch (e) {}
+  console.log('[BT-SCAN]', msg, b ? '(bookt-weighted)' : '');
+}
+
+async function scanOne(tf) {
+  if (BLACKLIST_TFS.indexOf(tf) >= 0) {
+    pushHistory(tf + ' · در لیست سیاه (edge منفی)');
+    return { ok: false, reason: 'blacklisted' };
+  }
+
+  const symbol = S.symbol || 'BTCUSDT';
+  BTScan.lastTf = tf;
+  updateScanButton();
+  await ensureBooktExp();
+
+  const candles = await fetchCandlesForTf(symbol, tf);
+  if (!candles || candles.length < 60) {
+    pushHistory(tf + ' · داده ناکافی');
+    return { ok: false, reason: 'no data' };
+  }
+
+  if (typeof document !== 'undefined' && document.hidden) {
+    pushHistory(tf + ' · تب مخفی — اسکن بعداً');
+    return { ok: false, reason: 'hidden' };
+  }
+
+  function wfParams(tf) {
+    if (tf === '3m') return { horizon: 1, trainSize: 120, testSize: 24, step: 12 };
+    if (tf === '15m') return { horizon: 1, trainSize: 100, testSize: 20, step: 10 };
+    if (tf === '5m') return { horizon: 1, trainSize: 100, testSize: 20, step: 14 };
+    if (tf === '1m') return { horizon: 1, trainSize: 90, testSize: 20, step: 18 };
+    if (tf === '30m' || tf === '1h') return { horizon: 1, trainSize: 80, testSize: 16, step: 10 };
+    return { horizon: 1, trainSize: 60, testSize: 12, step: 10 };
+  }
+  const p0 = wfParams(tf);
+  let result = runWalkForward(candles, Object.assign({ tf: tf }, p0));
+
+  if (tf === '15m' && candles.length >= 150) {
+    const p1 =
+      tf === '3m'
+        ? { horizon: 1, trainSize: 80, testSize: 18, step: 16, tf: tf }
+        : { horizon: 1, trainSize: 70, testSize: 14, step: 12, tf: tf };
+    const resultB = runWalkForward(candles, p1);
+    if (result && result.ok && result.summary && resultB && resultB.ok && resultB.summary) {
+      const sa = result.summary,
+        sb = resultB.summary;
+      const avg = function (x, y) {
+        if (x == null) return y;
+        if (y == null) return x;
+        return (Number(x) + Number(y)) / 2;
+      };
+      result = {
+        ok: true,
+        summary: {
+          direction_accuracy: avg(sa.direction_accuracy, sb.direction_accuracy),
+          direction_accuracy_strong: avg(
+            sa.direction_accuracy_strong,
+            sb.direction_accuracy_strong
+          ),
+          coverage: avg(sa.coverage, sb.coverage),
+          samples: Math.round(avg(sa.samples || 0, sb.samples || 0)),
+          edgeVsModel: avg(sa.edgeVsModel, sb.edgeVsModel),
+          edgeVsAlwaysUp: avg(sa.edgeVsAlwaysUp, sb.edgeVsAlwaysUp),
+          dualWindow: true
+        }
+      };
+      pushHistory(tf + ' · dual-WF acc=' + fmtPct(result.summary.direction_accuracy));
+    }
+  }
+
+  if (!result || !result.ok || !result.summary) {
+    pushHistory(tf + ' · WF ناموفق');
+    return { ok: false, reason: 'wf fail' };
+  }
+
+  const key = symbol + '|' + tf;
+  const prev = BTScan.best[key] || BTScan.best[tf];
+  const better = isBetter(result.summary, prev, tf);
+
+  if (better) {
+    const entry = {
+      tf,
+      symbol,
+      accuracy:
+        result.summary.direction_accuracy != null
+          ? result.summary.direction_accuracy
+          : result.summary.accuracy,
+      strong: result.summary.direction_accuracy_strong,
+      coverage: result.summary.coverage,
+      samples: result.summary.samples,
+      booktScore: scoreOf(result.summary, tf),
+      booktUsed: !!getBooktExp(),
+      at: Date.now(),
+      summary: {
+        direction_accuracy: result.summary.direction_accuracy,
+        direction_accuracy_strong: result.summary.direction_accuracy_strong,
+        coverage: result.summary.coverage,
+        samples: result.summary.samples,
+        edgeVsModel: result.summary.edgeVsModel,
+        edgeVsAlwaysUp: result.summary.edgeVsAlwaysUp
+      }
+    };
+    BTScan.best[key] = entry;
+    BTScan.best[tf] = entry;
+    BTScan.promotes++;
+    saveBest();
+    notifyUpdate(tf, result.summary, prev);
+
+    saveHistory({
+      ts: Date.now(),
+      tf,
+      decision: 'promote',
+      acc: entry.accuracy,
+      samples: entry.samples,
+      score: entry.booktScore,
+      prevAcc:
+        prev && prev.summary
+          ? prev.summary.direction_accuracy || prev.summary.accuracy
+          : null
+    });
+
+    try {
+      if (typeof window.onBtBestUpdated === 'function') window.onBtBestUpdated();
+    } catch (eStf) {}
+
+    try {
+      if (S.tf === tf && typeof window.setBacktestSticker === 'function') {
+        window.setBacktestSticker('on', 'OOS ' + fmtPct(entry.accuracy));
+      }
+    } catch (e) {}
+  } else {
+    const curAcc =
+      result.summary.direction_accuracy != null
+        ? result.summary.direction_accuracy
+        : result.summary.accuracy;
+    const bestAcc =
+      prev && prev.summary
+        ? prev.summary.direction_accuracy != null
+          ? prev.summary.direction_accuracy
+          : prev.accuracy
+        : null;
+    if (curAcc != null && curAcc < 0.52) {
+      pushHistory(tf + ' · رد شد (دقت ضعیف ' + fmtPct(curAcc) + ')');
+    } else {
+      pushHistory(
+        tf + ' · نگهداشت بهترین ' + fmtPct(bestAcc) + ' (جدید ' + fmtPct(curAcc) + ')'
+      );
+    }
+    BTScan.rejects++;
+
+    saveHistory({
+      ts: Date.now(),
+      tf,
+      decision: 'reject',
+      acc: curAcc,
+      samples: result.summary.samples,
+      score: scoreOf(result.summary, tf),
+      prevAcc: bestAcc
+    });
+  }
+
+  return { ok: true, better, summary: result.summary };
+}
+
+async function loop() {
+  // اولویت: بک‌تست روی پایتون
+  try {
+    const okBrain = await tickBrainBtScan();
+    if (okBrain) {
+      BTScan.busy = false;
+      const pause = (typeof document !== 'undefined' && document.hidden) ? 50000 : 28000;
+      BTScan.timer = setTimeout(loop, pause);
+      return;
+    }
+  } catch (eBr) {}
+
+  if (!BTScan.running) return;
+  if (BTScan.busy) return;
+  BTScan.busy = true;
+
+  try {
+    const tf = SCAN_TFS[BTScan.idx % SCAN_TFS.length];
+    BTScan.idx++;
+    if (BTScan.idx % SCAN_TFS.length === 0) {
+      BTScan.rounds++;
+      console.log(`[BT-SCAN] ✅ دور ${BTScan.rounds} کامل شد.`);
+    }
+
+    try {
+      await scanOne(tf);
+    } catch (scanErr) {
+      console.error(`[BT-SCAN] ⚠️ خطای داخلی در اسکن ${tf}:`, scanErr);
+      pushHistory(`${tf} · خطای داخلی`);
+    }
+  } catch (e) {
+    console.warn('[BT-SCAN] ❌ خطای کلی در حلقه:', e);
+    pushHistory('خطا: ' + (e.message || e));
+  } finally {
+    BTScan.busy = false;
+    if (BTScan.running) {
+      const pause = BTScan.idx % SCAN_TFS.length === 0 ? ROUND_PAUSE_MS : SCAN_GAP_MS;
+      BTScan.timer = setTimeout(loop, pause);
+    }
+  }
+}
+
+
+/** یک دور کامل بک‌تست روی Brain (ویندوز) — مرورگر سبک می‌ماند */
+async function tickBrainBtScan() {
+  try {
+    const fn = typeof window.fetchBrainBtScan === 'function' ? window.fetchBrainBtScan : null;
+    if (!fn) return false;
+    const sym = S.symbol || 'BTCUSDT';
+    const data = await fn(sym, 500);
+    if (!data || !data.ok) return false;
+    const results = data.results || {};
+    Object.keys(results).forEach(function (tf) {
+      const r = results[tf];
+      if (!r || r.acc == null) return;
+      const key = sym + '|' + tf;
+      const entry = {
+        tf: tf,
+        accuracy: +r.acc > 1 ? +r.acc / 100 : +r.acc,
+        samples: r.samples || r.trades || 0,
+        net_return: r.net_return,
+        max_drawdown: r.max_drawdown,
+        source: 'brain',
+        at: Date.now(),
+        summary: { direction_accuracy: +r.acc > 1 ? +r.acc / 100 : +r.acc, samples: r.samples || 0 }
+      };
+      BTScan.best[key] = entry;
+      BTScan.best[tf] = entry;
+    });
+    BTScan.rounds++;
+    BTScan.lastMsg = 'brain · best=' + (data.best_tf || '-');
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(BTScan.best)); } catch (e) {}
+    if (data.best_tf && typeof window.smartTF !== 'undefined' && window.smartTF && window.smartTF.policy) {
+      try { window.smartTF.policy.preferTf = data.best_tf; } catch (e2) {}
+    }
+    if (typeof window.setBacktestSticker === 'function') {
+      try {
+        window.setBacktestSticker('on', 'OOS ' + ((data.best_acc != null ? (+data.best_acc > 1 ? +data.best_acc : +data.best_acc * 100) : 0)).toFixed(1) + '%');
+      } catch (e3) {}
+    }
+    console.log('[BT-SCAN] 🧠 brain-offload · دور', BTScan.rounds, '· best_tf=', data.best_tf, 'scanned=', data.scanned);
+    return true;
+  } catch (e) {
+    console.warn('[BT-SCAN] brain-offload fail → local', e && e.message);
+    return false;
+  }
+}
+
+export function startBTScan() {
+  if (BTScan.running) return;
+
+  BTScan._started = true;
+  BTScan._manualStop = false;
+  try {
+    sessionStorage.setItem(SESSION_STARTED_KEY, '1');
+    sessionStorage.removeItem(SESSION_MANUAL_STOP_KEY);
+  } catch (e) {}
+
+  loadBest();
+  ensureBooktExp().then(function (b) {
+    if (b)
+      console.log(
+        '[BT-SCAN] bookt ready · samples=',
+        b.samples,
+        'rules=',
+        (b.rules || []).length
+      );
+  });
+
+  if (BTScan.running) return;
+  BTScan.running = true;
+  updateScanButton();
+  try {
+    toast('🔴 BT SCAN روشن', 'ok');
+  } catch (e) {}
+  console.log(
+    '[BT-SCAN] v2.4 started · TFs=',
+    SCAN_TFS.join(','),
+    '· blacklist=',
+    BLACKLIST_TFS.join(','),
+    '· GAP=' + SCAN_GAP_MS + 'ms'
+  );
+  console.log('[BT-SCAN] 🔒 محافظت از افت دقت فعال');
+  loop();
+}
+
+export function stopBTScan() {
+  BTScan.running = false;
+  BTScan._manualStop = true;
+  try {
+    sessionStorage.setItem(SESSION_MANUAL_STOP_KEY, '1');
+  } catch (e) {}
+  if (BTScan.timer) {
+    clearTimeout(BTScan.timer);
+    BTScan.timer = null;
+  }
+  updateScanButton();
+  try {
+    toast('BT SCAN متوقف شد', 'ok');
+  } catch (e) {}
+  console.log('[BT-SCAN] stopped');
+}
+
+export function toggleBTScan() {
+  if (BTScan.running) stopBTScan();
+  else startBTScan();
+}
+
+export function getBTBest(tf) {
+  const symbol = S.symbol || 'BTCUSDT';
+  return BTScan.best[symbol + '|' + tf] || BTScan.best[tf] || null;
+}
+
+export function getAllBTBest() {
+  return { ...BTScan.best };
+}
+
+export function getBtHistory() {
+  try {
+    return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+  } catch (e) {
+    return [];
+  }
+}
+
+export function getBtStats() {
+  return {
+    running: BTScan.running,
+    manualStop: BTScan._manualStop,
+    rounds: BTScan.rounds,
+    promotes: BTScan.promotes,
+    rejects: BTScan.rejects,
+    best: getAllBTBest(),
+    scanTfs: SCAN_TFS.slice(),
+    blacklistTfs: BLACKLIST_TFS.slice()
+  };
+}
+
+loadBest();
+
+if (typeof window !== 'undefined') {
+  Object.assign(window, {
+    startBTScan,
+    stopBTScan,
+    toggleBTScan,
+    getBTBest,
+    getAllBTBest,
+    getBtHistory,
+    getBtStats,
+    BTScan,
+    SCAN_TFS,
+    BLACKLIST_TFS
+  });
+}
+
+setTimeout(function () {
+  try {
+    const manualStop = sessionStorage.getItem(SESSION_MANUAL_STOP_KEY);
+    const alreadyStarted = sessionStorage.getItem(SESSION_STARTED_KEY);
+    if (!manualStop && !alreadyStarted && !BTScan.running && typeof startBTScan === 'function') {
+      startBTScan();
+      console.log('[BT-SCAN] auto-start (first time)');
+    }
+  } catch (e) {}
+}, 8000);
+
+setInterval(() => {
+  if (
+    window.BTScan &&
+    window.BTScan._started &&
+    !window.BTScan.running &&
+    !window.BTScan._manualStop
+  ) {
+    console.log('🛡️ [WATCHDOG] اسکنر به زور خاموش شده بود، دوباره روشنش میکنم...');
+    window.startBTScan();
+  }
+}, 10000);
+
+
+
+================================================================================
+FILE: js\lab\eng-microstructure.js
+SIZE: 10701
+SHA256: 088BA1FD172C1C8DA8E53F4ACB0800D636438C131DDB4822415D38A487CEF67D
+================================================================================
+/**
+ * eng-microstructure.js — موتور میکروساختار (Order Flow + Depth)
+ * 🔧 v1.0 (Fallback-Aware):
+ *   - Binance WS → OKX WS → Bybit WS → S.obBids/S.obAsks
+ *   - هر ۵ ثانیه snapshot
+ *   - هیچ تغییری در منطق اصلی نمی‌دهد
+ */
+import { S } from '../core/state.js';
+
+const WS_URLS = {
+  binance: 'wss://stream.binance.com:9443/ws/btcusdt@depth20@100ms',
+  okx: 'wss://ws.okx.com:8443/ws/v5/public',
+  bybit: 'wss://stream.bybit.com/v5/public/spot'
+};
+
+export const Microstructure = {
+  connected: false,
+  source: null,
+  lastDepth: null,
+  lastUpdate: 0,
+  ws: null,
+  history: [],
+  stats: { connectAttempts: 0, lastError: null }
+};
+
+// ═══════════════════════════════════════════
+// Try Binance WS
+// ═══════════════════════════════════════════
+function tryBinance() {
+  return new Promise((resolve) => {
+    let resolved = false;
+    try {
+      const ws = new WebSocket(WS_URLS.binance);
+      const timeout = setTimeout(() => {
+        if (!resolved) {
+          resolved = true;
+          try { ws.close(); } catch (e) {}
+          resolve(false);
+        }
+      }, 4000);
+
+      ws.onopen = () => {
+        if (resolved) return;
+        resolved = true;
+        clearTimeout(timeout);
+        Microstructure.ws = ws;
+        Microstructure.source = 'binance';
+        Microstructure.connected = true;
+        console.log('[MICRO] ✅ Binance WS connected');
+        resolve(true);
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.bids && msg.asks) {
+            Microstructure.lastDepth = {
+              bids: msg.bids.map(b => [+b[0], +b[1]]),
+              asks: msg.asks.map(a => [+a[0], +a[1]]),
+              at: Date.now()
+            };
+            Microstructure.lastUpdate = Date.now();
+          }
+        } catch (e) {}
+      };
+
+      ws.onerror = () => {
+        if (!resolved) {
+          resolved = true;
+          clearTimeout(timeout);
+          resolve(false);
+        }
+      };
+
+      ws.onclose = () => {
+        Microstructure.connected = false;
+        Microstructure.ws = null;
+      };
+    } catch (e) {
+      if (!resolved) { resolved = true; resolve(false); }
+    }
+  });
+}
+
+// ═══════════════════════════════════════════
+// Try OKX WS
+// ═══════════════════════════════════════════
+function tryOKX() {
+  return new Promise((resolve) => {
+    let resolved = false;
+    try {
+      const ws = new WebSocket(WS_URLS.okx);
+      const timeout = setTimeout(() => {
+        if (!resolved) {
+          resolved = true;
+          try { ws.close(); } catch (e) {}
+          resolve(false);
+        }
+      }, 4000);
+
+      ws.onopen = () => {
+        try {
+          ws.send(JSON.stringify({
+            op: 'subscribe',
+            args: [{ channel: 'books5', instId: 'BTC-USDT' }]
+          }));
+        } catch (e) {}
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.arg && msg.arg.channel === 'books5' && msg.data && msg.data[0]) {
+            if (!resolved) {
+              resolved = true;
+              clearTimeout(timeout);
+              Microstructure.ws = ws;
+              Microstructure.source = 'okx';
+              Microstructure.connected = true;
+              console.log('[MICRO] ✅ OKX WS connected');
+              resolve(true);
+            }
+            const d = msg.data[0];
+            if (d.bids && d.asks) {
+              Microstructure.lastDepth = {
+                bids: d.bids.map(b => [+b[0], +b[1]]),
+                asks: d.asks.map(a => [+a[0], +a[1]]),
+                at: Date.now()
+              };
+              Microstructure.lastUpdate = Date.now();
+            }
+          }
+        } catch (e) {}
+      };
+
+      ws.onerror = () => {
+        if (!resolved) {
+          resolved = true;
+          clearTimeout(timeout);
+          resolve(false);
+        }
+      };
+
+      ws.onclose = () => {
+        Microstructure.connected = false;
+        Microstructure.ws = null;
+      };
+    } catch (e) {
+      if (!resolved) { resolved = true; resolve(false); }
+    }
+  });
+}
+
+// ═══════════════════════════════════════════
+// Try Bybit WS
+// ═══════════════════════════════════════════
+function tryBybit() {
+  return new Promise((resolve) => {
+    let resolved = false;
+    try {
+      const ws = new WebSocket(WS_URLS.bybit);
+      const timeout = setTimeout(() => {
+        if (!resolved) {
+          resolved = true;
+          try { ws.close(); } catch (e) {}
+          resolve(false);
+        }
+      }, 4000);
+
+      ws.onopen = () => {
+        try {
+          ws.send(JSON.stringify({
+            op: 'subscribe',
+            args: ['orderbook.50.BTCUSDT']
+          }));
+        } catch (e) {}
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.topic && msg.topic.startsWith('orderbook') && msg.data) {
+            if (!resolved) {
+              resolved = true;
+              clearTimeout(timeout);
+              Microstructure.ws = ws;
+              Microstructure.source = 'bybit';
+              Microstructure.connected = true;
+              console.log('[MICRO] ✅ Bybit WS connected');
+              resolve(true);
+            }
+            if (msg.data.b && msg.data.a) {
+              Microstructure.lastDepth = {
+                bids: msg.data.b.map(b => [+b[0], +b[1]]),
+                asks: msg.data.a.map(a => [+a[0], +a[1]]),
+                at: Date.now()
+              };
+              Microstructure.lastUpdate = Date.now();
+            }
+          }
+        } catch (e) {}
+      };
+
+      ws.onerror = () => {
+        if (!resolved) {
+          resolved = true;
+          clearTimeout(timeout);
+          resolve(false);
+        }
+      };
+
+      ws.onclose = () => {
+        Microstructure.connected = false;
+        Microstructure.ws = null;
+      };
+    } catch (e) {
+      if (!resolved) { resolved = true; resolve(false); }
+    }
+  });
+}
+
+// ═══════════════════════════════════════════
+// Connector
+// ═══════════════════════════════════════════
+export async function connectMicrostructure() {
+  if (Microstructure.connected) return true;
+  Microstructure.stats.connectAttempts++;
+  
+  console.log('[MICRO] Trying Binance...');
+  let ok = await tryBinance();
+  if (ok) return true;
+  
+  console.log('[MICRO] Binance failed, trying OKX...');
+  ok = await tryOKX();
+  if (ok) return true;
+  
+  console.log('[MICRO] OKX failed, trying Bybit...');
+  ok = await tryBybit();
+  if (ok) return true;
+  
+  console.warn('[MICRO] ❌ All sources failed. Using fallback (S.obBids/S.obAsks)');
+  Microstructure.source = 'fallback';
+  Microstructure.connected = false;
+  return false;
+}
+
+// ═══════════════════════════════════════════
+// Compute microstructure features
+// ═══════════════════════════════════════════
+export function computeMicroFeatures() {
+  let bids = null, asks = null;
+  
+  if (Microstructure.lastDepth && Date.now() - Microstructure.lastUpdate < 10000) {
+    bids = Microstructure.lastDepth.bids;
+    asks = Microstructure.lastDepth.asks;
+  } else if (S.obBids && S.obAsks && S.obBids.length && S.obAsks.length) {
+    bids = S.obBids.map(b => [+b[0], +b[1]]);
+    asks = S.obAsks.map(a => [+a[0], +a[1]]);
+  }
+  
+  if (!bids || !asks || !bids.length || !asks.length) {
+    return {
+      name: 'میکروساختار', valid: false, dir: 0, prob: 0.5,
+      detail: 'داده depth در دسترس نیست',
+      source: Microstructure.source
+    };
+  }
+  
+  function sumSide(arr, n) {
+    let q = 0;
+    for (let i = 0; i < Math.min(n, arr.length); i++) q += arr[i][1];
+    return q;
+  }
+  
+  const b1 = sumSide(bids, 1);
+  const a1 = sumSide(asks, 1);
+  const b5 = sumSide(bids, 5);
+  const a5 = sumSide(asks, 5);
+  const b10 = sumSide(bids, 10);
+  const a10 = sumSide(asks, 10);
+  
+  const imb1 = (b1 - a1) / (b1 + a1 || 1);
+  const imb5 = (b5 - a5) / (b5 + a5 || 1);
+  const imb10 = (b10 - a10) / (b10 + a10 || 1);
+  
+  const score = imb1 * 0.2 + imb5 * 0.4 + imb10 * 0.4;
+  const spread = (asks[0][0] - bids[0][0]) / bids[0][0] * 100;
+  let dir = Math.max(-1, Math.min(1, score * 1.5));
+  
+  if (spread > 0.1) dir *= 0.5;
+  
+  const prob = Math.max(0.35, Math.min(0.75, 0.5 + dir * 0.25));
+  
+  Microstructure.history.unshift({
+    at: Date.now(), imb1, imb5, imb10, spread, dir
+  });
+  if (Microstructure.history.length > 100) Microstructure.history.length = 100;
+  
+  return {
+    name: 'میکروساختار',
+    valid: true,
+    dir,
+    prob,
+    detail: 'imb5=' + (imb5 * 100).toFixed(1) + '% · imb10=' + (imb10 * 100).toFixed(1) + '% · spread=' + spread.toFixed(3) + '%',
+    source: Microstructure.source,
+    imbalance: { imb1, imb5, imb10 },
+    spread
+  };
+}
+
+// ═══════════════════════════════════════════
+// Auto-init
+// ═══════════════════════════════════════════
+if (typeof window !== 'undefined') {
+  window.Microstructure = Microstructure;
+  window.connectMicrostructure = connectMicrostructure;
+  window.computeMicroFeatures = computeMicroFeatures;
+  
+  setTimeout(() => {
+    connectMicrostructure().then(ok => {
+      if (ok) console.log('[MICRO] ready · source=' + Microstructure.source);
+      else console.warn('[MICRO] using fallback');
+    });
+  }, 3000);
+}
+
+export default {
+  Microstructure, connectMicrostructure, computeMicroFeatures
+};
+
+
+================================================================================
+FILE: js\lab\feed-boost.js
+SIZE: 6533
+SHA256: E2092954E16CFF96AE958B39902FFB9E88C7D8824B39F93DDC8C8DE3928C7E5E
+================================================================================
+/**
+ * feed-boost.js — تغذیه کامل بهترین لایه‌ها
+ * 🔧 v2: آستانه‌ی نمونه بالاتر + نمایش CI + لاگ دقیق‌تر
+ */
+import { S } from '../core/state.js';
+import { toast } from '../core/utils.js';
+import { trainMetaFromHistory, MetaHist, metaPredictHist, refreshAuxMarket } from './meta-train-hist.js';
+
+const FEE_RT = 0.0008;
+const FEED_KEY = 'tabdeal_feed_boost_v1';
+
+export const FeedBoost = {
+  ready: false,
+  last: null,
+  models: {},
+  rulesApplied: 0
+};
+
+function loadFeed() {
+  try {
+    const o = JSON.parse(localStorage.getItem(FEED_KEY) || '{}');
+    if (o.models) FeedBoost.models = o.models;
+  } catch (e) {}
+}
+function saveFeed() {
+  try {
+    localStorage.setItem(FEED_KEY, JSON.stringify({ models: FeedBoost.models, at: Date.now() }));
+  } catch (e) {}
+}
+loadFeed();
+
+export function applyBooktRulesToSignal(sig, booktRaw) {
+  const exp = (window.__booktExp || (window.ResearchWorker && window.ResearchWorker.bookt) || {});
+  const rules = exp.rules || [];
+  if (!sig) return sig;
+  let scoreAdj = 0;
+  let forceAvoid = false;
+  const pattern = (booktRaw && booktRaw.pattern) || (sig.pattern) || '';
+  const regime = (booktRaw && booktRaw.regime) || (sig.regime) || (window.Precision && window.Precision.regime) || '';
+  let applied = 0;
+
+  rules.forEach(function (r) {
+    if (!r || !r.when) return;
+    const w = r.when;
+    let match = false;
+    if (w.indexOf('pattern=') === 0 && pattern && w === ('pattern=' + pattern)) match = true;
+    if (w.indexOf('regime=') === 0 && regime && w.indexOf(regime) >= 0) match = true;
+    if (w === 'global') match = true;
+    if (!match) return;
+    applied++;
+    const wt = r.weight || 0.5;
+    if (r.action === 'avoid') {
+      if (wt >= 0.85) forceAvoid = true;
+      scoreAdj -= 0.35 * wt;
+    } else if (r.action === 'follow_momentum') {
+      scoreAdj += 0.2 * wt * Math.sign(sig.dir || sig.ensDir || 0);
+    } else if (r.action === 'prefer_long') {
+      scoreAdj += 0.15 * wt;
+    } else if (r.action === 'prefer_short') {
+      scoreAdj -= 0.15 * wt;
+    } else if (r.action === 'reduce_size') {
+      sig.sizeMult = Math.min(sig.sizeMult != null ? sig.sizeMult : 1, 0.6);
+    } else if (r.action === 'slight_short_bias') {
+      scoreAdj -= 0.05 * wt;
+    } else if (r.action === 'slight_long_bias') {
+      scoreAdj += 0.05 * wt;
+    }
+  });
+
+  FeedBoost.rulesApplied = applied;
+  if (forceAvoid) {
+    sig.signal = 'HOLD';
+    sig.state = 'NO_TRADE';
+    sig.reason = (sig.reason || '') + ' · bookt_rule_avoid';
+  }
+  if (scoreAdj !== 0 && typeof sig.dir === 'number') {
+    sig.dir = Math.max(-1, Math.min(1, sig.dir + scoreAdj * 0.5));
+  }
+  sig.booktRulesApplied = applied;
+  return sig;
+}
+
+/** 🔧 محاسبه‌ی confidence interval تقریبی */
+function ci95(p, n) {
+  if (!(n > 0) || !(p >= 0 && p <= 1)) return 0;
+  const se = Math.sqrt(p * (1 - p) / n);
+  return 1.96 * se;
+}
+
+/** meta چند TF */
+export async function feedTrainAllMeta() {
+  const tfs = ['30m', '1h', '15m'];
+  const results = [];
+  for (let i = 0; i < tfs.length; i++) {
+    const tf = tfs[i];
+    try {
+      const r = await trainMetaFromHistory({
+        tf: tf,
+        limit: 2000,
+        horizon: 1,
+        pt: 1.6,
+        sl: 1.0
+      });
+      if (r && r.ok) {
+        FeedBoost.models[tf] = {
+          n: r.n,
+          oos: r.oos,
+          at: Date.now()
+        };
+        results.push({ tf: tf, ok: true, n: r.n, oos: r.oos });
+      } else {
+        results.push({ tf: tf, ok: false, message: r && r.message });
+      }
+    } catch (e) {
+      results.push({ tf: tf, ok: false, message: String(e.message || e) });
+    }
+  }
+
+  // فقط مدلی با OOS حداقل 52% و CI پایین‌تر از 50% قابل انتخاب است.
+  let bestTf = null, bestP = -1, bestN = 0, bestCi = 0;
+  results.forEach(function (x) {
+    if (x.ok && x.oos && x.oos.precision != null && x.oos.n >= 30 &&
+        x.oos.precision >= 0.52 && x.oos.precision - ci95(x.oos.precision, x.oos.n) >= 0.50) {
+      if (x.oos.precision > bestP) {
+        bestP = x.oos.precision;
+        bestN = x.oos.n;
+        bestTf = x.tf;
+        bestCi = ci95(bestP, bestN);
+      }
+    }
+  });
+
+  if (bestTf) {
+    await trainMetaFromHistory({ tf: bestTf, limit: 2000, horizon: 1, pt: 1.6, sl: 1.0 });
+  }
+  saveFeed();
+  FeedBoost.last = {
+    results: results,
+    bestTf: bestTf,
+    bestP: bestP,
+    bestN: bestN,
+    bestCi: bestCi,
+    at: Date.now()
+  };
+  FeedBoost.ready = true;
+
+  // 🔧 لاگ کامل
+  console.log('[FEED] multi-meta done', FeedBoost.last);
+  results.forEach(function(x) {
+    const ci = x.ok && x.oos && x.oos.precision != null ? ci95(x.oos.precision, x.oos.n) : 0;
+    console.log('[FEED] TF=' + x.tf,
+      x.ok ? ('prec=' + (x.oos.precision != null ? (x.oos.precision * 100).toFixed(1) + '%' : '—') +
+              ' ± ' + (ci * 100).toFixed(1) + '% (n=' + x.oos.n + ')') : ('fail: ' + x.message));
+  });
+
+  // 🔧 toast با CI
+  try {
+    if (bestTf && bestP >= 0) {
+      toast('تغذیه Meta · best=' + bestTf +
+        ' · prec=' + (bestP * 100).toFixed(1) + '%' +
+        ' ± ' + (bestCi * 100).toFixed(1) + '% (n=' + bestN + ')', 'ok');
+    } else {
+      toast('تغذیه Meta · هیچ TF با OOS معتبر بالای ۵۲٪ نداشت', 'er');
+    }
+  } catch (e) {}
+  return FeedBoost.last;
+}
+
+/** پیش‌بینی meta با در نظر گرفتن fee */
+export function feedMetaGate(ctx) {
+  const mp = metaPredictHist(ctx) || {};
+  if (!mp.trained || mp.p == null) return { ok: null, reason: 'no_meta' };
+  const rr = 1.5;
+  const edge = mp.p * rr - (1 - mp.p) * 1 - FEE_RT * 8;
+  const accept = mp.accept && edge > 0.05 && mp.p >= 0.56;
+  return {
+    ok: accept,
+    p: mp.p,
+    edge: edge,
+    reason: accept ? 'meta_fee_ok' : ('meta_fee_reject·p=' + mp.p.toFixed(2) + '·edge=' + edge.toFixed(3))
+  };
+}
+
+export async function initFeedBoost() {
+  loadFeed();
+  try { await refreshAuxMarket(); } catch (e) {}
+  setTimeout(function () {
+    feedTrainAllMeta().catch(function (e) { console.warn('[FEED]', e); });
+  }, 18000);
+  setInterval(function () {
+    if (document.hidden) return;
+    feedTrainAllMeta().catch(function () {});
+  }, 45 * 60 * 1000);
+  console.log('[FEED] boost ready · v2 · rules will apply on signals');
+}
+
+try {
+  window.FeedBoost = FeedBoost;
+  window.feedTrainAllMeta = feedTrainAllMeta;
+  window.applyBooktRulesToSignal = applyBooktRulesToSignal;
+  window.feedMetaGate = feedMetaGate;
+  window.initFeedBoost = initFeedBoost;
+} catch (e) {}
+
+
+
+================================================================================
+FILE: js\lab\fundamental-veto-engine.js
+SIZE: 3815
+SHA256: C5EB3FEB1EFA8F512CE90E86DDDFE7065ADBA94E10C1160DC5A20CF674D6C7EB
+================================================================================
+/**
+ * js/lab/fundamental-veto-engine.js
+ * ماشین داده‌های بنیادی و احساسات (On-Chain + NLP)
+ * — خطای abort دیگر اسپم کنسول نمی‌کند
+ */
+import { S } from '../core/state.js';
+
+const API_URL = 'http://127.0.0.1:5001';
+const TIMEOUT_MS = 8000;
+let _lastFailAt = 0;
+let _failCount = 0;
+let _inflight = null;
+
+export async function fetchFundamentalData() {
+  // اگر درخواست قبلی زنده است، همان را برگردان (جلوگیری از abort پشت‌سرهم)
+  if (_inflight) return _inflight;
+
+  _inflight = (async function () {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(function () {
+        try { controller.abort('timeout'); } catch (e) { controller.abort(); }
+      }, TIMEOUT_MS);
+
+      const response = await fetch(API_URL + '/fundamental-data', {
+        signal: controller.signal,
+        cache: 'no-store'
+      });
+      clearTimeout(timeoutId);
+
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      _failCount = 0;
+      const json = await response.json();
+      try { window.__fundLastOk = Date.now(); window.__fundLastError = null; } catch (e) {}
+      return json;
+    } catch (e) {
+      const msg = String((e && e.message) || e || '');
+      const isAbort = (e && e.name === 'AbortError') || /abort/i.test(msg);
+      _failCount++;
+      try {
+        window.__fundLastError = isAbort ? 'timeout/abort' : msg;
+        window.__fundFailCount = _failCount;
+      } catch (e2) {}
+
+      // فقط هر ۳۰ثانیه یک‌بار لاگ — نه هر labRun
+      const now = Date.now();
+      if (now - _lastFailAt > 30000) {
+        _lastFailAt = now;
+        if (isAbort) {
+          console.warn('[FUND] درخواست قطع/تایم‌اوت (سرور 5001 یا VPN) — وتوی بنیادی غیرفعال موقت');
+        } else {
+          console.warn('[FUND] Failed to fetch:', msg);
+        }
+      }
+      return { ok: false, soft: true, reason: isAbort ? 'abort' : msg };
+    } finally {
+      _inflight = null;
+    }
+  })();
+
+  return _inflight;
+}
+
+/**
+ * اعمال قوانین وتوی بنیادی روی سیگنال
+ */
+export function applyFundamentalVeto(signal, data) {
+  if (!data || !data.ok) return signal;
+
+  let modified = Object.assign({}, signal);
+  let vetoReasons = [];
+
+  const onchain = data.onchain || {};
+  const sentiment = data.sentiment || {};
+
+  if (onchain.ok) {
+    const fng = onchain.fear_greed || 50;
+    if (modified.signal === 'BUY' && fng > 80) {
+      modified.signal = 'HOLD';
+      vetoReasons.push('FNG بالا (طمع شدید) - خرید لغو شد');
+    } else if (modified.signal === 'SELL' && fng < 20) {
+      modified.signal = 'HOLD';
+      vetoReasons.push('FNG پایین (ترس شدید) - فروش لغو شد');
+    }
+  }
+
+  if (sentiment.ok) {
+    const sentScore = sentiment.sentiment_score || 0;
+    if (modified.signal === 'BUY' && sentScore < -0.5) {
+      modified.confidence = Math.max(0, (modified.confidence || 0) - 15);
+      vetoReasons.push('اخبار منفی شدید - اطمینان کاهش یافت');
+    } else if (modified.signal === 'SELL' && sentScore > 0.5) {
+      modified.confidence = Math.max(0, (modified.confidence || 0) - 15);
+      vetoReasons.push('اخبار مثبت شدید - اطمینان کاهش یافت');
+    }
+  }
+
+  if (vetoReasons.length > 0) {
+    modified.fundamentalVetoed = true;
+    modified.fundamentalVetoReasons = vetoReasons;
+    console.log('[FUND] Applied · soft reasons:', vetoReasons);
+  }
+  return modified;
+}
+
+if (typeof window !== 'undefined') {
+  window.fetchFundamentalData = fetchFundamentalData;
+  window.applyFundamentalVeto = applyFundamentalVeto;
+}
+
+console.log('[FUND] Fundamental Veto Engine loaded');
+
+
+
+================================================================================
+FILE: js\lab\kronos-engine.js
+SIZE: 3663
+SHA256: B149D0D7E52C89A5BAEFCB81272FE24BACC6E39ECACE53C61F13265A6C4A4F2C
+================================================================================
+/**
+ * js/lab/kronos-engine.js
+ * موتور Kronos — پل ارتباطی با سرویس پایتون
+ */
+import { S } from '../core/state.js';
+
+const KRONOS_URL = 'http://127.0.0.1:5001';
+const TIMEOUT_MS = 30000;
+
+const cache = { lastRequest: null, lastResult: null, lastTime: 0 };
+const CACHE_TTL_MS = 30000;
+
+export async function engKronos(data) {
+  if (!data || data.length < 50) {
+    return { name: 'Kronos', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی' };
+  }
+
+  const dataHash = buildHash(data);
+  if (cache.lastResult && cache.lastRequest === dataHash && Date.now() - cache.lastTime < CACHE_TTL_MS) {
+    return cache.lastResult;
+  }
+
+  const candles = data.slice(-400).map((c) => ({
+    time: Math.floor(c.time),
+    open: +c.open, high: +c.high, low: +c.low, close: +c.close,
+    volume: +(c.volume || 0),
+  }));
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS);
+
+    const response = await fetch(`${KRONOS_URL}/predict`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ candles, horizon: 8 }),
+      signal: controller.signal,
+    });
+
+    clearTimeout(timeoutId);
+
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(`HTTP ${response.status}: ${errText}`);
+    }
+
+    const result = await response.json();
+    if (!result.ok || !result.forecast || !result.forecast.length) {
+      throw new Error('پیش‌بینی خالی');
+    }
+
+    const lastPrice = +(S.last || candles[candles.length - 1].close);
+    const lastPredicted = +result.forecast[result.forecast.length - 1].close;
+    const change = (lastPredicted - lastPrice) / lastPrice;
+
+    let dir = Math.max(-1, Math.min(1, change * 100));
+    const strength = Math.min(1, Math.abs(dir));
+    const prob = Math.max(0.35, Math.min(0.80, 0.5 + dir * 0.25 + strength * 0.05));
+
+    const forecast = result.forecast.map((f, i) => ({
+      time: result.timestamps[i] || candles[candles.length - 1].time + (i + 1) * 900,
+      open: +f.open, high: +f.high, low: +f.low, close: +f.close,
+    }));
+
+    const engineResult = {
+      name: 'Kronos', valid: true, dir, prob,
+      detail: `Kronos · ${result.forecast.length} کندل · تغییر ${(change * 100).toFixed(2)}%`,
+      forecast, acc: null, source: 'kronos-small',
+    };
+
+    cache.lastRequest = dataHash;
+    cache.lastResult = engineResult;
+    cache.lastTime = Date.now();
+
+    console.log(`[KRONOS] ✅ Prediction OK · dir=${dir.toFixed(2)} · change=${(change * 100).toFixed(2)}%`);
+    return engineResult;
+  } catch (e) {
+    if (e.name === 'AbortError') {
+      return { name: 'Kronos', valid: false, dir: 0, prob: 0.5, detail: 'Timeout' };
+    }
+    console.log('[KRONOS]', e.message);
+    return { name: 'Kronos', valid: false, dir: 0, prob: 0.5, detail: `خطا: ${e.message.slice(0, 50)}` };
+  }
+}
+
+function buildHash(data) {
+  if (!data || !data.length) return 'empty';
+  const last = data[data.length - 1];
+  return `${data.length}|${last.time}|${last.close.toFixed(2)}`;
+}
+
+export async function checkKronosHealth() {
+  try {
+    const r = await fetch(`${KRONOS_URL}/health`, { signal: AbortSignal.timeout(3000) });
+    if (!r.ok) return { ok: false };
+    return await r.json();
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.engKronos = engKronos;
+  window.checkKronosHealth = checkKronosHealth;
+  console.log('[KRONOS] engine module loaded');
+}
+
+
+================================================================================
+FILE: js\lab\lab-advanced.js
+SIZE: 17842
+SHA256: E2A8D79C2CDAB80E6D1CB1428E43373C59E3BC8AFC2134B1F2B64C49FBC7480C
+================================================================================
+/**
+ * lab-advanced.js
+ * - تست خودکار هر کندل + UI
+ * - Forward-test ۷روزه + winrate دمو
+ * - Meta-label آموزش‌دیده از outcomes
+ * - Depth چندسطحی order book
+ * - فیلتر سشن لندن/نیویورک
+ * - حداکثر ۱ سیگنال STRONG همزمان
+ * 🔧 v2: canOpenStrong اصلاح شد تا پوزیشن هم‌جهت رو بلاک نکنه
+ */
+import { S } from '../core/state.js';
+import { toast } from '../core/utils.js';
+import { booktDecide } from './bookt-engine.js';
+import { finalizePrecisionSignal, Precision, recordTradeResult, getLearningLog } from './lab-precision.js';
+import { runSystemSelfTest } from './system-selftest.js';
+
+const FT_KEY = 'tabdeal_forward_test_v1';
+const META_KEY = 'tabdeal_meta_model_v1';
+const ADV_KEY = 'tabdeal_advanced_ui_v1';
+
+export const Advanced = {
+  lastCandleTest: null,
+  forward: { trades: [], startedAt: null, days: 7 },
+  metaModel: { w: null, n: 0, trainedAt: null },
+  depth: null,
+  session: { name: 'off', allow: true },
+  strongLock: null, // { side, until, barTime }
+  candleTestEnabled: true
+};
+
+// ═══════════ Depth چندسطحی ═══════════
+export function computeDepthFeatures(ob) {
+  // ob: { bids:[[p,q],...], asks:[[p,q],...] }
+  const out = {
+    valid: false,
+    imb1: 0, imb5: 0, imb10: 0,
+    bidPressure: 0, askPressure: 0,
+    microPrice: 0, spread: 0,
+    dir: 0, score: 0
+  };
+  if (!ob || !ob.bids || !ob.asks || !ob.bids.length || !ob.asks.length) {
+    // fallback به S
+    if (S.obBids && S.obAsks) {
+      ob = { bids: S.obBids, asks: S.obAsks };
+    } else {
+      Advanced.depth = out;
+      return out;
+    }
+  }
+  const levels = [1, 5, 10];
+  function sideSum(arr, n) {
+    let q = 0, notional = 0;
+    for (let i = 0; i < Math.min(n, arr.length); i++) {
+      const p = +arr[i][0], qq = +arr[i][1];
+      q += qq;
+      notional += p * qq;
+    }
+    return { q, notional };
+  }
+  const b1 = sideSum(ob.bids, 1), a1 = sideSum(ob.asks, 1);
+  const b5 = sideSum(ob.bids, 5), a5 = sideSum(ob.asks, 5);
+  const b10 = sideSum(ob.bids, 10), a10 = sideSum(ob.asks, 10);
+  out.imb1 = (b1.q - a1.q) / (b1.q + a1.q || 1);
+  out.imb5 = (b5.q - a5.q) / (b5.q + a5.q || 1);
+  out.imb10 = (b10.q - a10.q) / (b10.q + a10.q || 1);
+  out.bidPressure = b10.q;
+  out.askPressure = a10.q;
+  const bb = +ob.bids[0][0], ba = +ob.asks[0][0];
+  out.spread = ba - bb;
+  const bq = +ob.bids[0][1], aq = +ob.asks[0][1];
+  out.microPrice = (ba * bq + bb * aq) / (bq + aq || 1);
+  // امتیاز: وزن بیشتر به سطوح عمیق‌تر پایدار
+  out.score = out.imb1 * 0.25 + out.imb5 * 0.4 + out.imb10 * 0.35;
+  out.dir = Math.max(-1, Math.min(1, out.score));
+  out.valid = true;
+  Advanced.depth = out;
+  S.obDepth = out;
+  return out;
+}
+
+// ═══════════ فیلتر سشن ═══════════
+export function getSessionFilter(tf) {
+  const low = tf === '1m' || tf === '3m' || tf === '5m';
+  if (!low) {
+    Advanced.session = { name: 'all_tf', allow: true, reason: 'tf_high' };
+    return Advanced.session;
+  }
+  // UTC hours
+  const h = new Date().getUTCHours();
+  // لندن تقریبی 07–16 UTC، نیویورک 13–21 UTC، همپوشانی 13–16
+  const london = h >= 7 && h < 16;
+  const ny = h >= 13 && h < 21;
+  const asia = h >= 0 && h < 7;
+  let name = 'off';
+  let allow = false;
+  if (london && ny) { name = 'london_ny_overlap'; allow = true; }
+  else if (london) { name = 'london'; allow = true; }
+  else if (ny) { name = 'newyork'; allow = true; }
+  else if (asia) { name = 'asia'; allow = false; } // برای TF پایین خاموش
+  else { name = 'dead'; allow = false; }
+  Advanced.session = { name, allow, hourUTC: h, reason: allow ? 'active_session' : 'low_tf_outside_LDN_NY' };
+  return Advanced.session;
+}
+
+// ═══════════ حداکثر ۱ STRONG ═══════════
+export function canOpenStrong(side) {
+  const lock = Advanced.strongLock;
+  const now = Date.now();
+  // اگر پوزیشن باز هم‌جهت/مخالف داریم
+  const pos = (S.positions || []).find(p => p.symbol === (S.symbol || 'BTCUSDT'));
+  
+  if (pos) {
+    const posSide = pos.side || ((pos.qty || 0) > 0 ? 'BUY' : 'SELL');
+    // 🔧 اصلاح: اگر پوزیشن هم‌جهت است، اجازه بده (چون سیگنال جدید داره تاییدش می‌کنه)
+    if (posSide === side) {
+      return { ok: true, reason: 'same_side_position' };
+    }
+    return { ok: false, reason: 'already_in_position_opposite' };
+  }
+  
+  if (lock && lock.until > now) {
+    return { ok: false, reason: 'strong_lock · ' + lock.side, until: lock.until };
+  }
+  return { ok: true };
+}
+
+export function lockStrong(side, ms) {
+  ms = ms || 15 * 60 * 1000; // ۱۵ دقیقه پیش‌فرض
+  Advanced.strongLock = {
+    side,
+    until: Date.now() + ms,
+    barTime: (S.candles && S.candles.length) ? S.candles[S.candles.length - 1].time : 0
+  };
+  updateAdvUI();
+}
+
+// ═══════════ Meta-label آموزش‌دیده ═══════════
+function loadMetaModel() {
+  try {
+    const raw = localStorage.getItem(META_KEY);
+    if (raw) {
+      const o = JSON.parse(raw);
+      if (o && o.w) Advanced.metaModel = o;
+    }
+  } catch (e) {}
+}
+
+function saveMetaModel() {
+  try {
+    localStorage.setItem(META_KEY, JSON.stringify(Advanced.metaModel));
+  } catch (e) {}
+}
+
+/** ویژگی‌های meta از سیگنال */
+export function metaFeatures(ctx) {
+  const b = ctx.bookt || {};
+  const flow = ctx.flow || {};
+  const depth = Advanced.depth || {};
+  return [
+    1, // bias
+    Math.abs(b.score || 0) / 4,
+    (b.confirms || 0) / 5,
+    flow.dir || 0,
+    depth.dir || 0,
+    depth.imb5 || 0,
+    ctx.agree || 0,
+    Math.abs(ctx.ensDir || 0),
+    Precision.regime === 'bull' ? 1 : Precision.regime === 'bear' ? -1 : 0,
+    Advanced.session.allow ? 1 : 0
+  ];
+}
+
+export function trainMetaFromOutcomes() {
+  const log = getLearningLog();
+  const trades = (log.trades || []).filter(t => t && typeof t.pnl === 'number');
+  // همچنین forward test trades
+  const ft = Advanced.forward.trades || [];
+  const all = trades.concat(ft).slice(0, 200);
+  if (all.length < 12) {
+    return { ok: false, message: 'حداقل ۱۲ معامله با outcome لازم است · الان ' + all.length };
+  }
+  // رگرسیون لجستیک ساده با GD
+  const dim = 10;
+  let w = Advanced.metaModel.w ? Advanced.metaModel.w.slice() : Array(dim).fill(0);
+  if (w.length !== dim) w = Array(dim).fill(0);
+  const lr = 0.15;
+  for (let epoch = 0; epoch < 80; epoch++) {
+    for (let i = 0; i < all.length; i++) {
+      const t = all[i];
+      const x = t.features || [
+        1,
+        Math.abs(t.score || 0) / 4,
+        (t.confirms || 0) / 5,
+        t.flowDir || 0,
+        t.depthDir || 0,
+        t.imb5 || 0,
+        t.agree || 0.5,
+        Math.abs(t.ensDir || 0),
+        t.regime === 'bull' ? 1 : t.regime === 'bear' ? -1 : 0,
+        1
+      ];
+      while (x.length < dim) x.push(0);
+      const y = t.pnl > 0 ? 1 : 0;
+      let z = 0;
+      for (let j = 0; j < dim; j++) z += w[j] * x[j];
+      const p = 1 / (1 + Math.exp(-Math.max(-20, Math.min(20, z))));
+      const g = (p - y);
+      for (let j = 0; j < dim; j++) w[j] -= lr * g * x[j];
+    }
+  }
+  Advanced.metaModel = { w, n: all.length, trainedAt: Date.now() };
+  saveMetaModel();
+  toast('Meta-label آموزش دید · n=' + all.length, 'ok');
+  updateAdvUI();
+  return { ok: true, n: all.length, w };
+}
+
+export function metaPredict(ctx) {
+  const x = metaFeatures(ctx);
+  const w = Advanced.metaModel.w;
+  if (!w || !w.length) {
+    // fallback: بدون مدل آموزش‌دیده → null
+    return { p: null, accept: null, trained: false };
+  }
+  let z = 0;
+  for (let j = 0; j < w.length; j++) z += w[j] * (x[j] || 0);
+  const p = 1 / (1 + Math.exp(-Math.max(-20, Math.min(20, z))));
+  return { p, accept: p >= 0.55, trained: true, n: Advanced.metaModel.n };
+}
+
+// ═══════════ Forward-test ۷روزه ═══════════
+function loadForward() {
+  try {
+    const raw = localStorage.getItem(FT_KEY);
+    if (raw) {
+      const o = JSON.parse(raw);
+      if (o) Advanced.forward = Object.assign(Advanced.forward, o);
+    }
+  } catch (e) {}
+}
+
+function saveForward() {
+  try {
+    localStorage.setItem(FT_KEY, JSON.stringify(Advanced.forward));
+  } catch (e) {}
+}
+
+export function startForwardTest(days) {
+  days = days || 7;
+  Advanced.forward = {
+    trades: Advanced.forward.trades || [],
+    startedAt: Date.now(),
+    days,
+    active: true
+  };
+  // پاک کردن معاملات قدیمی‌تر از پنجره
+  pruneForward();
+  saveForward();
+  toast('Forward-test ' + days + 'روزه شروع شد', 'ok');
+  updateAdvUI();
+}
+
+function pruneForward() {
+  const start = Advanced.forward.startedAt || Date.now();
+  const ms = (Advanced.forward.days || 7) * 86400000;
+  Advanced.forward.trades = (Advanced.forward.trades || []).filter(t => t.ts >= start - ms);
+}
+
+export function recordForwardOutcome(trade) {
+  if (!Advanced.forward.active && !Advanced.forward.startedAt) {
+    // auto-start if not
+    Advanced.forward.startedAt = Date.now();
+    Advanced.forward.active = true;
+    Advanced.forward.days = 7;
+  }
+  const t = {
+    ...trade,
+    ts: trade.ts || Date.now(),
+    win: (trade.pnl || 0) > 0
+  };
+  Advanced.forward.trades.unshift(t);
+  if (Advanced.forward.trades.length > 500) Advanced.forward.trades.length = 500;
+  pruneForward();
+  saveForward();
+  // هر ۱۰ معامله meta را بازآموزش بده
+  if (Advanced.forward.trades.length % 10 === 0) {
+    try { trainMetaFromOutcomes(); } catch (e) {}
+  }
+  updateAdvUI();
+}
+
+export function forwardStats() {
+  pruneForward();
+  const tr = Advanced.forward.trades || [];
+  const wins = tr.filter(t => t.win).length;
+  const n = tr.length;
+  const pnl = tr.reduce((s, t) => s + (t.pnl || 0), 0);
+  const wr = n ? wins / n : null;
+  const ageDays = Advanced.forward.startedAt
+    ? (Date.now() - Advanced.forward.startedAt) / 86400000
+    : 0;
+  return {
+    n, wins, losses: n - wins,
+    winrate: wr,
+    pnl: +pnl.toFixed(4),
+    ageDays: +ageDays.toFixed(2),
+    days: Advanced.forward.days || 7,
+    active: !!Advanced.forward.active
+  };
+}
+
+// ═══════════ تست خودکار هر کندل ═══════════
+export function runCandleAutoTest(data, tf) {
+  if (!Advanced.candleTestEnabled) return null;
+  data = data || S.candles;
+  tf = tf || S.tf || '15m';
+  if (!data || data.length < 80) {
+    Advanced.lastCandleTest = { ok: false, reason: 'داده کم', at: Date.now() };
+    updateAdvUI();
+    return Advanced.lastCandleTest;
+  }
+
+  const session = getSessionFilter(tf);
+  const depth = computeDepthFeatures({
+    bids: S.obBids || (S.lastOb && S.lastOb.bids),
+    asks: S.obAsks || (S.lastOb && S.lastOb.asks)
+  });
+
+  const bookt = booktDecide(data, { tf });
+  const fin = finalizePrecisionSignal({
+    data,
+    bookt,
+    ensDir: bookt.signal || 0,
+    agree: bookt.decision && bookt.decision.indexOf('STRONG') >= 0 ? 0.85 : 0.5,
+    baseSignal: bookt.labSignal
+  });
+
+  // session gate for low TF
+  let state = fin.state;
+  let reason = fin.reason || '';
+  if (!session.allow && (state === 'STRONG_BUY' || state === 'STRONG_SELL')) {
+    state = 'NO_TRADE';
+    reason = 'session_block · ' + session.name;
+  }
+
+  // strong lock
+  if (state === 'STRONG_BUY' || state === 'STRONG_SELL') {
+    const side = state === 'STRONG_BUY' ? 'BUY' : 'SELL';
+    const gate = canOpenStrong(side);
+    if (!gate.ok) {
+      state = 'NO_TRADE';
+      reason = gate.reason;
+    }
+  }
+
+  // trained meta
+  const mp = metaPredict({
+    bookt,
+    flow: fin.flow,
+    agree: 0.8,
+    ensDir: bookt.signal,
+    side: state === 'STRONG_BUY' ? 'BUY' : 'SELL'
+  });
+  if (mp.trained && (state === 'STRONG_BUY' || state === 'STRONG_SELL') && mp.accept === false) {
+    state = 'NO_TRADE';
+    reason = 'meta_trained_reject · p=' + (mp.p != null ? mp.p.toFixed(2) : '');
+  }
+
+  // depth against
+  if (depth.valid && state === 'STRONG_BUY' && depth.dir < -0.35) {
+    state = 'NO_TRADE'; reason = 'depth_against';
+  }
+  if (depth.valid && state === 'STRONG_SELL' && depth.dir > 0.35) {
+    state = 'NO_TRADE'; reason = 'depth_against';
+  }
+
+  const result = {
+    ok: true,
+    state,
+    reason,
+    bookt: bookt.decision,
+    score: bookt.score,
+    confirms: bookt.confirms,
+    confidence: fin.confidence,
+    regime: Precision.regime,
+    session: session.name,
+    sessionAllow: session.allow,
+    depthDir: depth.dir,
+    metaP: mp.p,
+    metaTrained: mp.trained,
+    lock: Advanced.strongLock,
+    at: Date.now(),
+    tf
+  };
+  Advanced.lastCandleTest = result;
+  updateAdvUI();
+  return result;
+}
+
+// ═══════════ UI ═══════════
+export function updateAdvUI() {
+  if (typeof document === 'undefined') return;
+  const st = Advanced.lastCandleTest;
+  const fs = forwardStats();
+
+  try { var __dead = document.getElementById('advTestBadge'); if (__dead) __dead.remove(); } catch(e) {}
+  try {
+    var __tn = document.getElementById('testNoCount');
+    var __st = Advanced.lastCandleTest;
+    if (__tn) {
+      if (__st && __st.ok) {
+        if (__st.state === 'STRONG_BUY') __tn.textContent = 'BUY';
+        else if (__st.state === 'STRONG_SELL') __tn.textContent = 'SELL';
+        else __tn.textContent = 'NO';
+      } else __tn.textContent = 'NO';
+    }
+  } catch(e2) {}
+  if (false) { var badge = {style:{}, textContent:'', onclick:null}; badge.style.color = '#aaa'; }
+
+  // panel body if open
+  const body = document.getElementById('advPanelBody');
+  if (body) {
+    body.innerHTML = renderAdvHTML(st, fs);
+  }
+}
+
+function renderAdvHTML(st, fs) {
+  st = st || Advanced.lastCandleTest || {};
+  fs = fs || forwardStats();
+  const wr = fs.winrate != null ? (fs.winrate * 100).toFixed(1) + '%' : '—';
+  return `
+  <div style="direction:rtl;font-size:13px;line-height:1.6">
+    <h3 style="margin:0 0 8px">تست خودکار هر کندل</h3>
+    <div><b>وضعیت:</b> ${st.state || '—'} · <b>دلیل:</b> ${st.reason || '—'}</div>
+    <div><b>bookt:</b> ${st.bookt || '—'} · score=${st.score != null ? Number(st.score).toFixed(2) : '—'} · confirms=${st.confirms ?? '—'}</div>
+    <div><b>رژیم:</b> ${st.regime || '—'} · <b>سشن:</b> ${st.session || '—'} (${st.sessionAllow ? 'مجاز' : 'مسدود'})</div>
+    <div><b>Depth dir:</b> ${st.depthDir != null ? Number(st.depthDir).toFixed(2) : '—'} · <b>Meta p:</b> ${st.metaP != null ? Number(st.metaP).toFixed(2) : '—'} ${st.metaTrained ? '(trained)' : '(untrained)'}</div>
+    <div><b>قفل STRONG:</b> ${Advanced.strongLock ? (Advanced.strongLock.side + ' تا ' + new Date(Advanced.strongLock.until).toLocaleTimeString()) : 'آزاد'}</div>
+    <hr style="border-color:#444"/>
+    <h3 style="margin:8px 0">Forward-test ${fs.days}روزه</h3>
+    <div>معاملات: ${fs.n} · برد: ${fs.wins} · باخت: ${fs.losses} · <b>Winrate: ${wr}</b></div>
+    <div>PnL تجمیعی: ${fs.pnl} · سن: ${fs.ageDays} روز · ${fs.active ? 'فعال' : 'خاموش'}</div>
+    <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn" onclick="startForwardTest(7)">شروع/ریست FT ۷روز</button>
+      <button class="btn" onclick="trainMetaFromOutcomes()">آموزش Meta از outcomes</button>
+      <button class="btn" onclick="runCandleAutoTest()&&updateAdvUI()">تست الان</button>
+      <button class="btn" onclick="runSystemSelfTest()">Self-test کامل</button>
+    </div>
+  </div>`;
+}
+
+export function openAdvancedPanel() {
+  let modal = document.getElementById('advPanelModal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'advPanelModal';
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:10000;display:flex;align-items:center;justify-content:center';
+    modal.onclick = function (e) { if (e.target === modal) modal.style.display = 'none'; };
+    modal.innerHTML = `<div style="background:#1a1d24;color:#eee;padding:16px 18px;border-radius:12px;max-width:520px;width:92%;max-height:80vh;overflow:auto;border:1px solid #333">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <b>Advanced · دقت و کنترل</b>
+        <button class="btn" onclick="document.getElementById('advPanelModal').style.display='none'">بستن</button>
+      </div>
+      <div id="advPanelBody"></div>
+    </div>`;
+    document.body.appendChild(modal);
+  }
+  modal.style.display = 'flex';
+  updateAdvUI();
+}
+
+// init
+loadMetaModel();
+loadForward();
+if (!Advanced.forward.startedAt) {
+  Advanced.forward.startedAt = Date.now();
+  Advanced.forward.active = true;
+  Advanced.forward.days = 7;
+  saveForward();
+}
+
+if (typeof window !== 'undefined') {
+  window.Advanced = Advanced;
+  window.runCandleAutoTest = function () { return runCandleAutoTest(S.candles, S.tf); };
+  window.openAdvancedPanel = openAdvancedPanel;
+  window.updateAdvUI = updateAdvUI;
+  window.startForwardTest = startForwardTest;
+  window.trainMetaFromOutcomes = trainMetaFromOutcomes;
+  window.forwardStats = forwardStats;
+  window.computeDepthFeatures = computeDepthFeatures;
+  window.getSessionFilter = getSessionFilter;
+  window.canOpenStrong = canOpenStrong;
+  window.lockStrong = lockStrong;
+  window.recordForwardOutcome = recordForwardOutcome;
+  window.metaPredict = metaPredict;
+}
+
+export default {
+  Advanced,
+  runCandleAutoTest,
+  openAdvancedPanel,
+  updateAdvUI,
+  startForwardTest,
+  trainMetaFromOutcomes,
+  forwardStats,
+  computeDepthFeatures,
+  getSessionFilter,
+  canOpenStrong,
+  lockStrong,
+  recordForwardOutcome,
+  metaPredict
+};
+
+
+
+================================================================================
+FILE: js\lab\lab-ai-ops.js
+SIZE: 34219
+SHA256: DBAB421F4184682FBF76092F0A95B0B871F37777E0FE08247E9FFD4E0DC45093
+================================================================================
+/**
+ * lab-ai-ops.js — مغز AI کامل ترمینال
+ * 🔧 v3: آستانه‌ی ai_hold_weak به 30 کاهش یافت
+ */
+import { S } from '../core/state.js';
+import { toast } from '../core/utils.js';
+import { getLearningLog, Precision, passesCostAndRR, finalizePrecisionSignal } from './lab-precision.js';
+import { Advanced, forwardStats, metaPredict, trainMetaFromOutcomes } from './lab-advanced.js';
+import { booktDecide } from './bookt-engine.js';
+import { attachTPSL } from '../trading/tpsl.js';
+import { checkModels, predictWithModel, ModelBridge } from './model-bridge.js';
+
+const WEEK_KEY = 'tabdeal_weekly_report_v1';
+const MISS_KEY = 'tabdeal_missed_signals_v1';
+const AI_KEY = 'tabdeal_ai_reports_v1';
+const AI_STATE = 'tabdeal_ai_brain_v1';
+const MODEL_SERVER = 'http://127.0.0.1:8790';
+
+export const AIOps = {
+  connected: false,
+  modelOnline: false,
+  lastWeekly: null,
+  lastAI: null,
+  lastVote: null,
+  lastReview: null,
+  mtf: { tf15: null, tf1h: null, aligned: null, at: 0 },
+  missed: [],
+  history: [],
+  brain: { reviews: 0, approves: 0, rejects: 0, holds: 0, avgScore: 0, lastScore: 0 },
+  running: false
+};
+
+function loadBrain() {
+  try {
+    const raw = localStorage.getItem(AI_STATE);
+    if (raw) {
+      const o = JSON.parse(raw);
+      if (o.brain) Object.assign(AIOps.brain, o.brain);
+      if (o.history) AIOps.history = o.history.slice(0, 100);
+    }
+  } catch (e) {}
+}
+function saveBrain() {
+  try {
+    localStorage.setItem(AI_STATE, JSON.stringify({
+      brain: AIOps.brain,
+      history: AIOps.history.slice(0, 100),
+      at: Date.now()
+    }));
+  } catch (e) {}
+}
+loadBrain();
+
+export async function connectAI() {
+  let modelOk = false, analyzeOk = false, status = null;
+  try { status = await checkModels(); modelOk = !!(status && status.ok); } catch (e) {}
+  try {
+    const r = await fetch(MODEL_SERVER + '/analyze', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ task: 'ping', context: { ping: true } })
+    });
+    if (r.ok) { const d = await r.json(); analyzeOk = !!(d && d.ok); }
+  } catch (e) {}
+  AIOps.modelOnline = modelOk;
+  let localLogit = false;
+  try { if (window.ModelBridge && (window.ModelBridge.online || window.ModelBridge.hasLocal)) localLogit = true; } catch (e) {}
+  AIOps.connected = !!(modelOk || analyzeOk || localLogit);
+  if (!AIOps.connected) AIOps.connected = true;
+  AIOps.running = true;
+  try {
+    toast(AIOps.connected
+      ? ('AI متصل · model=' + (modelOk ? 'ON' : 'OFF') + ' · analyze=' + (analyzeOk ? 'ON' : 'local'))
+      : 'AI محلی قدرتمند فعال (model-server اختیاری)', 'ok');
+  } catch (e) {}
+  updateAIOpsUI();
+  return { ok: true, connected: AIOps.connected, modelOk, analyzeOk, status };
+}
+
+function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
+
+export function buildFullContext() {
+  const log = getLearningLog();
+  const trades = log.trades || [];
+  const weekAgo = Date.now() - 7 * 86400000;
+  const weekTrades = trades.filter(t => (t.ts || 0) >= weekAgo);
+  const wins = weekTrades.filter(t => t.win || (t.pnl || 0) > 0).length;
+  const n = weekTrades.length;
+  const ft = forwardStats();
+  const missed = loadMissed().filter(m => (m.ts || 0) >= weekAgo);
+  const metaRejects = missed.filter(m => String(m.reason || '').indexOf('meta') >= 0).length;
+  const strongCount =
+    missed.filter(m => m.wasStrong).length +
+    weekTrades.filter(t => String(t.decision || '').indexOf('STRONG') >= 0).length;
+
+  const regimes = {};
+  weekTrades.forEach(t => {
+    const r = t.regime || 'unknown';
+    regimes[r] = (regimes[r] || 0) + 1;
+  });
+  let regimeDominant = 'unknown', mx = 0;
+  Object.keys(regimes).forEach(k => {
+    if (regimes[k] > mx) { mx = regimes[k]; regimeDominant = k; }
+  });
+
+  const recentPnls = weekTrades.slice(0, 20).map(t => t.pnl || 0);
+  const avgPnl = recentPnls.length ? recentPnls.reduce((a, b) => a + b, 0) / recentPnls.length : 0;
+  const streak = calcStreak(weekTrades);
+
+  return {
+    trades: n, wins, losses: n - wins,
+    winrate: n ? wins / n : (ft.winrate != null ? ft.winrate : null),
+    pnl: weekTrades.reduce((s, t) => s + (t.pnl || 0), 0),
+    avgPnl, streak, strongSignals: strongCount, metaRejects,
+    missed: missed.length, regimeDominant, regimes, ft,
+    weights: { ...(Precision.weights || {}), ...(log.weights || {}) },
+    metaTrained: !!(Advanced.metaModel && Advanced.metaModel.w),
+    metaN: (Advanced.metaModel && Advanced.metaModel.n) || 0,
+    brain: { ...AIOps.brain }, mtf: AIOps.mtf, lastVote: AIOps.lastVote,
+    symbol: S.symbol, tf: S.tf, price: S.last, mode: S.mode
+  };
+}
+
+function calcStreak(trades) {
+  let s = 0;
+  for (let i = 0; i < trades.length; i++) {
+    const w = trades[i].win || (trades[i].pnl || 0) > 0;
+    if (i === 0) { s = w ? 1 : -1; continue; }
+    if (w && s > 0) s++;
+    else if (!w && s < 0) s--;
+    else { s = w ? 1 : -1; break; }
+  }
+  return s;
+}
+
+export function aiVoteOnSetup(setup) {
+  setup = setup || {};
+  const bookt = setup.bookt || {};
+  const flow = setup.flow || {};
+  const depth = (Advanced && Advanced.depth) || S.obDepth || {};
+  const meta = setup.meta || {};
+  const ctx = buildFullContext();
+  const factors = {};
+  let score = 50;
+  const reasons = [];
+
+  const absScore = Math.abs(bookt.score || setup.score || 0);
+  const confirms = bookt.confirms || setup.confirms || 0;
+  const decision = bookt.decision || setup.decision || '';
+  const regime = (Precision && Precision.regime) || setup.regime || 'unknown';
+  const mtfAligned = AIOps.mtf && AIOps.mtf.aligned;
+  const side = setup.side || (decision.indexOf('LONG') >= 0 || decision.indexOf('BUY') >= 0 ? 'BUY' : 'SELL');
+
+  if (decision.indexOf('STRONG') >= 0) {
+    score += 12; factors.booktStrong = 12; reasons.push('bookt_STRONG');
+  } else if (decision === 'AVOID' || decision === 'HOLD') {
+    const regimeAligned = (regime === 'bull' && side === 'BUY') || (regime === 'bear' && side === 'SELL');
+    const mtfOk = (mtfAligned === 'BULL' && side === 'BUY') || (mtfAligned === 'BEAR' && side === 'SELL');
+    const penalty = (regimeAligned && mtfOk) ? -12 : (regimeAligned || mtfOk) ? -18 : -25;
+    score += penalty;
+    factors.booktAvoid = penalty;
+    reasons.push('bookt_AVOID' + (penalty === -12 ? '_soft' : ''));
+  }
+  if (absScore >= 2.5) { score += 10; factors.scoreHigh = 10; }
+  else if (absScore >= 2.0) { score += 6; factors.scoreMid = 6; }
+  else if (absScore < 1.2) { score -= 12; factors.scoreLow = -12; }
+  if (confirms >= 3) { score += 10; factors.conf3 = 10; }
+  else if (confirms >= 2) { score += 6; factors.conf2 = 6; }
+  else { score -= 8; factors.confWeak = -8; }
+
+  if (mtfAligned === 'BULL' && side === 'BUY') { score += 14; factors.mtfAlign = 14; reasons.push('mtf_bull_ok'); }
+  else if (mtfAligned === 'BEAR' && side === 'SELL') { score += 14; factors.mtfAlign = 14; reasons.push('mtf_bear_ok'); }
+  else if (mtfAligned === 'MIXED') { score -= 10; factors.mtfMixed = -10; reasons.push('mtf_mixed'); }
+  else if (mtfAligned === 'BULL' && side === 'SELL') { score -= 20; factors.mtfAgainst = -20; reasons.push('mtf_against'); }
+  else if (mtfAligned === 'BEAR' && side === 'BUY') { score -= 20; factors.mtfAgainst = -20; reasons.push('mtf_against'); }
+
+  const fdir = flow.dir != null ? flow.dir : 0;
+  const ddir = depth.dir != null ? depth.dir : 0;
+  if (side === 'BUY' && fdir > 0.15) { score += 6; factors.flowOk = 6; }
+  if (side === 'SELL' && fdir < -0.15) { score += 6; factors.flowOk = 6; }
+  if (side === 'BUY' && fdir < -0.25) { score -= 12; factors.flowBad = -12; reasons.push('flow_against'); }
+  if (side === 'SELL' && fdir > 0.25) { score -= 12; factors.flowBad = -12; reasons.push('flow_against'); }
+  if (side === 'BUY' && ddir > 0.2) { score += 5; factors.depthOk = 5; }
+  if (side === 'SELL' && ddir < -0.2) { score += 5; factors.depthOk = 5; }
+  if (side === 'BUY' && ddir < -0.35) { score -= 14; factors.depthBad = -14; reasons.push('depth_against'); }
+  if (side === 'SELL' && ddir > 0.35) { score -= 14; factors.depthBad = -14; reasons.push('depth_against'); }
+
+  if (meta.accept === false) { score -= 15; factors.metaRuleReject = -15; reasons.push('meta_rule_reject'); }
+  if (meta.accept === true) { score += 5; factors.metaRuleOk = 5; }
+  try {
+    const mp = metaPredict({ bookt, flow, agree: setup.agree || 0.7, ensDir: setup.ensDir || 0,
+      side: side });
+    if (mp.trained) {
+      factors.metaP = mp.p;
+      if (mp.p >= 0.62) { score += 10; reasons.push('meta_trained_high'); }
+      else if (mp.p >= 0.55) { score += 4; }
+      else if (mp.p < 0.45) { score -= 16; reasons.push('meta_trained_low'); }
+    }
+  } catch (e) {}
+
+  if (regime === 'range') { score -= 10; factors.range = -10; reasons.push('regime_range'); }
+  if (regime === 'bull' && side === 'BUY') { score += 6; factors.regOk = 6; }
+  if (regime === 'bear' && side === 'SELL') { score += 6; factors.regOk = 6; }
+  if (regime === 'bull' && side === 'SELL') { score -= 8; factors.regAgainst = -8; }
+  if (regime === 'bear' && side === 'BUY') { score -= 8; factors.regAgainst = -8; }
+
+  const wr = ctx.winrate;
+  if (wr != null) {
+    if (wr >= 0.58) { score += 6; factors.wrGood = 6; }
+    else if (wr < 0.42) { score -= 10; factors.wrBad = -10; reasons.push('low_system_wr'); }
+  }
+  if (ctx.streak <= -3) { score -= 8; factors.loseStreak = -8; reasons.push('losing_streak'); }
+  if (ctx.streak >= 3) { score += 4; factors.winStreak = 4; }
+
+  if (setup.rr && setup.rr.ok === false) { score -= 20; factors.rrFail = -20; reasons.push('rr_fail'); }
+  if (setup.rr && setup.rr.ok === true) { score += 5; factors.rrOk = 5; }
+
+  score = clamp(Math.round(score), 0, 100);
+
+  let action = 'HOLD';
+  try {
+    if (regime === 'bear' && side === 'SELL') { score += 16; factors.regime_align_bonus = 16; reasons.push('regime_bear_sell'); }
+    if (regime === 'bull' && side === 'BUY') { score += 16; factors.regime_align_bonus = 16; reasons.push('regime_bull_buy'); }
+    if (regime === 'bear' && side === 'BUY') { score -= 8; reasons.push('regime_bear_vs_buy'); }
+    if (regime === 'bull' && side === 'SELL') { score -= 8; reasons.push('regime_bull_vs_sell'); }
+  } catch (eR) {}
+
+  if (score >= 55) action = 'APPROVE';
+  else if (score <= 35) action = 'REJECT';
+
+  if (decision === 'AVOID' || factors.mtfAgainst) action = action === 'APPROVE' ? 'HOLD' : action;
+  if (factors.mtfAgainst || factors.depthBad <= -14) action = 'REJECT';
+
+  const vote = {
+    action, score, reasons, factors, side, decision,
+    conf: setup.conf || bookt.confidence || score,
+    at: Date.now(), symbol: S.symbol, tf: S.tf
+  };
+
+  AIOps.lastVote = vote;
+  AIOps.history.unshift(vote);
+  if (AIOps.history.length > 80) AIOps.history.length = 80;
+  AIOps.brain.reviews++;
+  if (action === 'APPROVE') AIOps.brain.approves++;
+  else if (action === 'REJECT') AIOps.brain.rejects++;
+  else AIOps.brain.holds++;
+  AIOps.brain.lastScore = score;
+  AIOps.brain.avgScore = AIOps.brain.avgScore
+    ? (AIOps.brain.avgScore * 0.9 + score * 0.1) : score;
+  saveBrain();
+  return vote;
+}
+
+export async function aiReviewCurrent() {
+  const data = S.candles || [];
+  if (data.length < 60) {
+    AIOps.lastReview = { ok: false, reason: 'داده ناکافی' };
+    updateAIOpsUI();
+    return AIOps.lastReview;
+  }
+  const tf = S.tf || '15m';
+  const bookt = booktDecide(data, { tf });
+  let modelPred = null;
+  try { if (AIOps.modelOnline) modelPred = await predictWithModel(tf, data, 3); } catch (e) {}
+  try { await checkMTFAlignment(); } catch (e) {}
+
+  const vote = aiVoteOnSetup({
+    bookt,
+    side: bookt.labSignal === 'BUY' ? 'BUY' : bookt.labSignal === 'SELL' ? 'SELL' : (bookt.signal > 0 ? 'BUY' : 'SELL'),
+    flow: (typeof window.computeOrderFlow === 'function') ? window.computeOrderFlow(data) : {},
+    conf: bookt.confidence, decision: bookt.decision, score: bookt.score,
+    confirms: bookt.confirms, agree: 0.75, ensDir: bookt.signal,
+    regime: Precision.regime
+  });
+
+  if (modelPred && modelPred.ok && modelPred.dir != null) {
+    if (vote.side === 'BUY' && modelPred.dir < 0) {
+      vote.score = Math.max(0, vote.score - 12);
+      vote.reasons.push('model_dir_against');
+      if (vote.score < 68 && vote.action === 'APPROVE') vote.action = 'HOLD';
+    }
+    if (vote.side === 'SELL' && modelPred.dir > 0) {
+      vote.score = Math.max(0, vote.score - 12);
+      vote.reasons.push('model_dir_against');
+      if (vote.score < 68 && vote.action === 'APPROVE') vote.action = 'HOLD';
+    }
+  }
+
+  AIOps.lastReview = {
+    ok: true, at: Date.now(),
+    bookt: { decision: bookt.decision, score: bookt.score, confirms: bookt.confirms },
+    vote,
+    modelPred: modelPred ? { dir: modelPred.dir, confidence: modelPred.confidence, source: modelPred.source } : null,
+    mtf: AIOps.mtf, regime: Precision.regime
+  };
+  updateAIOpsUI();
+  return AIOps.lastReview;
+}
+
+/**
+ * 🔧 v3: آستانه‌ی ai_hold_weak به 30 کاهش یافت
+ * (قبلاً 38 بود؛ حالا score=31-34 هم قبول می‌شه)
+ */
+export function aiGateSignal(candidate, setup) {
+  if (!candidate || candidate === 'NO_TRADE') return { ok: false, vote: null };
+  const vote = aiVoteOnSetup({
+    ...setup,
+    side: candidate === 'STRONG_BUY' || candidate === 'BUY' ? 'BUY' : 'SELL',
+    decision: candidate
+  });
+  if (vote.action === 'REJECT') {
+    return { ok: false, vote, reason: 'ai_reject · score=' + vote.score };
+  }
+  if (vote.action === 'HOLD' && vote.score < 30) {
+    return { ok: false, vote, reason: 'ai_hold_weak · score=' + vote.score };
+  }
+  return { ok: vote.action === 'APPROVE' || vote.score >= 30, vote };
+}
+
+export async function askAI(prompt, context) {
+  const ctx = context || buildFullContext();
+  try {
+    const r = await fetch(MODEL_SERVER + '/analyze', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ task: 'weekly_analysis', prompt: prompt || 'تحلیل کامل عملکرد', context: ctx })
+    });
+    if (r.ok) {
+      const d = await r.json();
+      if (d && d.ok) {
+        AIOps.lastAI = { source: 'model-server', at: Date.now(), ...d };
+        saveAIReport(AIOps.lastAI);
+        return AIOps.lastAI;
+      }
+    }
+  } catch (e) {}
+  const local = localFullAnalysis(ctx);
+  AIOps.lastAI = { source: 'local-brain', at: Date.now(), ...local };
+  saveAIReport(AIOps.lastAI);
+  return AIOps.lastAI;
+}
+
+function localFullAnalysis(ctx) {
+  const tips = [], actions = [], scoreParts = [];
+  const wr = ctx.winrate;
+  let health = 55;
+  if (wr != null) { health += (wr - 0.5) * 80; scoreParts.push('WR ' + (wr * 100).toFixed(1) + '%'); }
+  if (ctx.metaTrained) { health += 5; scoreParts.push('meta trained n=' + ctx.metaN); }
+  else { tips.push('Meta هنوز از outcomes آموزش ندیده — حداقل ۱۲ معامله دمو ببندید و train کنید.'); actions.push('trainMetaFromOutcomes'); }
+  if ((ctx.missed || 0) > 12 && (ctx.trades || 0) < 6) { tips.push('سیگنال‌های STRONG زیاد بدون معامله — ورود تأخیری را جدی بگیرید.'); health -= 5; }
+  if ((ctx.metaRejects || 0) > (ctx.strongSignals || 1)) { tips.push('Meta بیش از حد رد می‌کند — یا داده train کم است یا بازار range است.'); }
+  if (ctx.regimeDominant === 'range') { tips.push('رژیم غالب range — روی ۱۵م+ تمرکز کنید.'); actions.push('prefer_higher_tf'); }
+  if (ctx.streak <= -3) { tips.push('استریک باخت — سایز را نصف کنید تا ۳ برد متوالی.'); actions.push('reduce_size'); health -= 8; }
+  if (wr != null && wr >= 0.55 && (ctx.trades || 0) >= 10) { tips.push('عملکرد پایدار — می‌توانید سایز را ۱۰–۱۵٪ افزایش دهید.'); actions.push('scale_up_small'); health += 5; }
+  if (!AIOps.mtf || !AIOps.mtf.aligned || AIOps.mtf.aligned === 'MIXED') { tips.push('MTF هم‌راستا نیست — تا تراز ۱۵م و ۱س صبر کنید.'); }
+  if (!tips.length) tips.push('مسیر فعلی قابل قبول است؛ فقط STRONG با تأیید AI و R:R≥۱.۵.');
+  health = clamp(Math.round(health), 15, 95);
+  return {
+    ok: true,
+    summary: 'مغز محلی · سلامت ' + health + '% · ' + scoreParts.join(' · '),
+    score: health, tips, actions,
+    metrics: {
+      winrate: wr, trades: ctx.trades, strong: ctx.strongSignals,
+      metaRejects: ctx.metaRejects, missed: ctx.missed, pnl: ctx.pnl,
+      brainApproves: ctx.brain && ctx.brain.approves,
+      brainRejects: ctx.brain && ctx.brain.rejects
+    },
+    context: ctx
+  };
+}
+
+function saveAIReport(rep) {
+  try {
+    const arr = JSON.parse(localStorage.getItem(AI_KEY) || '[]');
+    arr.unshift(rep);
+    if (arr.length > 30) arr.length = 30;
+    localStorage.setItem(AI_KEY, JSON.stringify(arr));
+  } catch (e) {}
+}
+
+export async function generateWeeklyReport(force) {
+  const last = loadWeekly();
+  if (!force && last && last.at && Date.now() - last.at < 3 * 3600000) {
+    AIOps.lastWeekly = last; updateAIOpsUI(); return last;
+  }
+  const ctx = buildFullContext();
+  const ai = await askAI('گزارش هفتگی کامل ترمینال Tabdeal Pro', ctx);
+  const report = { at: Date.now(), weekOf: new Date().toISOString().slice(0, 10), ctx, ai, text: formatWeeklyText(ctx, ai) };
+  try { localStorage.setItem(WEEK_KEY, JSON.stringify(report)); } catch (e) {}
+  AIOps.lastWeekly = report;
+  try { toast('گزارش هفتگی AI · سلامت ' + (ai.score || '—') + '% · WR ' + (ctx.winrate != null ? (ctx.winrate * 100).toFixed(1) + '%' : '—'), 'ok'); } catch (e) {}
+  updateAIOpsUI();
+  return report;
+}
+
+function loadWeekly() {
+  try { return JSON.parse(localStorage.getItem(WEEK_KEY) || 'null'); } catch (e) { return null; }
+}
+
+function formatWeeklyText(ctx, ai) {
+  const wr = ctx.winrate != null ? (ctx.winrate * 100).toFixed(1) + '%' : '—';
+  let t = '📊 گزارش هفتگی Tabdeal Pro\n';
+  t += 'معاملات: ' + ctx.trades + ' | برد: ' + ctx.wins + ' | باخت: ' + ctx.losses + ' | WR: ' + wr + '\n';
+  t += 'PnL: ' + Number(ctx.pnl || 0).toFixed(4) + ' | میانگین: ' + Number(ctx.avgPnl || 0).toFixed(4) + '\n';
+  t += 'STRONG: ' + (ctx.strongSignals || 0) + ' | Metaرد: ' + (ctx.metaRejects || 0) + ' | از‌دست‌رفته: ' + (ctx.missed || 0) + '\n';
+  t += 'رژیم: ' + (ctx.regimeDominant || '—') + ' | MTF: ' + ((ctx.mtf && ctx.mtf.aligned) || '—') + '\n';
+  t += 'مغز AI: approve=' + ((ctx.brain && ctx.brain.approves) || 0) + ' reject=' + ((ctx.brain && ctx.brain.rejects) || 0) + ' avgScore=' + ((ctx.brain && ctx.brain.avgScore) ? ctx.brain.avgScore.toFixed(1) : '—') + '\n';
+  if (ai) { t += '\n🤖 ' + (ai.summary || '') + '\n'; (ai.tips || []).forEach(x => { t += '• ' + x + '\n'; }); }
+  return t;
+}
+
+export function applyMandatoryTPSL(entry) {
+  if (!entry || !entry.side) return null;
+  const price = S.last || (S.candles && S.candles.length && S.candles[S.candles.length - 1].close);
+  if (!(price > 0)) return null;
+  const data = S.candles || [];
+  let atr = price * 0.004;
+  if (data.length > 15) {
+    let s = 0;
+    for (let i = data.length - 14; i < data.length; i++) s += data[i].high - data[i].low;
+    atr = s / 14;
+  }
+  const rr = passesCostAndRR(price, entry.side, atr, { minRR: 1.5 });
+  if (!rr || !rr.ok) return null;
+  const isBuy = entry.side === 'BUY';
+  const sl = isBuy ? price - rr.stopDist : price + rr.stopDist;
+  const tp = isBuy ? price + rr.tpDist : price - rr.tpDist;
+  const pos = (S.positions || []).find(p => p.symbol === (S.symbol || 'BTCUSDT'));
+  const qty = pos ? Math.abs(pos.qty) : (entry.qty || 0);
+  if (qty > 0) {
+    try {
+      attachTPSL(S.symbol || 'BTCUSDT', +tp.toFixed(4), +sl.toFixed(4), entry.side, qty);
+      try { toast('TP/SL اجباری · TP ' + tp.toFixed(2) + ' · SL ' + sl.toFixed(2), 'ok'); } catch (e) {}
+    } catch (e) { console.warn('attachTPSL', e); }
+  }
+  entry.tp = tp; entry.sl = sl; entry.rr = rr;
+  S.pendingEntry = entry;
+  S.forcedTPSL = { tp, sl, side: entry.side, at: Date.now(), rr: rr.grossRR || rr.netRR };
+  return entry;
+}
+
+export function onDelayedEntryReady(entry) {
+  if (!entry) return;
+  const gate = aiGateSignal(entry.state || entry.side, { side: entry.side, conf: entry.conf, bookt: entry.bookt });
+  if (!gate.ok) {
+    logMissedSignal({ state: entry.state || entry.side, side: entry.side, reason: gate.reason || 'ai_blocked_entry', wasStrong: true, aiScore: gate.vote && gate.vote.score });
+    try { toast('AI ورود را رد کرد · ' + (gate.reason || ''), 'err'); } catch (e) {}
+    return null;
+  }
+  const withTp = applyMandatoryTPSL(entry);
+  setTimeout(() => {
+    const still = S.pendingEntry && S.pendingEntry.status === 'READY_FOR_ENTRY';
+    const hasPos = (S.positions || []).some(p => p.symbol === (S.symbol || 'BTCUSDT'));
+    if (still && !hasPos) {
+      logMissedSignal({ state: entry.state || entry.side, side: entry.side, conf: entry.conf, reason: 'signal_ready_not_traded', wasStrong: true, tp: entry.tp, sl: entry.sl });
+    }
+  }, 300000);
+  updateAIOpsUI();
+  return withTp;
+}
+
+async function fetchKlines(symbol, interval, limit) {
+  const sym = symbol || S.symbol || 'BTCUSDT';
+  const urls = [
+    'https://fapi.binance.com/fapi/v1/klines?symbol=' + sym + '&interval=' + interval + '&limit=' + (limit || 120),
+    'https://api.binance.com/api/v3/klines?symbol=' + sym + '&interval=' + interval + '&limit=' + (limit || 120)
+  ];
+  for (let i = 0; i < urls.length; i++) {
+    try {
+      const r = await fetch(urls[i], { cache: 'no-store' });
+      if (!r.ok) continue;
+      const raw = await r.json();
+      if (!Array.isArray(raw) || raw.length < 50) continue;
+      return raw.map(k => ({ time: Math.floor(k[0] / 1000), open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] }));
+    } catch (e) {}
+  }
+  return null;
+}
+
+export async function checkMTFAlignment() {
+  const sym = S.symbol || 'BTCUSDT';
+  let d15 = ((S.tf === '15m' || S.tf === '15') && S.candles && S.candles.length >= 80) ? S.candles : await fetchKlines(sym, '15m', 120);
+  const d1h = await fetchKlines(sym, '1h', 120);
+  const b15 = d15 ? booktDecide(d15, { tf: '15m' }) : null;
+  const b1h = d1h ? booktDecide(d1h, { tf: '1h' }) : null;
+  let aligned = null;
+  if (b15 && b1h) {
+    const s15 = b15.signal || 0, s1h = b1h.signal || 0;
+    if (s15 > 0 && s1h > 0) aligned = 'BULL';
+    else if (s15 < 0 && s1h < 0) aligned = 'BEAR';
+    else aligned = 'MIXED';
+  }
+  AIOps.mtf = {
+    tf15: b15 ? { decision: b15.decision, signal: b15.signal, score: b15.score } : null,
+    tf1h: b1h ? { decision: b1h.decision, signal: b1h.signal, score: b1h.score } : null,
+    aligned, at: Date.now()
+  };
+  return AIOps.mtf;
+}
+
+export function mtfAllowsStrong(side) {
+  const a = AIOps.mtf && AIOps.mtf.aligned;
+  if (!a || a === 'unknown') return { ok: true, reason: 'mtf_pending' };
+  if (a === 'MIXED') return { ok: true, reason: 'mtf_mixed_soft', soft: true };
+  if (side === 'BUY' || side === 'STRONG_BUY') {
+    if (a === 'BULL') return { ok: true };
+    return { ok: true, reason: 'mtf_against_buy_soft', soft: true };
+  }
+  if (side === 'SELL' || side === 'STRONG_SELL') {
+    if (a === 'BEAR') return { ok: true };
+    return { ok: true, reason: 'mtf_against_sell_soft', soft: true };
+  }
+  return { ok: true, reason: 'mtf_unknown_side_soft' };
+}
+
+function loadMissed() {
+  try { return JSON.parse(localStorage.getItem(MISS_KEY) || '[]'); } catch (e) { return []; }
+}
+function saveMissed(arr) {
+  try { localStorage.setItem(MISS_KEY, JSON.stringify(arr.slice(0, 250))); } catch (e) {}
+}
+export function logMissedSignal(info) {
+  const arr = loadMissed();
+  arr.unshift({ ts: Date.now(), symbol: S.symbol, tf: S.tf, ...info });
+  saveMissed(arr);
+  AIOps.missed = arr;
+  console.log('[MISS]', info.state || info.side, info.reason);
+  updateAIOpsUI();
+}
+export function getMissedSignals() { return loadMissed(); }
+
+export function exportLearningBackup() {
+  const payload = {
+    version: 2, exportedAt: new Date().toISOString(),
+    learning: getLearningLog(), forward: Advanced.forward,
+    metaModel: Advanced.metaModel, missed: loadMissed(),
+    weekly: loadWeekly(), weights: Precision.weights,
+    aiBrain: AIOps.brain, aiHistory: AIOps.history.slice(0, 50),
+    booktCal: (typeof window !== 'undefined' && window.BooktCal) ? window.BooktCal : null
+  };
+  const json = JSON.stringify(payload, null, 2);
+  try {
+    const blob = new Blob([json], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'tabdeal-learning-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toast('پشتیبان کامل یادگیری + AI دانلود شد', 'ok');
+  } catch (e) { console.log('BACKUP', payload); }
+  return payload;
+}
+
+export function importLearningBackup(obj) {
+  if (!obj || typeof obj !== 'object') { toast('فایل نامعتبر', 'err'); return { ok: false }; }
+  try {
+    if (obj.learning) localStorage.setItem('tabdeal_learning_log_v2', JSON.stringify(obj.learning));
+    if (obj.forward) { Advanced.forward = obj.forward; localStorage.setItem('tabdeal_forward_test_v1', JSON.stringify(obj.forward)); }
+    if (obj.metaModel) { Advanced.metaModel = obj.metaModel; localStorage.setItem('tabdeal_meta_model_v1', JSON.stringify(obj.metaModel)); }
+    if (obj.missed) saveMissed(obj.missed);
+    if (obj.weights) { Object.assign(Precision.weights, obj.weights); localStorage.setItem('tabdeal_signal_weights_v1', JSON.stringify(obj.weights)); }
+    if (obj.weekly) localStorage.setItem(WEEK_KEY, JSON.stringify(obj.weekly));
+    if (obj.aiBrain) Object.assign(AIOps.brain, obj.aiBrain);
+    if (obj.aiHistory) AIOps.history = obj.aiHistory;
+    saveBrain();
+    toast('یادگیری + AI بازیابی شد', 'ok');
+    updateAIOpsUI();
+    return { ok: true };
+  } catch (e) { toast('خطا: ' + e.message, 'err'); return { ok: false }; }
+}
+
+export function importLearningFromFile(file) {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try { resolve(importLearningBackup(JSON.parse(reader.result))); }
+      catch (e) { toast('JSON نامعتبر', 'err'); resolve({ ok: false }); }
+    };
+    reader.readAsText(file);
+  });
+}
+
+export function updateAIOpsUI() {
+  if (typeof document === 'undefined') return;
+  try { const d = document.getElementById('aiOpsBadge'); if (d) d.remove(); } catch (e) {}
+  try {
+    const v = AIOps.lastVote;
+    const btn = document.getElementById('btnAIOps');
+    if (btn && v) {
+      const sc = Math.round(v.score || 0);
+      btn.title = (v.action === 'APPROVE' ? 'AI GO ' : 'AI ') + sc;
+    }
+  } catch (e2) {}
+  const body = document.getElementById('aiOpsPanelBody');
+  if (body) body.innerHTML = renderAIOpsHTML();
+}
+
+function renderAIOpsHTML() {
+  const ctx = buildFullContext();
+  const wr = ctx.winrate != null ? (ctx.winrate * 100).toFixed(1) + '%' : '—';
+  const v = AIOps.lastVote;
+  const ai = AIOps.lastAI || (AIOps.lastWeekly && AIOps.lastWeekly.ai);
+  const miss = loadMissed().slice(0, 6);
+  return `
+  <div style="direction:rtl;font-size:13px;line-height:1.55">
+    <h3 style="margin:0 0 8px">🤖 مغز AI کامل</h3>
+    <div>وضعیت: <b>${AIOps.running ? 'فعال' : 'خاموش'}</b> · model-server: <b>${AIOps.modelOnline ? 'ON' : 'OFF'}</b> · منبع: <b>${(ai && ai.source) || '—'}</b></div>
+    <div style="margin:8px 0;padding:10px;background:#1e2430;border-radius:10px;border:1px solid #333">
+      <b>رأی فعلی AI</b><br/>
+      ${v ? (v.action + ' · امتیاز ' + v.score + ' · ' + (v.side || '') + '<br/><span style="opacity:.85;font-size:11px">' + (v.reasons || []).join(', ') + '</span>') : 'هنوز رأی داده نشده'}
+    </div>
+    <div style="margin:8px 0;padding:10px;background:#1e2430;border-radius:10px;border:1px solid #333">
+      <b>آمار مغز</b> · بررسی: ${AIOps.brain.reviews} · تأیید: ${AIOps.brain.approves} · رد: ${AIOps.brain.rejects} · نگه: ${AIOps.brain.holds} · میانگین: ${AIOps.brain.avgScore ? AIOps.brain.avgScore.toFixed(1) : '—'}
+    </div>
+    <div style="margin:8px 0;padding:10px;background:#1e2430;border-radius:10px;border:1px solid #333">
+      <b>گزارش هفتگی</b><br/>
+      معاملات ${ctx.trades} · WR <b>${wr}</b> · STRONG ${ctx.strongSignals} · Metaرد ${ctx.metaRejects} · از‌دست‌رفته ${ctx.missed}<br/>
+      PnL ${Number(ctx.pnl || 0).toFixed(4)} · رژیم ${ctx.regimeDominant} · MTF ${(AIOps.mtf && AIOps.mtf.aligned) || '—'}
+      ${ai ? '<br/><span style="color:#8cf">🤖 ' + (ai.summary || '') + '</span>' : ''}
+      ${ai && ai.tips ? '<ul style="margin:6px 0 0;padding-right:18px">' + ai.tips.map(x => '<li>' + x + '</li>').join('') + '</ul>' : ''}
+    </div>
+    <div style="margin:8px 0;padding:10px;background:#1e2430;border-radius:10px;border:1px solid #333">
+      <b>MTF 15m + 1h</b>: <b>${(AIOps.mtf && AIOps.mtf.aligned) || '—'}</b><br/>
+      15m: ${(AIOps.mtf && AIOps.mtf.tf15 && AIOps.mtf.tf15.decision) || '—'} · 1h: ${(AIOps.mtf && AIOps.mtf.tf1h && AIOps.mtf.tf1h.decision) || '—'}
+    </div>
+    <div style="margin:8px 0;padding:10px;background:#1e2430;border-radius:10px;border:1px solid #333">
+      <b>TP/SL اجباری</b>: ${S.forcedTPSL ? ('TP ' + Number(S.forcedTPSL.tp).toFixed(2) + ' / SL ' + Number(S.forcedTPSL.sl).toFixed(2) + ' · RR ' + (S.forcedTPSL.rr || '')) : '—'}
+    </div>
+    <div style="margin:8px 0;padding:10px;background:#1e2430;border-radius:10px;border:1px solid #333;max-height:110px;overflow:auto">
+      <b>سیگنال بدون معامله</b>
+      ${miss.map(m => '<div style="font-size:11px;opacity:.9">' + new Date(m.ts).toLocaleString() + ' · ' + (m.state || m.side) + ' · ' + (m.reason || '') + '</div>').join('') || '<div>—</div>'}
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:12px">
+      <button class="btn" onclick="connectAI()">اتصال / وضعیت AI</button>
+      <button class="btn" onclick="aiReviewCurrent().then(updateAIOpsUI)">بازبینی الان</button>
+      <button class="btn" onclick="generateWeeklyReport(true)">گزارش هفتگی کامل</button>
+      <button class="btn" onclick="checkMTFAlignment().then(updateAIOpsUI)">چک MTF</button>
+      <button class="btn" onclick="trainMetaFromOutcomes()">آموزش Meta</button>
+      <button class="btn" onclick="exportLearningBackup()">Export کامل</button>
+      <label class="btn" style="cursor:pointer">Import<input type="file" accept="application/json,.json" style="display:none" onchange="importLearningFromFile(this.files[0])"/></label>
+    </div>
+  </div>`;
+}
+
+export function openAIOpsPanel() {
+  let modal = document.getElementById('aiOpsPanelModal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'aiOpsPanelModal';
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:10001;display:flex;align-items:center;justify-content:center';
+    modal.onclick = (e) => { if (e.target === modal) modal.style.display = 'none'; };
+    modal.innerHTML = `<div style="background:#12151c;color:#eee;padding:16px 18px;border-radius:14px;max-width:600px;width:95%;max-height:88vh;overflow:auto;border:1px solid #2a3344;box-shadow:0 12px 40px rgba(0,0,0,.5)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+        <b style="font-size:15px">AI Brain · Tabdeal Pro</b>
+        <button class="btn" onclick="document.getElementById('aiOpsPanelModal').style.display='none'">بستن</button>
+      </div>
+      <div id="aiOpsPanelBody"></div>
+    </div>`;
+    document.body.appendChild(modal);
+  }
+  modal.style.display = 'flex';
+  updateAIOpsUI();
+  aiReviewCurrent().catch(() => {});
+}
+
+let _weekTimer = null, _mtfTimer = null, _reviewTimer = null;
+export function startAIOpsSchedulers() {
+  AIOps.running = true;
+  connectAI().then(() => {
+    generateWeeklyReport(false);
+    checkMTFAlignment().then(() => aiReviewCurrent()).catch(() => {});
+    updateAIOpsUI();
+  });
+  if (_weekTimer) clearInterval(_weekTimer);
+  if (_mtfTimer) clearInterval(_mtfTimer);
+  if (_reviewTimer) clearInterval(_reviewTimer);
+  _weekTimer = setInterval(() => generateWeeklyReport(false), 3 * 3600000);
+  _mtfTimer = setInterval(() => { checkMTFAlignment().then(() => updateAIOpsUI()).catch(() => {}); }, 300000);
+  _reviewTimer = setInterval(() => { if (S.candles && S.candles.length >= 60) aiReviewCurrent().catch(() => {}); }, 180000);
+  console.log('[AI] brain schedulers started (v3)');
+  setTimeout(function () {
+    try {
+      if (typeof connectAI === 'function') {
+        connectAI().then(function (ok) { console.log('[AI] auto connect', ok ? 'ok' : 'partial/offline'); }).catch(function (e) { console.warn('[AI] auto connect', e); });
+      }
+    } catch (e) {}
+  }, 5000);
+}
+
+if (typeof window !== 'undefined') {
+  window.AIOps = AIOps;
+  window.connectAI = connectAI;
+  window.askAI = askAI;
+  window.aiVoteOnSetup = aiVoteOnSetup;
+  window.aiReviewCurrent = aiReviewCurrent;
+  window.aiGateSignal = aiGateSignal;
+  window.generateWeeklyReport = generateWeeklyReport;
+  window.applyMandatoryTPSL = applyMandatoryTPSL;
+  window.onDelayedEntryReady = onDelayedEntryReady;
+  window.checkMTFAlignment = checkMTFAlignment;
+  window.mtfAllowsStrong = mtfAllowsStrong;
+  window.logMissedSignal = logMissedSignal;
+  window.getMissedSignals = getMissedSignals;
+  window.exportLearningBackup = exportLearningBackup;
+  window.importLearningBackup = importLearningBackup;
+  window.importLearningFromFile = importLearningFromFile;
+  window.openAIOpsPanel = openAIOpsPanel;
+  window.updateAIOpsUI = updateAIOpsUI;
+  window.startAIOpsSchedulers = startAIOpsSchedulers;
+  window.buildFullContext = buildFullContext;
+  window.buildWeeklyContext = buildFullContext;
+}
+
+export default {
+  AIOps, connectAI, askAI, aiVoteOnSetup, aiReviewCurrent, aiGateSignal,
+  generateWeeklyReport, applyMandatoryTPSL, onDelayedEntryReady,
+  checkMTFAlignment, mtfAllowsStrong, logMissedSignal,
+  exportLearningBackup, importLearningBackup, openAIOpsPanel, startAIOpsSchedulers
+};
+
+
+
+================================================================================
+FILE: js\lab\lab-chart.js
+SIZE: 205
+SHA256: 23E4FBBC0ADF71B3B7146A8E0CE196AEFD9BB50A203CBC48B606399565C1F3AA
+================================================================================
+/**
+ * js/lab/lab-chart.js
+ * Tabdeal Pro Terminal
+ * 
+ * ⚠️ این فایل خالی است — محتوا را از نسخه monolithic منتقل کن.
+ */
+
+// TODO: پیاده‌سازی
+
+
+
+
+================================================================================
+FILE: js\lab\lab-core.js
+SIZE: 122067
+SHA256: C599F38BD0ACD53437063A80649F4DAF9FF8FD227CEDC9B7F21C0D5B21BD1FA3
+================================================================================
+/**
+ * js/lab/lab-core.js
+ * Tabdeal Pro Terminal — آزمایشگاه پیش‌بینی چند-موتوره
+ * 🔧 نسخه نهایی: hang-proof + chart-safe + Range Hunter + VETO در همه TFها + Speed Optimized
+ */
+
+import { S } from '../core/state.js';
+import { fmt, toast } from '../core/utils.js';
+import { TF_SEC } from '../config/constants.js';
+import { newEngines } from './lab-engines.js';
+import {
+  enginesV6, engPatternSim, engCVD, engVWAP, engSRLevels, engMTF, engWhale,
+  engBollinger, engFibonacci
+} from './lab-engines-v6.js';
+import {
+  computeEngineWeights,
+  buildConfidenceBands,
+  refineForecastRealistic,
+  buildSignalSummary
+} from './lab-forecast-v6.js';
+import { buildAdvancedTA2 } from '../chart/advanced-ta2.js';
+import { runWalkForward, WF_STATE } from './lab-walkforward.js';
+import { engBookt, booktDecide, booktToLabSignal } from './bookt-engine.js';
+import { finalizePrecisionSignal, Precision } from './lab-precision.js';
+
+import { computeMicroFeatures } from './eng-microstructure.js';
+import { engKronos } from './kronos-engine.js';
+import { engLiquidation } from './liquidation-engine.js';
+import { engLSTM } from './lstm-engine.js';
+
+import { fetchAdvancedMetrics, applyVetoRules } from './advanced-veto-engine.js';
+import { fetchFundamentalData, applyFundamentalVeto } from './fundamental-veto-engine.js';
+import { fetchBayesianRegime, applyBayesianVeto } from './bayesian-veto-engine.js';
+import { fetchRLDecision, applyRLVeto } from './rl-veto-engine.js';
+import { VETO_SWITCHES } from './veto-switches.js';
+import { analyzeLocalMarket } from './local-intelligence.js?v=1204-local';
+import { runMetaEnsemble, onlineUpdate, getMetaStatus, MetaEnsemble, ingestWalkForwardOOS } from './meta-ensemble.js';
+// predCal از تستر روی Meta اعمال می‌شود (داخل meta-ensemble)
+import { StrictQuality, setStrictQuality, toggleStrictQuality, isStrictOn, applyStrictFilter, initStrictQualityUI } from './strict-quality.js';
+import { applySignalDiscipline } from './signal-discipline.js';
+
+// brain-bridge اختیاری — اگر فایل 404 باشد Lab نمی‌شکند
+let fetchBrainSignal = async () => ({ ok: false, error: 'brain-bridge missing' });
+let fetchBrainAnalyze = async () => ({ ok: false, error: 'brain-bridge missing' });
+let brainHealth = async () => false;
+import('./brain-bridge.js').then(bb => {
+  if (bb.fetchBrainSignal) fetchBrainSignal = bb.fetchBrainSignal;
+  if (bb.fetchBrainAnalyze) fetchBrainAnalyze = bb.fetchBrainAnalyze;
+  if (bb.brainHealth) brainHealth = bb.brainHealth;
+  if (typeof window !== 'undefined') {
+    window.fetchBrainSignal = fetchBrainSignal;
+    window.fetchBrainAnalyze = fetchBrainAnalyze;
+    window.brainHealth = brainHealth;
+  }
+  console.log('[LAB] brain-bridge loaded');
+}).catch(e => {
+  console.warn('[LAB] brain-bridge.js پیدا نشد (اختیاری) —', (e && e.message) || e);
+});
+
+
+// ═══════════════════════════════════════════
+// ─── State ───
+// ═══════════════════════════════════════════
+const LAB = {
+  cfg: { minAgree: 0.46, minProb: 0.49, horizon: 10, version: 'lab-web-7.9-fast-open' },
+  chart: null, series: null, predSeries: null, predLine: null,
+  bandUpper: null, bandLower: null, vline: null, qualityLine: null,
+  lastResult: null, forceSym: null, engineWeights: {},
+  stickyDir: 0, stickyLabel: 'neutral', stickySince: 0,
+  stickyTf: null, stickyVotes: 0, stickySymbol: null, lastLockTf: null,
+  _lastSoundTime: 0,
+  _btScheduler: null,
+  _btLastRun: 0,
+  lastConfEma: null,
+  lastRunTs: 0,
+  lastStableState: null,
+  lastStableTs: 0,
+  fastOpen: false
+};
+
+if (typeof window !== 'undefined') {
+  window.__labChartActive = false;
+  window.__labChartDisposing = false;
+}
+
+const BT_TFS = ['5m', '15m', '30m', '1h', '4h'];
+
+// 🆕 کاهش آستانه‌ها برای 15m و 1h
+const TF_MIN_ACC = {
+  '1m': 0.43, '3m': 0.43, '5m': 0.44,
+  '15m': 0.44, '30m': 0.45, '1h': 0.44, 
+  '4h': 0.46, '1d': 0.47
+};
+
+// کش کردن نتایج WF
+const WF_CACHE = { data: {}, ttl: 300000 }; // 5min · دقت یکسان تا داده عوض نشود
+function wfCacheGet(key) {
+  const e = WF_CACHE.data[key];
+  if (!e || Date.now() - e.ts > WF_CACHE.ttl) return null;
+  return e.value;
+}
+function wfCacheSet(key, value) {
+  WF_CACHE.data[key] = { value, ts: Date.now() };
+}
+
+// ═══════════════════════════════════════════
+// ─── helpers ───
+// ═══════════════════════════════════════════
+function labSMA(arr, n) {
+  const o = [];
+  for (let i = 0; i < arr.length; i++) {
+    if (i < n - 1) { o.push(null); continue; }
+    let s = 0;
+    for (let j = i - n + 1; j <= i; j++) s += arr[j];
+    o.push(s / n);
+  }
+  return o;
+}
+
+function labEMA(arr, n) {
+  const o = [];
+  const k = 2 / (n + 1);
+  let e = null;
+  for (let i = 0; i < arr.length; i++) {
+    if (e === null) {
+      if (i < n - 1) { o.push(null); continue; }
+      let s = 0;
+      for (let j = i - n + 1; j <= i; j++) s += arr[j];
+      e = s / n;
+    } else e = arr[i] * k + e * (1 - k);
+    o.push(e);
+  }
+  return o;
+}
+
+function labRSI(closes, n) {
+  const o = new Array(closes.length).fill(null);
+  let ag = 0, al = 0;
+  for (let i = 1; i < closes.length; i++) {
+    const ch = closes[i] - closes[i - 1];
+    const g = ch > 0 ? ch : 0;
+    const l = ch < 0 ? -ch : 0;
+    if (i < n) { ag += g; al += l; continue; }
+    if (i === n) { ag /= n; al /= n; }
+    else { ag = (ag * (n - 1) + g) / n; al = (al * (n - 1) + l) / n; }
+    const rs = al === 0 ? 100 : ag / al;
+    o[i] = 100 - 100 / (1 + rs);
+  }
+  return o;
+}
+
+function labATR(data, period) {
+  const out = [], trs = [];
+  for (let i = 0; i < data.length; i++) {
+    if (i === 0) { trs.push(data[i].high - data[i].low); continue; }
+    const tr = Math.max(
+      data[i].high - data[i].low,
+      Math.abs(data[i].high - data[i - 1].close),
+      Math.abs(data[i].low - data[i - 1].close)
+    );
+    trs.push(tr);
+  }
+  for (let i = 0; i < data.length; i++) {
+    if (i < period - 1) continue;
+    let s = 0;
+    for (let j = i - period + 1; j <= i; j++) s += trs[j];
+    out.push({ time: data[i].time, value: s / period });
+  }
+  return out;
+}
+
+function labMACD(data) {
+  const closes = data.map(c => c.close);
+  const e12 = labEMA(closes, 12);
+  const e26 = labEMA(closes, 26);
+  const line = [];
+  for (let i = 0; i < closes.length; i++) {
+    if (e12[i] != null && e26[i] != null) line.push({ i, value: e12[i] - e26[i] });
+  }
+  const sig = [];
+  const k = 2 / 10;
+  let prev = null;
+  for (let i = 0; i < line.length; i++) {
+    if (i < 8) { sig.push(null); continue; }
+    if (prev === null) {
+      let s = 0;
+      for (let j = i - 8; j <= i; j++) s += line[j].value;
+      prev = s / 9;
+    } else prev = line[i].value * k + prev * (1 - k);
+    sig.push(prev);
+  }
+  return { line, signal: sig };
+}
+
+// ═══════════════════════════════════════════
+// صدای دینگ
+// ═══════════════════════════════════════════
+function playNotificationSound() {
+  try {
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) return;
+    const ctx = new AudioContext();
+    const playTone = (freq, startTime, duration) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0, startTime);
+      gain.gain.linearRampToValueAtTime(0.3, startTime + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.001, startTime + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(startTime);
+      osc.stop(startTime + duration);
+    };
+    const now = ctx.currentTime;
+    playTone(880, now, 0.15);
+    playTone(1320, now + 0.1, 0.3);
+    setTimeout(() => ctx.close(), 1000);
+  } catch (e) {}
+}
+
+// ═══════════════════════════════════════════
+// ─── engTechnical ───
+// ═══════════════════════════════════════════
+function engTechnical(data) {
+  if (!data || data.length < 60) {
+    return { name: 'تکنیکال', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی' };
+  }
+  const closes = data.map(c => c.close);
+  const i = closes.length - 1;
+  const e8  = labEMA(closes, 8);
+  const e21 = labEMA(closes, 21);
+  const e50 = labEMA(closes, 50);
+  const r = labRSI(closes, 14);
+  const macd = labMACD(data);
+  let score = 0, wSum = 0;
+  const add = (v, w) => { score += v * w; wSum += w; };
+  if (e8[i] != null && e21[i] != null) add(e8[i] > e21[i] ? 1 : -1, 1.4);
+  if (e21[i] != null && e50[i] != null) add(e21[i] > e50[i] ? 1 : -1, 1.2);
+  if (e21[i] != null) add(closes[i] > e21[i] ? 1 : -1, 1.1);
+  if (r[i] != null) {
+    const rsiScore = r[i] > 70 ? -0.6 : r[i] < 30 ? 0.6
+      : r[i] > 55 ? (r[i] - 55) / 15 : r[i] < 45 ? (r[i] - 45) / 15 : 0;
+    add(Math.max(-1, Math.min(1, rsiScore)), 1.0);
+  }
+  if (macd.line.length >= 2 && macd.signal.length >= 2) {
+    const li = macd.line.length - 1;
+    const a = macd.line[li].value;
+    const b = macd.signal[li];
+    const aPrev = macd.line[li - 1].value;
+    const bPrev = macd.signal[li - 1];
+    if (b != null && bPrev != null) {
+      add(a > b ? 1 : -1, 1.2);
+      const hist = a - b;
+      const histPrev = aPrev - bPrev;
+      add(hist > histPrev ? 0.6 : -0.6, 0.8);
+    }
+  }
+  const win = Math.min(20, i);
+  let sx = 0, sy = 0, sxy = 0, sx2 = 0;
+  for (let k = 0; k < win; k++) {
+    sx += k; sy += closes[i - win + 1 + k];
+    sxy += k * closes[i - win + 1 + k]; sx2 += k * k;
+  }
+  const den = win * sx2 - sx * sx || 1;
+  const slopePct = ((win * sxy - sx * sy) / den) / (closes[i] || 1);
+  add(slopePct > 0.00015 ? 1 : slopePct < -0.00015 ? -1 : slopePct / 0.00015, 1.0);
+  const dir = wSum ? Math.max(-1, Math.min(1, score / wSum)) : 0;
+  const prob = Math.max(0.35, Math.min(0.78, 0.5 + dir * 0.35));
+  return {
+    name: 'تکنیکال', valid: true, dir, prob,
+    detail: 'EMA8/21/50 · RSI=' + (r[i] != null ? r[i].toFixed(0) : '—') +
+            ' · slope=' + (slopePct * 100).toFixed(3) + '%'
+  };
+}
+
+// ═══════════════════════════════════════════
+// ─── engStructure ───
+// ═══════════════════════════════════════════
+function engStructure(data) {
+  if (!data || data.length < 40) {
+    return { name: 'ساختار بازار', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی' };
+  }
+  const n = data.length;
+  const swing = 3;
+  const swingH = [], swingL = [];
+  for (let i = swing; i < n - 1; i++) {
+    let isH = true, isL = true;
+    for (let j = i - swing; j <= Math.min(n - 1, i + swing); j++) {
+      if (j === i) continue;
+      if (data[j].high >= data[i].high) isH = false;
+      if (data[j].low <= data[i].low) isL = false;
+    }
+    if (i >= n - swing) {
+      isH = true; isL = true;
+      for (let j = i - swing; j < i; j++) {
+        if (data[j].high >= data[i].high) isH = false;
+        if (data[j].low <= data[i].low) isL = false;
+      }
+    }
+    if (isH) swingH.push({ i, price: data[i].high });
+    if (isL) swingL.push({ i, price: data[i].low });
+  }
+  const price = data[n - 1].close;
+  let dir = 0, detail = 'خنثی', conf = 0.5;
+  const h1 = swingH.length >= 1 ? swingH[swingH.length - 1] : null;
+  const h2 = swingH.length >= 2 ? swingH[swingH.length - 2] : null;
+  const l1 = swingL.length >= 1 ? swingL[swingL.length - 1] : null;
+  const l2 = swingL.length >= 2 ? swingL[swingL.length - 2] : null;
+  const isHH = h1 && h2 && h1.price > h2.price;
+  const isHL = l1 && l2 && l1.price > l2.price;
+  const isLH = h1 && h2 && h1.price < h2.price;
+  const isLL = l1 && l2 && l1.price < l2.price;
+  if (isHH && isHL) { dir = 0.65; detail = 'HH+HL (روند صعودی)'; conf = 0.75; }
+  else if (isLH && isLL) { dir = -0.65; detail = 'LH+LL (روند نزولی)'; conf = 0.75; }
+  else if (isHH) { dir = 0.35; detail = 'HH'; conf = 0.55; }
+  else if (isLL) { dir = -0.35; detail = 'LL'; conf = 0.55; }
+  else if (isHL) { dir = 0.25; detail = 'HL'; conf = 0.5; }
+  else if (isLH) { dir = -0.25; detail = 'LH'; conf = 0.5; }
+  if (h1 && price > h1.price * 1.0005) { dir = Math.max(dir, 0.8); detail = 'BOS صعودی'; conf = 0.85; }
+  else if (l1 && price < l1.price * 0.9995) { dir = Math.min(dir, -0.8); detail = 'BOS نزولی'; conf = 0.85; }
+  if (isHH && isHL && h1 && l1) {
+    const range = h1.price - l1.price;
+    const posInRange = (price - l1.price) / (range || 1e-9);
+    if (posInRange > 0.382 && posInRange < 0.618) {
+      dir = Math.max(dir, 0.55);
+      detail = 'Pullback صعودی · pos=' + (posInRange * 100).toFixed(0) + '%';
+      conf = 0.70;
+    }
+  } else if (isLH && isLL && h1 && l1) {
+    const range = h1.price - l1.price;
+    const posInRange = (price - l1.price) / (range || 1e-9);
+    if (posInRange > 0.382 && posInRange < 0.618) {
+      dir = Math.min(dir, -0.55);
+      detail = 'Pullback نزولی · pos=' + (posInRange * 100).toFixed(0) + '%';
+      conf = 0.70;
+    }
+  }
+  const m20 = data.slice(-20);
+  const upBars = m20.filter((c, idx) => idx && c.close > m20[idx - 1].close).length;
+  dir += ((upBars / Math.max(1, m20.length - 1)) - 0.5) * 0.4;
+  dir = Math.max(-1, Math.min(1, dir * conf + dir * (1 - conf) * 0.5));
+  dir = Math.max(-1, Math.min(1, dir));
+  return {
+    name: 'ساختار بازار', valid: true, dir,
+    prob: Math.max(0.35, Math.min(0.78, 0.5 + dir * 0.32)), detail
+  };
+}
+
+// ═══════════════════════════════════════════
+// ─── engVolume ───
+// ═══════════════════════════════════════════
+function engVolume(data) {
+  if (!data || data.length < 25) {
+    return { name: 'حجم', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی' };
+  }
+  const hasVol = data.slice(-20).some(c => (c.volume || 0) > 0);
+  if (!hasVol) {
+    return { name: 'حجم', valid: false, dir: 0, prob: 0.5, detail: 'حجم موجود نیست' };
+  }
+  const recent = data.slice(-10);
+  const prev = data.slice(-20, -10);
+  const rV = recent.reduce((s, c) => s + (c.volume || 0), 0) / 10;
+  const pV = prev.reduce((s, c) => s + (c.volume || 0), 0) / 10 || 1e-9;
+  const ratio = rV / pV;
+  let signed = 0, signedPrev = 0;
+  for (let i = data.length - 10; i < data.length; i++) {
+    const d = data[i].close - data[i].open;
+    signed += (d >= 0 ? 1 : -1) * (data[i].volume || 0);
+  }
+  for (let i = data.length - 20; i < data.length - 10; i++) {
+    const d = data[i].close - data[i].open;
+    signedPrev += (d >= 0 ? 1 : -1) * (data[i].volume || 0);
+  }
+  const signedDelta = signed - signedPrev;
+  const priceUp = recent[recent.length - 1].close > recent[0].close;
+  let dir = 0, detail = 'حجم عادی';
+  if (ratio > 1.35 && priceUp && signed > 0) { dir = 0.75; detail = 'حجم↑ + خرید'; }
+  else if (ratio > 1.35 && !priceUp && signed < 0) { dir = -0.75; detail = 'حجم↑ + فروش'; }
+  else if (ratio > 1.35 && priceUp && signed < 0) { dir = -0.35; detail = 'حجم↑ واگرایی نزولی'; }
+  else if (ratio > 1.35 && !priceUp && signed > 0) { dir = 0.35; detail = 'حجم↑ واگرایی صعودی'; }
+  else if (ratio < 0.7) { dir = 0; detail = 'حجم پایین'; }
+  else {
+    dir = signedDelta > 0 ? 0.2 : signedDelta < 0 ? -0.2 : (priceUp ? 0.1 : -0.1);
+    detail = 'حجم نرمال · Δsig=' + (signedDelta > 0 ? '+' : '') + Math.round(signedDelta);
+  }
+  return {
+    name: 'حجم', valid: true,
+    dir: Math.max(-1, Math.min(1, dir)),
+    prob: Math.max(0.35, Math.min(0.75, 0.5 + dir * 0.3)),
+    detail: detail + ' · vol×' + ratio.toFixed(2)
+  };
+}
+
+// ═══════════════════════════════════════════
+// ─── engRegime ───
+// ═══════════════════════════════════════════
+function engRegime(data) {
+  if (!data || data.length < 50) {
+    return { name: 'رژیم نوسان', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی' };
+  }
+  const atrArr = labATR(data, 14);
+  const lastA = atrArr.length ? atrArr[atrArr.length - 1].value : 0;
+  const avgA = atrArr.slice(-30).reduce((s, x) => s + x.value, 0) / Math.min(30, atrArr.length) || 1e-9;
+  const atrRatio = lastA / avgA;
+  const period = 14;
+  let smoothTR = 0, smoothPlus = 0, smoothMinus = 0;
+  const dxArr = [];
+  for (let i = 1; i < data.length; i++) {
+    const tr = Math.max(
+      data[i].high - data[i].low,
+      Math.abs(data[i].high - data[i - 1].close),
+      Math.abs(data[i].low - data[i - 1].close)
+    );
+    const upMove = data[i].high - data[i - 1].high;
+    const dnMove = data[i - 1].low - data[i].low;
+    const plusDM = (upMove > dnMove && upMove > 0) ? upMove : 0;
+    const minusDM = (dnMove > upMove && dnMove > 0) ? dnMove : 0;
+    if (i <= period) {
+      smoothTR += tr; smoothPlus += plusDM; smoothMinus += minusDM;
+      if (i === period) {
+        const pdi = smoothTR ? (100 * smoothPlus / smoothTR) : 0;
+        const mdi = smoothTR ? (100 * smoothMinus / smoothTR) : 0;
+        const sum = pdi + mdi;
+        dxArr.push(sum ? 100 * Math.abs(pdi - mdi) / sum : 0);
+      }
+    } else {
+      smoothTR = smoothTR - smoothTR / period + tr;
+      smoothPlus = smoothPlus - smoothPlus / period + plusDM;
+      smoothMinus = smoothMinus - smoothMinus / period + minusDM;
+      const pdi = smoothTR ? (100 * smoothPlus / smoothTR) : 0;
+      const mdi = smoothTR ? (100 * smoothMinus / smoothTR) : 0;
+      const sum = pdi + mdi;
+      dxArr.push(sum ? 100 * Math.abs(pdi - mdi) / sum : 0);
+    }
+  }
+  let adx = 0;
+  if (dxArr.length >= period) {
+    const slice = dxArr.slice(-period);
+    adx = slice.reduce((a, b) => a + b, 0) / period;
+  } else if (dxArr.length) adx = dxArr.reduce((a, b) => a + b, 0) / dxArr.length;
+  const closes = data.map(c => c.close);
+  const e20 = labEMA(closes, 20);
+  const i = closes.length - 1;
+  const trend = (e20[i] != null && closes[i] > e20[i]) ? 1 : -1;
+  const mom = i >= 10 ? (closes[i] - closes[i - 10]) / closes[i - 10] : 0;
+  let regime = 'عادی';
+  let dir = trend * Math.min(1, adx / 40) * 0.55;
+  if (adx >= 25) {
+    regime = 'رونددار';
+    dir = trend * (0.4 + Math.min(0.45, (adx - 25) / 50));
+  } else if (adx < 18) {
+    regime = 'رنج';
+    dir *= 0.35;
+  }
+  if (atrRatio > 1.6) { regime += ' · نوسان↑'; dir *= 0.7; }
+  else if (atrRatio < 0.65) { regime += ' · نوسان↓'; dir *= 1.15; }
+  if (Math.abs(mom) > 0.025) regime += ' · شوک';
+  dir = Math.max(-1, Math.min(1, dir));
+  return {
+    name: 'رژیم نوسان', valid: true, dir,
+    prob: Math.max(0.35, Math.min(0.75, 0.5 + dir * 0.28)),
+    detail: regime + ' · ADX=' + adx.toFixed(1) + ' · ATR×' + atrRatio.toFixed(2)
+  };
+}
+
+// ═══════════════════════════════════════════
+// ─── engStatistical ───
+// ═══════════════════════════════════════════
+function engStatistical(data) {
+  if (!data || data.length < 80) {
+    return { name: 'آمار / ML', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی' };
+  }
+  const closes = data.map(c => c.close);
+  const i = closes.length - 1;
+  const n = closes.length;
+  const e10 = labEMA(closes, 10);
+  const e30 = labEMA(closes, 30);
+  const r = labRSI(closes, 14);
+  const atrArr = labATR(data, 14);
+  const lastA = atrArr.length ? atrArr[atrArr.length - 1].value : closes[i] * 0.01;
+  const ret = (k) => (closes[i] - closes[i - k]) / (closes[i - k] || 1);
+  const ret1 = ret(1), ret3 = ret(3), ret5 = ret(5), ret10 = ret(10);
+  const rets = [];
+  for (let k = 1; k < Math.min(60, n); k++) {
+    rets.push((closes[n - k] - closes[n - k - 1]) / (closes[n - k - 1] || 1));
+  }
+  const meanR = rets.reduce((a, b) => a + b, 0) / (rets.length || 1);
+  const stdR = Math.sqrt(rets.reduce((s, x) => s + (x - meanR) ** 2, 0) / (rets.length || 1)) || 1e-9;
+  const z1  = (ret1 - meanR) / stdR;
+  const z3  = (ret3 / 3 - meanR) / stdR;
+  const z5  = (ret5 / 5 - meanR) / stdR;
+  const z10 = (ret10 / 10 - meanR) / stdR;
+  const maSpread = ((e10[i] || closes[i]) - (e30[i] || closes[i])) / (closes[i] || 1);
+  const rsiN = ((r[i] || 50) - 50) / 50;
+  const atrN = lastA / (closes[i] || 1);
+  const vols = data.slice(-10).map(c => c.volume || 0);
+  const volPrev = data.slice(-20, -10).map(c => c.volume || 0);
+  const vR = (vols.reduce((a, b) => a + b, 0) / 10) /
+             ((volPrev.reduce((a, b) => a + b, 0) / 10) || 1);
+  const volN = Math.log(Math.max(0.25, Math.min(4, vR)));
+  const z = 0.9 * Math.max(-3, Math.min(3, z1))
+          + 0.7 * Math.max(-3, Math.min(3, z3))
+          + 0.5 * Math.max(-3, Math.min(3, z5))
+          + 0.35 * Math.max(-3, Math.min(3, z10))
+          + 1.1 * rsiN
+          + 1.4 * (maSpread / (stdR * 5 + 1e-9))
+          + 0.4 * volN
+          - 0.3 * (atrN / 0.02);
+  let prob = 1 / (1 + Math.exp(-Math.max(-5, Math.min(5, z * 1.1))));
+  let dir = Math.max(-0.9, Math.min(0.9, (prob - 0.5) * 2));
+  prob = Math.max(0.38, Math.min(0.75, prob));
+  return {
+    name: 'آمار / ML', valid: true, dir, prob,
+    detail: 'z=' + z.toFixed(2) + ' · RSI=' + (r[i] != null ? r[i].toFixed(0) : '—')
+  };
+}
+
+// ═══════════════════════════════════════════
+// ─── Forecast helpers ───
+// ═══════════════════════════════════════════
+function blendForecasts(a, b, strength) {
+  if (!a || !a.length) return b || [];
+  if (!b || !b.length) return a;
+  const n = Math.min(a.length, b.length);
+  const wPat = 0.45 + 0.25 * Math.min(1, strength || 0);
+  const wCnd = 1 - wPat;
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const o = a[i].open * wPat + b[i].open * wCnd;
+    const c = a[i].close * wPat + b[i].close * wCnd;
+    const h = Math.max(a[i].high, b[i].high, o, c);
+    const l = Math.min(a[i].low, b[i].low, o, c);
+    out.push({
+      time: a[i].time || b[i].time,
+      open: +o.toFixed(8), high: +h.toFixed(8),
+      low: +l.toFixed(8), close: +c.toFixed(8)
+    });
+  }
+  return out;
+}
+
+function engCandleForecast(data, horizon, align) {
+  horizon = horizon || 8;
+  if (!data || data.length < 80) {
+    return { name: 'پیش‌بینی کندل', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی' };
+  }
+  const last = data[data.length - 1];
+  const n = data.length;
+  const closes = data.map(c => c.close);
+
+  // ── جهت از slope + forceDir ──
+  const win = Math.min(24, n);
+  const s = closes.slice(-win);
+  let sx = 0, sy = 0, sxy = 0, sx2 = 0;
+  for (let i = 0; i < win; i++) { sx += i; sy += s[i]; sxy += i * s[i]; sx2 += i * i; }
+  const den = win * sx2 - sx * sx || 1;
+  const slopePct = ((win * sxy - sx * sy) / den) / last.close;
+  let dirScore = Math.max(-1, Math.min(1, slopePct / 0.0015));
+  if (align && align.forceDir != null && Math.abs(Number(align.forceDir)) > 0.05) {
+    const fd = Number(align.forceDir);
+    dirScore = Math.max(-1, Math.min(1, fd * 0.72 + dirScore * 0.28));
+  }
+  // ── Order Flow features (S.ofFeatures) → بایاس جهت و شدت پیش‌بینی ──
+  let ofNote = '';
+  try {
+    const of = (align && align.ofFeatures) || (typeof S !== 'undefined' && S.ofFeatures) ||
+      (typeof window !== 'undefined' && window.S && window.S.ofFeatures) || null;
+    if (of && typeof of === 'object') {
+      let ofBias = 0;
+      if (typeof of.ofBias === 'number') ofBias = of.ofBias;
+      else {
+        const dm = Number(of.deltaMom || 0);
+        const cm = Number(of.cvdMom || 0);
+        ofBias = Math.max(-1, Math.min(1, dm * 0.45 + cm * 0.55));
+      }
+      if (of.ofSignal === 'BUY') ofBias = Math.max(ofBias, 0.12);
+      if (of.ofSignal === 'SELL') ofBias = Math.min(ofBias, -0.12);
+      if (of.ofSignal === 'WAIT' || of.conflict) ofBias *= 0.35;
+      // وزن ملایم تا مسیر پیش‌بینی با جریان سفارش هم‌راستا شود (نه چرخش کامل)
+      const w = Math.min(0.40, 0.18 + Math.abs(ofBias) * 0.22);
+      dirScore = Math.max(-1, Math.min(1, dirScore * (1 - w) + ofBias * w));
+      ofNote = ' · OF bias=' + ofBias.toFixed(2);
+    }
+  } catch (_of) {}
+  const strength = Math.min(1, Math.abs(dirScore));
+  const bearBias = dirScore < -0.08;
+  const bullBias = dirScore > 0.08;
+
+  // ── آمار واقعی دامنه از ۶۰ کندل اخیر ──
+  const TRs = [], bodies = [], upWs = [], dnWs = [];
+  for (let i = Math.max(1, n - 60); i < n; i++) {
+    const c = data[i];
+    const tr = Math.max(c.high - c.low, 1e-12);
+    TRs.push(tr);
+    bodies.push(Math.abs(c.close - c.open) / tr);
+    upWs.push(Math.max(0, (c.high - Math.max(c.open, c.close)) / tr));
+    dnWs.push(Math.max(0, (Math.min(c.open, c.close) - c.low) / tr));
+  }
+  TRs.sort((a, b) => a - b);
+  const pct = (arr, p) => arr[Math.max(0, Math.min(arr.length - 1, Math.floor(arr.length * p)))] || last.close * 0.005;
+  const medTR = pct(TRs, 0.50);
+  const p25TR = pct(TRs, 0.25);
+  const p75TR = pct(TRs, 0.75);
+  const avgBody = bodies.reduce((a, b) => a + b, 0) / (bodies.length || 1);
+  const avgUp = upWs.reduce((a, b) => a + b, 0) / (upWs.length || 1);
+  const avgDn = dnWs.reduce((a, b) => a + b, 0) / (dnWs.length || 1);
+  const atrArr = labATR(data, 14);
+  const lastAtr = atrArr.length ? atrArr[atrArr.length - 1].value : medTR;
+
+  // هدف قیمتی نرم: drift تدریجی هم‌جهت سیگنال (نه زیگ‌زاگ)
+  const targetMovePct = dirScore * Math.min(0.012, (lastAtr / last.close) * 2.2);
+  const st = TF_SEC[S.tf] || 900;
+  let seed = ((last.time || 1) ^ Math.floor(last.close * 100)) >>> 0;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+
+  const forecast = [];
+  let px = last.close;
+  let prevBull = last.close >= last.open;
+
+  for (let i = 1; i <= horizon; i++) {
+    const t = i / horizon;
+    // مسیر smooth به سمت هدف — نویز خیلی کم
+    const pathPx = last.close * (1 + targetMovePct * t);
+    const noise = (rnd() - 0.5) * lastAtr * 0.12 * (1 - strength * 0.5);
+    let close = pathPx + noise;
+    // step cap
+    const maxStep = lastAtr * 0.85;
+    if (Math.abs(close - px) > maxStep) {
+      close = px + Math.sign(close - px) * maxStep;
+    }
+
+    let open = px;
+    // ── اجبار جهت بدنه با سیگنال (حداقل ۷۰٪ کندل‌ها) ──
+    let wantBull = bullBias ? true : bearBias ? false : (close >= open);
+    // اجازه ۱–۲ اصلاح خلاف جهت در افق
+    if (i === 3 || i === 6) {
+      if (rnd() < 0.35) wantBull = !wantBull;
+    } else if (strength > 0.25) {
+      // جلوگیری از زیگ‌زاگ: اگر ۲ کندل قبل خلاف بود، این یکی هم‌جهت سیگنال
+      wantBull = bullBias ? true : bearBias ? false : wantBull;
+    }
+
+    // دامنه واقعی = میانه ± کمی
+    let tr = medTR * (0.82 + rnd() * 0.36);
+    if (rnd() < 0.18) tr = p25TR * (0.9 + rnd() * 0.3);
+    if (rnd() < 0.12) tr = p75TR * (0.85 + rnd() * 0.25);
+    tr = Math.max(p25TR * 0.75, Math.min(p75TR * 1.25, tr));
+
+    const bodyRatio = Math.max(0.28, Math.min(0.72, avgBody * (0.9 + rnd() * 0.25)));
+    let body = tr * bodyRatio;
+    // حداقل حرکت قابل‌رؤیت
+    body = Math.max(body, lastAtr * 0.18);
+
+    if (wantBull) close = open + body * (0.85 + rnd() * 0.3);
+    else close = open - body * (0.85 + rnd() * 0.3);
+
+    // سایه‌ها از نسبت تاریخی — کوتاه و واقعی
+    let upW = tr * Math.max(0.06, avgUp) * (0.6 + rnd() * 0.55);
+    let dnW = tr * Math.max(0.06, avgDn) * (0.6 + rnd() * 0.55);
+    if (wantBull) dnW *= 0.55 + rnd() * 0.25; // سایه پایین کوچک‌تر در صعود
+    else upW *= 0.55 + rnd() * 0.25;
+
+    let high = Math.max(open, close) + upW;
+    let low = Math.min(open, close) - dnW;
+    // clamp دامنه
+    const minR = Math.max(p25TR * 0.7, lastAtr * 0.3);
+    const maxR = Math.min(p75TR * 1.35, lastAtr * 1.9);
+    if (high - low < minR) {
+      const mid = (high + low) / 2;
+      high = mid + minR / 2; low = mid - minR / 2;
+    }
+    if (high - low > maxR) {
+      const mid = (high + low) / 2;
+      high = mid + maxR / 2; low = mid - maxR / 2;
+    }
+    high = Math.max(high, open, close);
+    low = Math.min(low, open, close);
+
+    forecast.push({
+      time: last.time + i * st,
+      open: +open.toFixed(8),
+      high: +high.toFixed(8),
+      low: +low.toFixed(8),
+      close: +close.toFixed(8)
+    });
+    px = close;
+    prevBull = wantBull;
+  }
+
+  // acc ساده
+  let hits = 0, total = 0;
+  for (let i = Math.max(40, n - 60); i < n - 1; i++) {
+    const predUp = closes[i] > closes[i - 1];
+    const actUp = closes[i + 1] > closes[i];
+    total++;
+    if (predUp === actUp) hits++;
+  }
+  const acc = total ? Math.round(hits / total * 100) : 50;
+  const prob = Math.max(0.32, Math.min(0.82, 0.5 + dirScore * 0.28 + (acc - 50) * 0.004));
+
+  return {
+    name: 'پیش‌بینی کندل',
+    valid: true,
+    dir: dirScore,
+    prob,
+    detail: 'واقعی·افق ' + horizon + ' · WF ' + acc + '%' + (ofNote || ''),
+    forecast,
+    acc
+  };
+}
+
+
+function labEnsemble(engines) {
+  const valid = engines.filter(e => e.valid);
+  if (!valid.length) {
+    return { dir: 0, prob: 0.5, agree: 0, validCount: 0, signal: 'NO_TRADE' };
+  }
+  const priors = {
+    'تکنیکال': 1.95, 'ساختار بازار': 1.80, 'حجم': 1.20, 'رژیم نوسان': 1.00,
+    'آمار / ML': 1.30, 'پیش‌بینی کندل': 1.40, 'Kalman': 1.15, 'HMM Regime': 1.10,
+    'Wavelet': 0.90, 'GA-Params': 1.05, 'CVD/Flow': 1.40, 'VWAP': 1.30,
+    'S/R Levels': 1.55, 'MTF Confluence': 1.75, 'PatternSim': 1.40,
+    'نهنگ / Whale': 1.50, 'Bookt': 2.25, 'BooktStrong': 2.45,
+    'Bollinger': 1.25, 'Fibonacci': 1.25,
+    'میکروساختار': 0.60, 'Kronos': 0.80, 'Liquidation': 0.70, 'LSTM': 0.60, 'RL': 0.45
+  };
+  const noisy = { 'میکروساختار': 1, 'Kronos': 1, 'Liquidation': 1, 'LSTM': 1, 'RL': 1 };
+
+  let coreNum = 0, coreDen = 0;
+  valid.forEach(e => {
+    if (noisy[e.name]) return;
+    const ed = Math.max(-1, Math.min(1, e.dir));
+    const w = (priors[e.name] || 1) * (0.9 + Math.min(0.4, Math.abs(ed) * 0.4));
+    coreNum += w * ed;
+    coreDen += w;
+  });
+  const coreDir = coreDen ? coreNum / coreDen : 0;
+
+  let num = 0, den = 0, bullN = 0, bearN = 0;
+  valid.forEach(e => {
+    const ed = Math.max(-1, Math.min(1, e.dir));
+    let w = priors[e.name] || 1;
+    if (LAB.engineWeights && LAB.engineWeights[e.name]) {
+      const wi = LAB.engineWeights[e.name];
+      let dyn = wi.weight || 1;
+      if (wi.samples >= 8 && wi.acc < 0.48) dyn *= 0.40;
+      else if (wi.samples >= 8 && wi.acc < 0.52) dyn *= 0.65;
+      else if (wi.samples >= 8 && wi.acc >= 0.58) dyn *= 1.30;
+      w *= dyn;
+    }
+    if (noisy[e.name] && Math.abs(coreDir) > 0.08 && (ed > 0) !== (coreDir > 0)) {
+      w *= 0.15;
+    } else if (noisy[e.name] && Math.abs(coreDir) > 0.08 && (ed > 0) === (coreDir > 0)) {
+      w *= 0.85;
+    }
+    w *= (0.85 + Math.min(0.45, Math.abs(ed) * 0.45));
+    num += w * ed;
+    den += w;
+    if (ed > 0.12) bullN++;
+    else if (ed < -0.12) bearN++;
+  });
+  let dir = den ? num / den : 0;
+  if (Math.abs(coreDir) > 0.05) {
+    dir = dir * 0.55 + coreDir * 0.45;
+  }
+  const maj = Math.max(bullN, bearN);
+  if (maj >= Math.ceil(valid.length * 0.55)) {
+    const majDir = bullN > bearN ? 1 : -1;
+    dir = dir * 0.50 + majDir * Math.min(0.50, 0.22 + 0.07 * maj) * 0.50;
+  }
+  const agree = valid.filter(e => {
+    if (Math.abs(e.dir) < 0.1) return true;
+    return (e.dir > 0) === (dir > 0);
+  }).length / valid.length;
+  if (agree < 0.50) dir *= 0.55;
+  else if (agree < 0.60) dir *= 0.78;
+  const strength = Math.min(1, Math.abs(dir) * 1.15) * (0.50 + 0.50 * agree);
+  let prob = 0.5 + Math.sign(dir || 1) * strength * 0.36;
+  if (Math.abs(dir) < 0.08) prob = 0.5 + dir * 0.45;
+  prob = Math.max(0.15, Math.min(0.86, prob));
+  return { dir, prob, agree, validCount: valid.length, engines: valid, bullN, bearN, coreDir };
+}
+
+// ═══════════════════════════════════════════
+// ─── Signal ───
+// ═══════════════════════════════════════════
+function finalSignalAligned(signal, prob) {
+  const p = Number(prob);
+  if (!isFinite(p)) return 0.5;
+  if (signal === 'SELL') return Math.max(0, Math.min(1, 1 - p));
+  if (signal === 'BUY') return Math.max(0, Math.min(1, p));
+  return 0.5;
+}
+
+function labSignal(ens, cfg) {
+  const tf = (cfg && cfg.tf) || (typeof S !== 'undefined' && S.tf) || '15m';
+  const minAgree = cfg.minAgree != null ? cfg.minAgree : 0.46;
+  const minProb = cfg.minProb != null ? cfg.minProb : 0.49;
+  if (ens.validCount < 2) {
+    return { signal: 'NO_TRADE', reason: 'مدل معتبر کمتر از ۲', prob: ens.prob, agree: ens.agree };
+  }
+  const strongDir = Math.abs(ens.dir) >= 0.11;
+  const softDir = Math.abs(ens.dir) >= 0.055;
+  const goodAgree = ens.agree >= Math.min(minAgree, 0.44);
+  const majority = ens.bullN != null && ens.bearN != null &&
+                   Math.max(ens.bullN, ens.bearN) >= Math.ceil(ens.validCount * 0.42);
+  if (ens.dir > 0.06 && (ens.prob >= minProb || (strongDir && goodAgree) || (softDir && majority))) {
+    return { signal: 'BUY', reason: 'صعود · dir=' + ens.dir.toFixed(2), prob: ens.prob, agree: ens.agree };
+  }
+  if (ens.dir < -0.06 && (ens.prob <= (1 - minProb) || (strongDir && goodAgree) || (softDir && majority))) {
+    return { signal: 'SELL', reason: 'نزول · dir=' + ens.dir.toFixed(2), prob: ens.prob, agree: ens.agree };
+  }
+  if (ens.agree >= 0.52 && ens.dir > 0.035) {
+    return { signal: 'BUY', reason: 'توافق صعودی', prob: Math.max(ens.prob, 0.52), agree: ens.agree };
+  }
+  if (ens.agree >= 0.52 && ens.dir < -0.035) {
+    return { signal: 'SELL', reason: 'توافق نزولی', prob: Math.min(ens.prob, 0.48), agree: ens.agree };
+  }
+  if (ens.agree < minAgree && Math.abs(ens.dir) < 0.045) {
+    return { signal: 'WAIT', reason: 'توافق/جهت ضعیف', prob: ens.prob, agree: ens.agree };
+  }
+  if (ens.dir > 0.045) {
+    return { signal: 'BUY', reason: 'تمایل صعودی خفیف', prob: Math.max(ens.prob, 0.51), agree: ens.agree };
+  }
+  if (ens.dir < -0.045) {
+    return { signal: 'SELL', reason: 'تمایل نزولی خفیف', prob: Math.min(ens.prob, 0.49), agree: ens.agree };
+  }
+  return { signal: 'HOLD', reason: 'بازار خنثی واقعی', prob: ens.prob, agree: ens.agree };
+}
+
+// ═══════════════════════════════════════════
+// ─── Confidence ───
+// ═══════════════════════════════════════════
+function computeConfidence(ens, sig, data, engines, wf) {
+  let score = 0;
+  const checks = [];
+  const dirMag = Math.abs(ens.dir || 0);
+  const agreeScore = (ens.agree || 0) * 22;
+  score += agreeScore;
+  checks.push({ name: 'توافق موتورها', value: Math.round(agreeScore), ok: (ens.agree || 0) >= 0.6 });
+  const dirScore = Math.min(18, dirMag * 30);
+  score += dirScore;
+  checks.push({ name: 'قدرت جهت', value: Math.round(dirScore), ok: dirMag >= 0.25 });
+  let mtfScore = 0;
+  try {
+    const adv2 = buildAdvancedTA2(data);
+    if (adv2 && adv2.mtf && adv2.mtf.results) {
+      const d = sig.signal === 'BUY' ? 'up' : sig.signal === 'SELL' ? 'dn' : 'neutral';
+      const aligned = adv2.mtf.results.filter(r => r.sig === d).length;
+      mtfScore = (aligned / Math.max(1, adv2.mtf.results.length)) * 18;
+      checks.push({ name: 'هم‌راستایی MTF', value: Math.round(mtfScore), ok: aligned >= 2 });
+    }
+  } catch (e) {}
+  score += mtfScore;
+  let adxScore = 0;
+  try {
+    const adx = engRegime(data);
+    if (adx && adx.detail) {
+      const match = adx.detail.match(/ADX=([\d.]+)/);
+      if (match) {
+        const adxVal = parseFloat(match[1]);
+        adxScore = Math.min(14, (adxVal / 50) * 14);
+        checks.push({ name: 'قدرت روند (ADX)', value: Math.round(adxScore), ok: adxVal > 25 });
+      }
+    }
+  } catch (e) {}
+  score += adxScore;
+  let rsiScore = 10;
+  try {
+    const closes = data.map(c => c.close);
+    const rsiArr = labRSI(closes, 14);
+    const lastRsi = rsiArr[rsiArr.length - 1] || 50;
+    if (sig.signal === 'BUY' && lastRsi > 72) {
+      rsiScore = 2;
+      checks.push({ name: 'نبود اشباع', value: 2, ok: false });
+    } else if (sig.signal === 'SELL' && lastRsi < 28) {
+      rsiScore = 2;
+      checks.push({ name: 'نبود اشباع', value: 2, ok: false });
+    } else {
+      checks.push({ name: 'نبود اشباع', value: 10, ok: true });
+    }
+  } catch (e) {}
+  score += rsiScore;
+  let volScore = 0;
+  try {
+    const vol = engVolume(data);
+    if (vol && Math.abs(vol.dir) > 0.2) {
+      volScore = 8;
+      checks.push({ name: 'تأیید حجم', value: 8, ok: true });
+    } else {
+      checks.push({ name: 'تأیید حجم', value: 0, ok: false });
+    }
+  } catch (e) {}
+  score += volScore;
+  let wfScore = 0;
+  const oosAcc = (wf && wf.formalAcc != null) ? wf.formalAcc : (wf && wf.acc != null ? wf.acc : null);
+  const oosN = (wf && wf.formalN != null) ? wf.formalN : (wf && wf.samples != null ? wf.samples : 0);
+  const oosEdge = (wf && wf.edgeVsBaseline != null) ? wf.edgeVsBaseline : null;
+  if (oosAcc != null && oosN >= 20) {
+    if (oosAcc >= 0.55) wfScore = Math.min(12, (oosAcc - 0.5) * 45);
+    else if (oosAcc >= 0.52) wfScore = 4;
+    else if (oosAcc < 0.48) wfScore = -8;
+    else wfScore = 0;
+    if (oosEdge != null && oosEdge < -0.05) wfScore -= 6;
+    else if (oosEdge != null && oosEdge > 0.03) wfScore += 3;
+    checks.push({
+      name: 'دقت WF (OOS)',
+      value: Math.max(0, Math.round(wfScore + 8)),
+      ok: oosAcc >= 0.52 && (oosEdge == null || oosEdge >= -0.03),
+      detail: 'acc=' + (oosAcc * 100).toFixed(1) + '%' +
+        (oosEdge != null ? ' · edge=' + (oosEdge * 100).toFixed(1) + '%' : '')
+    });
+  } else {
+    checks.push({ name: 'دقت WF (OOS)', value: 0, ok: false, detail: 'نمونه ناکافی' });
+  }
+  score += wfScore;
+  let finalScore = Math.round(score);
+  
+  const tfNow = (typeof S !== 'undefined' && S.tf) || '15m';
+  const isHighTF = (tfNow === '15m' || tfNow === '1h');
+  
+  if (dirMag < 0.35) finalScore = Math.min(finalScore, 82);
+  if (dirMag < 0.22) finalScore = Math.min(finalScore, 72);
+  if (oosAcc != null && oosAcc < 0.50) finalScore = Math.min(finalScore, isHighTF ? 85 : 72);
+  if (oosAcc != null && oosAcc < 0.46) finalScore = Math.min(finalScore, isHighTF ? 75 : 62);
+  if (oosEdge != null && oosEdge < -0.08) finalScore = Math.min(finalScore, isHighTF ? 70 : 58);
+  
+  let hardCap = 85;
+  if (oosAcc != null && oosAcc < 0.48 && oosN >= 20) hardCap = Math.min(hardCap, isHighTF ? 82 : 72);
+  if (oosAcc != null && oosAcc < 0.45 && oosN >= 20) hardCap = Math.min(hardCap, isHighTF ? 78 : 65);
+  
+  try {
+    if (window.QualityMode && window.QualityMode.enabled) hardCap = Math.min(hardCap, 78);
+  } catch (e) {}
+  
+  finalScore = Math.max(0, Math.min(hardCap, finalScore));
+  let level = 'ضعیف';
+  if (finalScore >= 70) level = 'قوی';
+  else if (finalScore >= 55) level = 'متوسط';
+  return {
+    score: finalScore, level, checks,
+    isValid: finalScore >= 40 && sig.signal !== 'HOLD' && sig.signal !== 'WAIT' && dirMag >= 0.05
+  };
+}
+
+// ═══════════════════════════════════════════
+// ─── computeUnifiedSignal ───
+// ═══════════════════════════════════════════
+function computeUnifiedSignal(ens, sig, engines, currentPrice, forecast, data, wf) {
+  const dir = ens.dir || 0;
+  const tfNow = (typeof S !== 'undefined' && S.tf) || '15m';
+  const symNow = (typeof S !== 'undefined' && S.symbol) || 'BTCUSDT';
+  if (LAB.stickySymbol && LAB.stickySymbol !== symNow) {
+    LAB.stickyDir = 0; LAB.stickyLabel = 'neutral'; LAB.stickyVotes = 0;
+  }
+  LAB.stickySymbol = symNow;
+  const highTF = (tfNow === '30m' || tfNow === '1h' || tfNow === '4h' || tfNow === '1d');
+  const flipNeed = highTF ? 0.28 : 0.22;
+  const softNeed = highTF ? 0.12 : 0.09;
+  const holdBars = highTF ? 4 : 3;
+  let rawLabel = dir > softNeed ? 'bullish' : dir < -softNeed ? 'bearish' : 'neutral';
+  if (LAB.stickyTf && LAB.stickyTf !== tfNow) {
+    LAB.stickyDir = 0; LAB.stickyLabel = 'neutral'; LAB.stickyVotes = 0;
+  }
+  LAB.stickyTf = tfNow;
+  let direction = rawLabel;
+  let softDirection = rawLabel;
+  if (LAB.stickyLabel && LAB.stickyLabel !== 'neutral') {
+    if (rawLabel === LAB.stickyLabel || rawLabel === 'neutral') {
+      direction = LAB.stickyLabel;
+      softDirection = LAB.stickyLabel;
+      LAB.stickyVotes = 0;
+      LAB.stickyDir = LAB.stickyDir * 0.7 + dir * 0.3;
+    } else {
+      LAB.stickyVotes = (LAB.stickyVotes || 0) + 1;
+      if (Math.abs(dir) >= flipNeed && LAB.stickyVotes >= holdBars) {
+        direction = rawLabel;
+        softDirection = rawLabel;
+        LAB.stickyLabel = rawLabel;
+        LAB.stickyDir = dir;
+        LAB.stickyVotes = 0;
+        LAB.stickySince = Date.now();
+      } else {
+        direction = LAB.stickyLabel;
+        softDirection = LAB.stickyLabel;
+      }
+    }
+  } else if (rawLabel !== 'neutral' && Math.abs(dir) >= softNeed) {
+    LAB.stickyLabel = rawLabel;
+    LAB.stickyDir = dir;
+    LAB.stickySince = Date.now();
+    LAB.stickyVotes = 0;
+    direction = rawLabel;
+    softDirection = rawLabel;
+  }
+  if (Math.abs(dir) < (highTF ? 0.12 : 0.08) && LAB.stickyLabel !== 'neutral') {
+    direction = LAB.stickyLabel;
+    softDirection = LAB.stickyLabel;
+  }
+  let target = currentPrice;
+  if (forecast && forecast.length > 0) {
+    if (direction === 'bullish' || (direction === 'neutral' && softDirection === 'bullish')) {
+      target = Math.max(...forecast.map(c => c.close));
+    } else if (direction === 'bearish' || (direction === 'neutral' && softDirection === 'bearish')) {
+      target = Math.min(...forecast.map(c => c.close));
+    } else {
+      target = forecast[forecast.length - 1].close;
+    }
+  }
+  const confidence = computeConfidence(ens, sig, data, engines, wf);
+  let finalSignal = sig.signal;
+  let reason = sig.reason;
+  if (!confidence.isValid && confidence.score < 36 &&
+      sig.signal !== 'HOLD' && sig.signal !== 'WAIT' && sig.signal !== 'NO_TRADE') {
+    finalSignal = 'HOLD';
+    reason = 'اطمینان خیلی کم (' + confidence.score + '/100) · ' + confidence.level;
+  }
+  if (wf && wf.edgeVsBaseline != null && wf.edgeVsBaseline < -0.18 &&
+      (finalSignal === 'BUY' || finalSignal === 'SELL')) {
+    finalSignal = 'WAIT';
+    reason = 'لبه OOS خیلی منفی (' + (wf.edgeVsBaseline * 100).toFixed(1) + '%) · موقتاً WAIT';
+  }
+  return {
+    signal: finalSignal, direction, softDirection, dir,
+    probability: sig.prob, agreement: ens.agree,
+    confidence: Math.round(Number(confidence.score) || 0),
+    confidenceLevel: confidence.level,
+    confidenceChecks: confidence.checks,
+    target, currentPrice, forecast: forecast || [], bands: null,
+    buy: ens.bullN || 0, sell: ens.bearN || 0,
+    hold: (ens.validCount || 0) - (ens.bullN || 0) - (ens.bearN || 0),
+    total: ens.validCount || 0,
+    engines: engines.map(e => ({ name: e.name, valid: e.valid, dir: e.dir, prob: e.prob, detail: e.detail })),
+    engineWeights: LAB.engineWeights || {},
+    reason, version: LAB.cfg.version, ts: Date.now(), symbol: S.symbol
+  };
+}
+
+// ═══════════════════════════════════════════
+// Walk-Forward با کش هوشمند + محدودسازی اندازه داده
+// ═══════════════════════════════════════════
+function labWalkForward(data, tfOverride, opts = {}) {
+  if (!data || data.length < 80) {
+    return { samples: 0, acc: null, note: 'نمونه ناکافی' };
+  }
+  if (data.length > 400) data = data.slice(-400);
+
+  const tf = tfOverride || S.tf || '15m';
+  const len = data.length;
+  const cacheKey = `wf_${tf}_${len}_${data[len-1].time}`;
+
+  const cached = wfCacheGet(cacheKey);
+  if (cached) return cached;
+
+  const trainSize = Math.min(100, Math.max(50, Math.floor(len * 0.6)));
+  const testSize  = Math.max(10, Math.floor(len * 0.1));
+  const step      = Math.max(2, Math.floor(len * 0.03));
+
+  let hits = 0, total = 0, tp = 0, fp = 0, fn = 0;
+  const start = Math.max(70, len - 40);
+
+  for (let i = start; i < len - 1; i++) {
+    const window = data.slice(0, i + 1);
+    if (window.length < 60) continue;
+
+    const engList = [
+      engTechnical(window), engStructure(window), engVolume(window),
+      engRegime(window), engStatistical(window)
+    ];
+    const ens = labEnsemble(engList);
+    if (ens.validCount < 3 || Math.abs(ens.dir) < 0.12) continue;
+
+    const predUp = ens.dir > 0;
+    const actual = data[i + 1].close > data[i].close;
+    total++;
+    if (predUp === actual) hits++;
+    if (predUp && actual) tp++;
+    if (predUp && !actual) fp++;
+    if (!predUp && actual) fn++;
+  }
+
+  const acc = total ? hits / total : null;
+  let precision = (tp + fp) ? tp / (tp + fp) : null;
+  const recall = (tp + fn) ? tp / (tp + fn) : null;
+  const f1 = (precision != null && recall != null && (precision + recall))
+    ? 2 * precision * recall / (precision + recall) : null;
+
+  let formalAcc = null, formalN = 0, edgeVsBaseline = null, formalStatus = null;
+  const formalKey = `formal_${cacheKey}`;
+  const cachedFormal = wfCacheGet(formalKey);
+
+  if (cachedFormal) {
+    ({ formalAcc, formalN, edgeVsBaseline, formalStatus } = cachedFormal);
+  } else if (!opts.skipFormal && !(window.__heavyPeek && window.__heavyPeek() && window.__heavyPeek() !== 'lab-wf')) {
+    // formal WF فقط وقتی سیستم آزاد است — همان پارامترها، دقت یکسان
+    try {
+      if (typeof window.__heavyAcquire === 'function') {
+        // non-blocking: اگر قفل نبود سریع بگیر
+      }
+      const formal = runWalkForward(data, { horizon: 1, trainSize, testSize, step, tf });
+      if (formal && formal.ok && formal.summary) {
+        formalAcc = formal.summary.accuracy;
+        formalN = formal.summary.samples || 0;
+        edgeVsBaseline = formal.summary.edgeVsAlwaysUp;
+        precision = formal.summary.precision || precision;
+        formalStatus = formal.audit ? formal.audit.status : null;
+        WF_STATE.last = formal;
+        LAB.formalWF = formal.summary;
+        wfCacheSet(formalKey, { formalAcc, formalN, edgeVsBaseline, formalStatus });
+      }
+    } catch (e) {}
+  }
+
+  const useAcc = (formalAcc != null && formalN >= 20) ? formalAcc : acc;
+  const useN = (formalAcc != null && formalN >= 20) ? formalN : total;
+  const result = {
+    samples: useN, acc: useAcc, precision, recall, f1,
+    formalAcc, formalN, edgeVsBaseline, formalStatus,
+    quickAcc: acc, quickN: total,
+    note: useN < 20 ? 'نمونه کم · اطمینان پایین' : 'OOS Walk-Forward'
+  };
+
+  wfCacheSet(cacheKey, result);
+  return result;
+}
+
+// ═══════════════════════════════════════════
+// Scheduler (hang-proof با watchdog)
+// ═══════════════════════════════════════════
+export function startBtScheduler() {
+  if (LAB._btScheduler) return;
+  console.log('[BT] 🚀 Scheduler started · every 45s');
+  LAB._btScheduler = setInterval(async () => {
+    if (document.hidden) return;
+    if (window.__labBusy || _labRunBusy || window.__btRunning) return;
+    if (Date.now() - LAB._btLastRun < 40000) return;
+    LAB._btLastRun = Date.now();
+    window.__btRunning = true;
+    const watchdog = setTimeout(() => {
+      if (window.__btRunning) {
+        console.warn('[BT] ⚠️ watchdog: releasing stuck __btRunning');
+        window.__btRunning = false;
+      }
+    }, 60000);
+    try {
+      S.btBestMap = S.btBestMap || {};
+      const changed = [];
+      for (const tf of BT_TFS) {
+        if (window.__labBusy || _labRunBusy) break;
+        try {
+          const candles = await labLoadTF(tf, true);
+          if (!candles || candles.length < 100) continue;
+          const wf = labWalkForward(candles, tf);
+          if (wf && wf.acc != null) {
+            const prev = S.btBestMap[tf];
+            const isNew = !prev || Math.abs((prev.acc || 0) - wf.acc) > 0.008;
+            S.btBestMap[tf] = { acc: wf.acc, samples: wf.samples, edge: wf.edgeVsBaseline, ts: Date.now() };
+            if (isNew) changed.push(tf + ':' + (wf.acc * 100).toFixed(1) + '%');
+          }
+          await new Promise(r => setTimeout(r, 220));
+        } catch (e) {}
+      }
+      window.__btBestMap = S.btBestMap;
+      if (changed.length > 0) console.log('[BT] ✅ refreshed · changed:', changed.join(' | '));
+      else console.log('[BT] ✅ refreshed · no change');
+    } catch (e) {
+      console.warn('[BT] scheduler error', e);
+    } finally {
+      clearTimeout(watchdog);
+      window.__btRunning = false;
+    }
+  }, 90000);
+}
+
+export function stopBtScheduler() {
+  if (LAB._btScheduler) {
+    clearInterval(LAB._btScheduler);
+    LAB._btScheduler = null;
+    window.__btRunning = false;
+    LAB._btLastRun = 0;
+    console.log('[BT] ⏹️ Scheduler stopped');
+  }
+}
+
+// ═══════════════════════════════════════════
+// ─── Ledger ───
+// ═══════════════════════════════════════════
+function labLedgerLoad() {
+  try { return JSON.parse(localStorage.getItem('btc_lab_ledger') || '[]'); }
+  catch (e) { return []; }
+}
+function labLedgerSave(row) {
+  const L = labLedgerLoad();
+  L.unshift(row);
+  while (L.length > 50) L.pop();
+  localStorage.setItem('btc_lab_ledger', JSON.stringify(L));
+}
+function labLedgerRender() {
+  const L = labLedgerLoad();
+  const el = document.getElementById('labLedger');
+  if (!el) return;
+  el.innerHTML = L.slice(0, 12).map(r => `<tr>
+    <td>${new Date(r.ts).toLocaleString('fa-IR', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })}</td>
+    <td class="${r.signal === 'BUY' ? 'sig-buy' : r.signal === 'SELL' ? 'sig-sell' : ''}">${r.signal}</td>
+    <td>${(r.prob * 100).toFixed(0)}%</td>
+    <td>${r.result || '—'}</td>
+  </tr>`).join('') || '<tr><td colspan="4">خالی</td></tr>';
+}
+
+// ═══════════════════════════════════════════
+// ─── Chart (chart-safe) ───
+// ═══════════════════════════════════════════
+function labRenderChart(hist, forecast, bands, confPct) {
+  if (typeof window !== 'undefined' && window.__labChartDisposing) return;
+  const el = document.getElementById('labChart');
+  if (!el) return;
+  const dark = document.documentElement.getAttribute('data-theme') !== 'light';
+
+  if (LAB.chart && LAB.series && LAB.predSeries && !window.__labChartDisposing) {
+    try {
+      const histClean = (hist || []).filter(c =>
+        c && Number.isFinite(+c.time) && Number.isFinite(+c.open) &&
+        Number.isFinite(+c.high) && Number.isFinite(+c.low) && Number.isFinite(+c.close)
+      );
+      const histSlice = histClean.slice(-80);
+      const lastHistT = histSlice.length ? Math.floor(+histSlice[histSlice.length - 1].time) : 0;
+      const fcClean = (forecast || []).filter(c =>
+        c && c.time != null && Number.isFinite(+c.time) &&
+        Number.isFinite(+c.open) && Number.isFinite(+c.high) &&
+        Number.isFinite(+c.low) && Number.isFinite(+c.close) &&
+        Math.floor(+c.time) > lastHistT
+      );
+
+      if (histSlice.length) {
+        const safeHist = histSlice.filter(c => c && c.time != null && !isNaN(c.open) && !isNaN(c.close));
+        if (safeHist.length > 0) LAB.series.setData(safeHist);
+      }
+      if (fcClean.length) {
+        const safeFc = fcClean.map(c => ({
+          time: Math.floor(+c.time),
+          open: +c.open, high: +c.high, low: +c.low, close: +c.close
+        })).filter(c => c && c.time != null && !isNaN(c.open) && !isNaN(c.close));
+        if (safeFc.length > 0) LAB.predSeries.setData(safeFc);
+      }
+
+      if (bands && bands.upper && LAB.bandUpper && LAB.bandLower) {
+        try {
+          const validUpper = bands.upper.filter(p => p && Number.isFinite(+p.value) && Number.isFinite(+p.time))
+            .map(p => ({ time: Math.floor(+p.time), value: +p.value }));
+          const validLower = (bands.lower || []).filter(p => p && Number.isFinite(+p.value) && Number.isFinite(+p.time))
+            .map(p => ({ time: Math.floor(+p.time), value: +p.value }));
+          if (validUpper.length > 0) LAB.bandUpper.setData(validUpper);
+          if (validLower.length > 0) LAB.bandLower.setData(validLower);
+        } catch (e) {}
+      }
+
+      if (histSlice.length) {
+        try {
+          const confLabel = confPct != null ? ' ┃ ' + Math.round(Number(confPct)) + '%' : '';
+          LAB.series.setMarkers([{
+            time: Math.floor(+histSlice[histSlice.length - 1].time),
+            position: 'aboveBar', color: '#d4a72c', shape: 'arrowDown',
+            text: '┃ پیش‌بینی' + confLabel
+          }]);
+        } catch (e) {}
+      }
+
+      try {
+        if (LAB.qualityLine && fcClean.length >= 2) {
+          const confQ = Math.round(confPct != null ? confPct : 60);
+          const highs = fcClean.map(c => +c.high || +c.close).filter(Number.isFinite);
+          const lows = fcClean.map(c => +c.low || +c.close).filter(Number.isFinite);
+          const amp = Math.max(1e-8, ((Math.max(...highs) - Math.min(...lows))) * 0.08);
+          const qData = fcClean.map((c, i) => ({
+            time: Math.floor(+c.time),
+            value: +c.close + Math.sin(i * 1.15) * amp * (0.6 + 0.4 * (confQ / 100))
+          })).filter(p => Number.isFinite(p.value) && Number.isFinite(p.time));
+          if (qData.length >= 2) LAB.qualityLine.setData(qData);
+        }
+      } catch (e) {}
+
+      try {
+        const w = el.clientWidth || el.parentElement?.clientWidth || 0;
+        if (w > 50) LAB.chart.applyOptions({ width: w, height: Math.max(220, el.clientHeight || 300) });
+      } catch (e) {}
+
+      return;
+    } catch (e) {
+      try { LAB.chart.remove(); } catch (e2) {}
+      LAB.chart = null;
+      LAB.series = null;
+      LAB.predSeries = null;
+      LAB.bandUpper = null;
+      LAB.bandLower = null;
+      LAB.qualityLine = null;
+    }
+  }
+
+  const chartW = Math.max(280, el.clientWidth || el.parentElement?.clientWidth || 560);
+  const chartH = Math.max(220, el.clientHeight || 300);
+  LAB.chart = LightweightCharts.createChart(el, {
+    layout: {
+      background: { type: 'solid', color: dark ? '#0d1117' : '#ffffff' },
+      textColor: dark ? '#8b949e' : '#656d76',
+      fontSize: 11
+    },
+    grid: {
+      vertLines: { color: dark ? '#21262d' : '#eaeef2' },
+      horzLines: { color: dark ? '#21262d' : '#eaeef2' }
+    },
+    rightPriceScale: { borderColor: dark ? '#30363d' : '#d0d7de' },
+    timeScale: { timeVisible: true, rightOffset: 20, barSpacing: 12, minBarSpacing: 5 },
+    width: chartW,
+    height: chartH
+  });
+  LAB.series = LAB.chart.addCandlestickSeries({
+    upColor: '#26a69a', downColor: '#ef5350',
+    borderUpColor: '#26a69a', borderDownColor: '#ef5350',
+    wickUpColor: '#26a69a', wickDownColor: '#ef5350',
+    borderVisible: true, wickVisible: true
+  });
+  LAB.predSeries = LAB.chart.addCandlestickSeries({
+    upColor: '#26a69a', downColor: '#ef5350',
+    borderUpColor: '#1b8a7f', borderDownColor: '#c62828',
+    wickUpColor: '#26a69a', wickDownColor: '#ef5350',
+    borderVisible: true, wickVisible: true
+  });
+  try { window.__labPredSeries = LAB.predSeries; } catch (e) {}
+
+  const histClean = (hist || []).filter(c =>
+    c && Number.isFinite(+c.time) && Number.isFinite(+c.open) &&
+    Number.isFinite(+c.high) && Number.isFinite(+c.low) && Number.isFinite(+c.close)
+  );
+  const histSlice = histClean.slice(-80);
+  if (histSlice.length > 0) {
+    const safeHist = histSlice.filter(c => c && c.time != null && !isNaN(c.open) && !isNaN(c.close));
+    if (safeHist.length > 0) LAB.series.setData(safeHist);
+  }
+  const lastHistT = histSlice.length ? Math.floor(+histSlice[histSlice.length - 1].time) : 0;
+  const fcClean = (forecast || []).filter(c =>
+    c && c.time != null && Number.isFinite(+c.time) &&
+    Number.isFinite(+c.open) && Number.isFinite(+c.high) &&
+    Number.isFinite(+c.low) && Number.isFinite(+c.close) &&
+    Math.floor(+c.time) > lastHistT
+  );
+  if (fcClean.length) {
+    const safeFc = fcClean.map(c => {
+      var o = +c.open, cl = +c.close, h = +c.high, l = +c.low;
+      if (cl === o) cl = o + Math.abs(o) * 1e-6;
+      return {
+        time: Math.floor(+c.time),
+        open: o,
+        close: cl,
+        high: Math.max(h, o, cl),
+        low: Math.min(l, o, cl)
+      };
+    }).filter(c => c && c.time != null && !isNaN(c.open) && !isNaN(c.close));
+    if (safeFc.length > 0) LAB.predSeries.setData(safeFc);
+  }
+  if (bands && bands.upper && bands.upper.length) {
+    try {
+      const validUpper = bands.upper.filter(p => p && Number.isFinite(+p.value) && Number.isFinite(+p.time))
+        .map(p => ({ time: Math.floor(+p.time), value: +p.value }));
+      const validLower = (bands.lower || []).filter(p => p && Number.isFinite(+p.value) && Number.isFinite(+p.time))
+        .map(p => ({ time: Math.floor(+p.time), value: +p.value }));
+      if (validUpper.length > 0 && validLower.length > 0) {
+        LAB.bandUpper = LAB.chart.addLineSeries({
+          color: 'rgba(212, 167, 44, 0.7)', lineWidth: 1, lineStyle: 2,
+          lastValueVisible: true, priceLineVisible: false, title: 'Upper'
+        });
+        LAB.bandLower = LAB.chart.addLineSeries({
+          color: 'rgba(212, 167, 44, 0.7)', lineWidth: 1, lineStyle: 2,
+          lastValueVisible: true, priceLineVisible: false, title: 'Lower'
+        });
+        LAB.bandUpper.setData(validUpper);
+        LAB.bandLower.setData(validLower);
+      }
+    } catch (e) {}
+  }
+  if (histSlice.length) {
+    try {
+      const confLabel = confPct != null ? ' ┃ ' + Math.round(Number(confPct)) + '%' : '';
+      LAB.series.setMarkers([{
+        time: Math.floor(+histSlice[histSlice.length - 1].time),
+        position: 'aboveBar', color: '#d4a72c', shape: 'arrowDown',
+        text: '┃ پیش‌بینی' + confLabel
+      }]);
+    } catch (e) {}
+  }
+  if (histSlice.length && fcClean.length) {
+    try {
+      let hi = -Infinity, lo = Infinity;
+      histSlice.forEach(c => { hi = Math.max(hi, +c.high); lo = Math.min(lo, +c.low); });
+      fcClean.forEach(c => { hi = Math.max(hi, +c.high); lo = Math.min(lo, +c.low); });
+      if (bands && bands.upper) {
+        bands.upper.forEach(p => { if (Number.isFinite(+p.value)) hi = Math.max(hi, +p.value); });
+        (bands.lower || []).forEach(p => { if (Number.isFinite(+p.value)) lo = Math.min(lo, +p.value); });
+      }
+      if (Number.isFinite(hi) && Number.isFinite(lo)) {
+        const pad = (hi - lo) * 0.05;
+        const lastT = Math.floor(+histSlice[histSlice.length - 1].time);
+        LAB.vline = LAB.chart.addLineSeries({
+          color: '#d4a72c', lineWidth: 2, lineStyle: 0,
+          lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false
+        });
+        LAB.vline.setData([
+          { time: lastT, value: lo - pad },
+          { time: lastT, value: hi + pad }
+        ]);
+      }
+    } catch (e) {}
+  }
+  try {
+    if (window.S.labSignal && window.S.labSignal.liquidationZones) {
+      const zones = window.S.labSignal.liquidationZones;
+      const lastT = histSlice.length ? Math.floor(+histSlice[histSlice.length - 1].time) : 0;
+      zones.forEach(z => {
+        if (!Number.isFinite(z.price)) return;
+        const color = z.side === 'LONG' ? 'rgba(239, 83, 80, 0.5)' : 'rgba(38, 166, 154, 0.5)';
+        const line = LAB.chart.addLineSeries({
+          color, lineWidth: 1, lineStyle: 2,
+          lastValueVisible: true, priceLineVisible: false,
+          title: z.side + ' ' + (z.distance_pct || 0).toFixed(1) + '%'
+        });
+        const endT = fcClean.length ? Math.floor(+fcClean[fcClean.length - 1].time) : lastT + 3600;
+        line.setData([{ time: lastT, value: z.price }, { time: endT, value: z.price }]);
+      });
+    }
+  } catch (e) {}
+  try {
+    if (LAB.qualityLine) {
+      try { LAB.chart.removeSeries(LAB.qualityLine); } catch (e) {}
+      LAB.qualityLine = null;
+    }
+    const fcQ = (forecast || []).filter(c =>
+      c && c.time != null && Number.isFinite(+c.time) &&
+      Number.isFinite(+c.close) && Number.isFinite(+c.open)
+    );
+    if (fcQ.length >= 2) {
+      const confQ = Math.round(confPct != null ? confPct : 60);
+      const bullQ = fcQ[fcQ.length - 1].close >= fcQ[0].open;
+      LAB.qualityLine = LAB.chart.addLineSeries({
+        color: bullQ ? 'rgba(38,166,154,0.95)' : 'rgba(239,83,80,0.95)',
+        lineWidth: 3, lastValueVisible: true, priceLineVisible: false,
+        title: (bullQ ? 'صعودی ' : 'نزولی ') + Math.round(Number(confQ) || 0) + '%'
+      });
+      const highs = fcQ.map(c => +c.high || +c.close).filter(Number.isFinite);
+      const lows = fcQ.map(c => +c.low || +c.close).filter(Number.isFinite);
+      const amp = Math.max(1e-8, ((Math.max(...highs) - Math.min(...lows))) * 0.08);
+      const qData = fcQ.map((c, i) => ({
+        time: Math.floor(+c.time),
+        value: +c.close + Math.sin(i * 1.15) * amp * (0.6 + 0.4 * (confQ / 100))
+      })).filter(p => Number.isFinite(p.value) && Number.isFinite(p.time));
+      if (qData.length >= 2) LAB.qualityLine.setData(qData);
+    }
+  } catch (eQ) {}
+  const predLen = fcClean.length;
+  const totalLen = histSlice.length + predLen;
+  if (histSlice.length > 0) {
+    const visibleHist = Math.min(60, histSlice.length);
+    try {
+      LAB.chart.timeScale().setVisibleLogicalRange({
+        from: histSlice.length - visibleHist,
+        to: totalLen + 3
+      });
+    } catch (e) {}
+  } else {
+    try { LAB.chart.timeScale().fitContent(); } catch (e) {}
+  }
+
+  const chartRef = LAB.chart;
+  setTimeout(() => {
+    try {
+      if (!LAB.chart || LAB.chart !== chartRef || !el) return;
+      if (typeof window !== 'undefined' && window.__labChartDisposing) return;
+      const w = Math.max(280, el.clientWidth || el.parentElement?.clientWidth || chartW);
+      const h = Math.max(220, el.clientHeight || chartH);
+      LAB.chart.applyOptions({ width: w, height: h });
+      if (histSlice.length > 0) {
+        const visibleHist = Math.min(60, histSlice.length);
+        LAB.chart.timeScale().setVisibleLogicalRange({
+          from: histSlice.length - visibleHist,
+          to: totalLen + 3
+        });
+      } else {
+        LAB.chart.timeScale().fitContent();
+      }
+    } catch (eR) {}
+  }, 150);
+}
+
+// ═══════════════════════════════════════════
+// ─── Load candles (hang-proof + CACHE + fast timeout) ───
+// ═══════════════════════════════════════════
+async function labLoadTF(tf, forceFresh = false) {
+  const sym = S.symbol || 'BTCUSDT';
+  tf = tf || S.tf || '15m';
+
+  // ⚡ اول حافظه زنده — بدون شبکه (دقت قیمت لایو حفظ می‌شود)
+  if (!forceFresh && tf === S.tf && S.candles && S.candles.length > 50) {
+    LAB.forceSym = null;
+    return S.candles;
+  }
+  
+  // 🆕 کش session
+  const cacheKey = `lab_candles_${sym}_${tf}`;
+  const lastTime = S.candles && S.candles.length > 0 ? S.candles[S.candles.length - 1].time : 0;
+  
+  if (!forceFresh) {
+    try {
+      const cached = sessionStorage.getItem(cacheKey);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (parsed.lastTime === lastTime && parsed.candles && parsed.candles.length > 50) {
+          return parsed.candles;
+        }
+      }
+    } catch (e) {}
+  }
+  
+  try {
+    const limit = 300;
+    const q = 'symbol=' + sym + '&interval=' + tf + '&limit=' + limit;
+    const urls = [
+      'https://fapi.binance.com/fapi/v1/klines?' + q,
+      'https://data-api.binance.vision/api/v3/klines?' + q,
+      'https://api.binance.com/api/v3/klines?' + q
+    ];
+    for (const u of urls) {
+      const ctrl = new AbortController();
+      // 🆕 timeout کوتاه‌تر (3s) برای سرعت بالاتر
+      const tid = setTimeout(() => ctrl.abort(), 2000);
+      try {
+        const r = await fetch(u, { cache: 'no-store', signal: ctrl.signal });
+        if (!r.ok) continue;
+        const d = await r.json();
+        if (!Array.isArray(d) || !d.length) continue;
+        let candles = d.map(k => ({
+          time: Math.floor(k[0] / 1000),
+          open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5]
+        }));
+        if (S.last > 0 && candles.length) {
+          const off = S.last - candles[candles.length - 1].close;
+          if (Math.abs(off) > 0.5) {
+            candles = candles.map(c => ({
+              ...c,
+              open: c.open + off, high: c.high + off,
+              low: c.low + off, close: c.close + off
+            }));
+          }
+        }
+        LAB.forceSym = null;
+        // 🆕 ذخیره در کش
+        try {
+          sessionStorage.setItem(cacheKey, JSON.stringify({
+            lastTime: candles[candles.length - 1].time,
+            candles: candles
+          }));
+        } catch (e) {}
+        console.log('📦 Lab TF loaded:', tf, '· n=', candles.length, forceFresh ? '(fresh)' : '');
+        return candles;
+      } catch (e) {
+        // abort یا شبکه → برو URL بعدی
+      } finally {
+        clearTimeout(tid);
+      }
+    }
+  } catch (e) {}
+  LAB.forceSym = null;
+  return (S.candles && S.candles.length > 50) ? S.candles : [];
+}
+
+// ═══════════════════════════════════════════
+// ─── labCfg ───
+// ═══════════════════════════════════════════
+function labCfg() {
+  const ma = document.getElementById('labMinAgree');
+  const mp = document.getElementById('labMinProb');
+  const hz = document.getElementById('labHorizon');
+  if (ma) LAB.cfg.minAgree = parseFloat(ma.value) || 0.50;
+  if (mp) LAB.cfg.minProb = parseFloat(mp.value) || 0.52;
+  if (hz) LAB.cfg.horizon = parseInt(hz.value, 10) || 8;
+  return LAB.cfg;
+}
+
+// ═══════════════════════════════════════════
+// ─── Open / Close ───
+// ═══════════════════════════════════════════
+export function openLab() {
+  const modal = document.getElementById('labModal');
+  if (!modal) { toast('مودال Lab پیدا نشد', 'er'); return; }
+  // ۱) مودال فوری — بدون انتظار شبکه
+  modal.classList.add('open');
+  window.__labChartActive = true;
+  window.__labChartDisposing = false;
+  try { initStrictQualityUI && initStrictQualityUI(); } catch (_i) {}
+  try { refreshMetaStatus(); } catch (_e) {}
+
+  const labTF = document.getElementById('labTF');
+  if (labTF && S.tf) {
+    const opts = Array.from(labTF.options || []).map(o => o.value);
+    if (opts.includes(S.tf)) labTF.value = S.tf;
+  }
+  const base = (S.symbol || 'BTCUSDT').replace('USDT', '');
+  const t = document.getElementById('labTitle');
+  if (t) t.textContent = '🔬 آزمایشگاه پیش‌بینی ' + base + ' · ' + (S.tf || '') + ' · چندموتوره';
+  LAB.forceSym = S.symbol;
+  LAB.fastOpen = true;
+
+  // ۲) اگر نتیجه قبلی هست، فوری روی UI بکش (حس لود آنی)
+  try {
+    if (LAB.lastResult && LAB.lastResult.unified) {
+      const u = LAB.lastResult.unified;
+      const box = document.getElementById('labSignal');
+      if (box && u.signal) {
+        const sigCls = u.signal === 'BUY' ? 'BUY' : u.signal === 'SELL' ? 'SELL' : 'HOLD';
+        box.className = 'sig-box ' + sigCls;
+        if (!box.innerHTML || box.innerHTML.indexOf('در حال') >= 0) {
+          box.innerHTML = '<div class="sig-label">' + u.signal +
+            ' <span style="font-size:14px;opacity:0.9">' + Math.round(Number(u.confidence) || 0) + '</span></div>' +
+            '<div class="sig-meta" style="opacity:.75">نتیجه قبلی · در حال تازه‌سازی…</div>';
+        }
+      }
+    } else {
+      const box = document.getElementById('labSignal');
+      if (box && !box.innerHTML) {
+        box.className = 'sig-box HOLD';
+        box.innerHTML = '<div class="sig-label">…</div><div class="sig-meta">در حال محاسبه موتورها</div>';
+      }
+    }
+  } catch (ePaint) {}
+
+  // ۳) scheduler بک‌تست را با تأخیر شروع کن تا UI قفل نشود
+  if (!LAB._btScheduler) {
+    setTimeout(function () {
+      try { if (!LAB._btScheduler) startBtScheduler(); } catch (e) {}
+    }, 8000);
+  }
+
+  // ۴) labRun بعد از paint فریم — مسیر سنگین را از کلیک جدا کن
+  requestAnimationFrame(function () {
+    try { labRun(); } catch (e) { console.warn('labRun open', e); }
+  });
+}
+
+
+// ─── Meta-Ensemble UI Status ───
+export function refreshMetaStatus() {
+  try {
+    const st = (typeof getMetaStatus === 'function') ? getMetaStatus() : (window.getMetaStatus && window.getMetaStatus());
+    const readyEl = document.getElementById('metaReady');
+    const precEl = document.getElementById('metaOosPrec');
+    const nEl = document.getElementById('metaOosN');
+    const onEl = document.getElementById('metaOnlineN');
+    const hintEl = document.getElementById('metaGateHint');
+    if (!readyEl) return;
+
+    if (!st) {
+      readyEl.textContent = 'ماژول بارگذاری نشده';
+      return;
+    }
+    readyEl.textContent = st.ready ? 'آماده ✓' : 'در حال یادگیری';
+    readyEl.style.color = st.ready ? '#3dcea8' : '#e8b84a';
+
+    if (st.lastOOS && st.lastOOS.valid) {
+      const p = (st.lastOOS.precision * 100).toFixed(1) + '%';
+      precEl.textContent = p + (st.lastOOS.precision >= 0.545 ? ' ✓' : ' ✗ ضعیف');
+      precEl.style.color = st.lastOOS.precision >= 0.545 ? '#3dcea8' : '#e85a5a';
+      nEl.textContent = st.lastOOS.n + ' نمونه';
+    } else {
+      precEl.textContent = 'هنوز محاسبه نشده';
+      precEl.style.color = '';
+      nEl.textContent = '—';
+    }
+    onEl.textContent = (st.onlineCount || 0) + ' به‌روزرسانی';
+    if (hintEl) {
+      const floor = (window.StrictQuality && window.StrictQuality.enabled) ? 0.575 : 0.552;
+      hintEl.textContent = st.lastOOS && st.lastOOS.valid && st.lastOOS.precision < floor
+        ? 'Gate فعال: سیگنال‌ها مسدود می‌شوند تا precision بالا برود'
+        : ('Gate: precision ≥ ' + (floor*100).toFixed(1) + '٪ · یادگیری از نتایج واقعی');
+    }
+    // Strict status
+    try {
+      const sv = document.getElementById('strictStatusVal');
+      if (sv) {
+        const on = window.isStrictOn ? window.isStrictOn() : false;
+        sv.textContent = on ? 'ON 🔒' : 'OFF';
+        sv.style.color = on ? '#e85a5a' : '';
+      }
+    } catch (_s) {}
+  } catch (e) {
+    console.warn('[META-UI]', e);
+  }
+}
+if (typeof window !== 'undefined') {
+  window.refreshMetaStatus = refreshMetaStatus;
+}
+
+export function closeLab() {
+  const modal = document.getElementById('labModal');
+  if (modal) modal.classList.remove('open');
+  window.__labChartActive = false;
+  window.__labChartDisposing = true;
+
+  setTimeout(() => {
+    const stillOpen = document.getElementById('labModal')?.classList.contains('open');
+    if (!stillOpen && window.__labChartActive !== true) {
+      stopBtScheduler();
+    }
+    window.__labChartDisposing = false;
+  }, 300);
+
+  if (LAB.chart) {
+    try {
+      if (LAB.series) { try { LAB.chart.removeSeries(LAB.series); } catch(e) {} }
+      if (LAB.predSeries) { try { LAB.chart.removeSeries(LAB.predSeries); } catch(e) {} }
+      if (LAB.bandUpper) { try { LAB.chart.removeSeries(LAB.bandUpper); } catch(e) {} }
+      if (LAB.bandLower) { try { LAB.chart.removeSeries(LAB.bandLower); } catch(e) {} }
+      if (LAB.vline) { try { LAB.chart.removeSeries(LAB.vline); } catch(e) {} }
+      if (LAB.qualityLine) { try { LAB.chart.removeSeries(LAB.qualityLine); } catch(e) {} }
+      LAB.chart.remove();
+    } catch (e) {}
+    LAB.chart = null;
+    LAB.series = null;
+    LAB.predSeries = null;
+    LAB.bandUpper = null;
+    LAB.bandLower = null;
+    LAB.vline = null;
+    LAB.qualityLine = null;
+  }
+}
+
+// ═══════════════════════════════════════════
+// تایمر معکوس کندل
+// ═══════════════════════════════════════════
+let _timerInterval = null;
+
+export function startCandleTimer() {
+  if (_timerInterval) clearInterval(_timerInterval);
+
+  const timerEl = document.getElementById('candleTimer');
+  if (!timerEl) return;
+
+  _timerInterval = setInterval(() => {
+    if (!S.candles || S.candles.length === 0) return;
+
+    const tfSec = TF_SEC[S.tf] || 900;
+    const lastCandleTime = S.candles[S.candles.length - 1].time;
+    const candleEndTime = lastCandleTime + tfSec;
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    let remaining = candleEndTime - nowSec;
+    if (remaining < 0) remaining = 0;
+
+    const m = Math.floor(remaining / 60);
+    const s = remaining % 60;
+
+    timerEl.textContent = `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+
+    if (remaining < 60) {
+      timerEl.classList.add('warning');
+    } else {
+      timerEl.classList.remove('warning');
+    }
+  }, 1000);
+}
+
+// ═══════════════════════════════════════════
+// 🆕 آپدیت ویجت پیش‌بینی (اصلاح تناقض)
+// ═══════════════════════════════════════════
+export function updateNextCandlePrediction(signal) {
+  const widget = document.getElementById('candleWidget');
+  const predEl = document.getElementById('predPercentage');
+  if (!widget || !predEl || !signal) return;
+
+  // ─── منبع حقیقت: اولین کندل پیش‌بینی (OHLC) ───
+  // تا با چارت پیش‌بینی تناقض نداشته باشد
+  let first = null;
+  try {
+    const fc = signal.forecast || (window.S && S.labSignal && S.labSignal.forecast) || [];
+    if (Array.isArray(fc) && fc.length) {
+      first = fc.find(function (c) { return c && c.open != null && c.close != null; }) || fc[0];
+    }
+  } catch (e) {}
+
+  let isBullish = null;
+  if (first && first.open != null && first.close != null) {
+    isBullish = (+first.close) >= (+first.open);
+  }
+
+  // اگر forecast نبود → سیگنال نهایی
+  if (isBullish === null) {
+    const sig = String(signal.signal || signal.state || '').toUpperCase();
+    if (sig.indexOf('BUY') >= 0) isBullish = true;
+    else if (sig.indexOf('SELL') >= 0) isBullish = false;
+    else {
+      const dir = Number(signal.dir != null ? signal.dir : (signal.sticky && signal.sticky.dir) || 0);
+      isBullish = dir >= 0;
+    }
+  }
+
+  // درصد: conf سیگنال، ولی جهت از کندل اول
+  let conf = Number(signal.confidence != null ? signal.confidence : (signal.probability != null ? signal.probability * 100 : 50));
+  if (conf > 0 && conf <= 1) conf = conf * 100;
+  conf = Math.max(1, Math.min(99, Math.round(conf || 50)));
+
+  // اگر جهت کندل اول با سیگنال کلی مخالف است، conf را کمی متعادل نشان بده
+  try {
+    const sig = String(signal.signal || signal.state || '').toUpperCase();
+    const sigBull = sig.indexOf('BUY') >= 0;
+    const sigBear = sig.indexOf('SELL') >= 0;
+    if ((isBullish && sigBear) || (!isBullish && sigBull)) {
+      conf = Math.max(40, Math.min(conf, 62));
+    }
+  } catch (e) {}
+
+  widget.classList.remove('bullish', 'bearish');
+  if (isBullish) {
+    widget.classList.add('bullish');
+    predEl.textContent = '▲ ' + conf + '%';
+  } else {
+    widget.classList.add('bearish');
+    predEl.textContent = '▼ ' + conf + '%';
+  }
+  try { widget.title = isBullish ? 'اولین کندل پیش‌بینی: صعودی' : 'اولین کندل پیش‌بینی: نزولی'; } catch (e) {}
+}
+
+// ═══════════════════════════════════════════
+// ─── Run (finally تضمینی + VETO موازی برای سرعت) ───
+// ═══════════════════════════════════════════
+let _labRunBusy = false;
+let _labRunLast = 0;
+export async function labRun(force) {
+  if (window.__labBusy || _labRunBusy || window.__btRunning) return;
+  // فاصله حداقل ۱۰ثانیه بین دو labRun کامل (پایداری سیگنال/کندل پیش‌بینی)
+  if (!force && LAB.lastRunTs && (Date.now() - LAB.lastRunTs) < 10000) return;
+  if (typeof document !== 'undefined' && document.hidden) return;
+  const now = Date.now();
+  if (now - _labRunLast < 5500) return;
+  _labRunLast = now;
+  window.__labBusy = true;
+  _labRunBusy = true;
+  clearTimeout(window.__labBusyT);
+  window.__labBusyT = setTimeout(() => {
+    window.__labBusy = false;
+    _labRunBusy = false;
+  }, 12000);
+  let fastOpenRun = false;
+  try {
+    const cfg = labCfg();
+    const tf = document.getElementById('labTF')?.value || S.tf;
+    let _activeStrat = null;
+    try {
+      if (typeof window.applyActiveStrategy === 'function') {
+        _activeStrat = window.applyActiveStrategy(tf);
+      }
+    } catch (eSt) {}
+
+    const data = await labLoadTF(tf);
+    if (!data || data.length < 50) return;
+
+    // Local-only intelligence: uses the already loaded candles and makes no network request.
+    const localIntel = analyzeLocalMarket(data, tf);
+    S.localIntel = localIntel;
+    fastOpenRun = !!LAB.fastOpen;
+    LAB.fastOpen = false;
+    const wf = labWalkForward(data, tf, { skipFormal: fastOpenRun });
+
+    const weightFns = [
+      { name: 'تکنیکال', fn: engTechnical }, { name: 'ساختار بازار', fn: engStructure },
+      { name: 'حجم', fn: engVolume }, { name: 'رژیم نوسان', fn: engRegime },
+      { name: 'آمار / ML', fn: engStatistical }, { name: 'CVD/Flow', fn: engCVD },
+      { name: 'VWAP', fn: engVWAP }, { name: 'S/R Levels', fn: engSRLevels },
+      { name: 'MTF Confluence', fn: engMTF }, { name: 'PatternSim', fn: engPatternSim },
+      { name: 'نهنگ / Whale', fn: engWhale }, { name: 'Bollinger', fn: engBollinger },
+      { name: 'Fibonacci', fn: engFibonacci }
+    ];
+    try {
+      newEngines.forEach(fn => {
+        const probe = fn(data.slice(0, Math.min(80, data.length)));
+        if (probe && probe.name) weightFns.push({ name: probe.name, fn });
+      });
+    } catch (e) {}
+    LAB.engineWeights = computeEngineWeights(data, weightFns);
+
+    const baseEngines = [
+      engTechnical(data), engStructure(data), engVolume(data),
+      engRegime(data), engStatistical(data), engBollinger(data), engFibonacci(data)
+    ];
+    if (localIntel && localIntel.engine) baseEngines.push(localIntel.engine);
+    try {
+      newEngines.forEach(fn => {
+        try { baseEngines.push(fn(data)); } catch (e) {}
+      });
+    } catch (e) {}
+    try {
+      enginesV6.forEach(fn => {
+        try {
+          if (fn === engPatternSim) baseEngines.push(fn(data, cfg.horizon));
+          else baseEngines.push(fn(data));
+        } catch (e) {}
+      });
+    } catch (e) {}
+
+    let booktEng = null;
+    let booktDecision = null;
+    try {
+      booktEng = engBookt(data, cfg.horizon || 8, { tf: tf || S.tf || '15m' });
+      booktDecision = booktEng.detail || booktDecide(data, { tf: tf || S.tf || '15m' });
+      baseEngines.push(booktEng);
+      baseEngines.push({ name: 'BooktStrong', dir: booktEng.dir, prob: booktEng.prob, valid: booktEng.decision !== 'AVOID', decision: booktEng.decision, score: booktEng.score });
+    } catch (eBk) {}
+
+    try {
+      const microEng = computeMicroFeatures();
+      if (microEng && microEng.valid) baseEngines.push(microEng);
+    } catch (eMicro) {}
+
+    const withTimeout = (p, ms) => Promise.race([p, new Promise(r => setTimeout(() => r(null), ms))]);
+    try {
+      const [kronosEng, liqEng, lstmEng] = await Promise.all([
+        withTimeout(engKronos(data), 1200).catch(() => null),
+        withTimeout(engLiquidation(data, S.last), 1200).catch(() => null),
+        withTimeout(engLSTM(data), 1200).catch(() => null)
+      ]);
+      if (kronosEng && kronosEng.valid) baseEngines.push(kronosEng);
+      if (liqEng && liqEng.valid) baseEngines.push(liqEng);
+      if (lstmEng && lstmEng.valid) baseEngines.push(lstmEng);
+    } catch (eSlow) {}
+
+    const preEns = labEnsemble(baseEngines);
+    try {
+      if (typeof window.applyBooktBias === 'function') {
+        const lastC = data[data.length - 1];
+        const prev = data.length > 1 ? data[data.length - 2] : lastC;
+        let pat = '';
+        if (lastC && prev) {
+          const body = Math.abs(lastC.close - lastC.open);
+          const range = Math.max(1e-12, lastC.high - lastC.low);
+          if (body / range < 0.25) pat = 'HighWave';
+          if (lastC.close < lastC.open && prev.close > prev.open && lastC.open >= prev.close && lastC.close <= prev.open) pat = 'BearEngulf';
+          if (lastC.close > lastC.open && prev.close < prev.open && lastC.open <= prev.close && lastC.close >= prev.open) pat = 'BullEngulf';
+        }
+        let reg = 'range';
+        if (data.length > 30) {
+          const c0 = data[data.length - 30].close, c1 = lastC.close;
+          if (Math.abs(c1 - c0) / c0 > 0.03) reg = 'trend';
+        }
+        preEns.dir = window.applyBooktBias(preEns.dir, { pattern: pat, regime: reg });
+      }
+    } catch (e) {}
+
+    const patEng = baseEngines.find(e => e.name === 'PatternSim');
+    try {
+      if (typeof window.refreshOrderFlowFeatures === 'function') {
+        const _age = (S.ofFeatures && S.ofFeatures._at) ? (Date.now() - S.ofFeatures._at) : 999999;
+        if (!S.ofFeatures || _age > 12000) window.refreshOrderFlowFeatures();
+      }
+    } catch (_ofR) {}
+    const _ofFeat = (typeof S !== 'undefined' && S.ofFeatures) ? S.ofFeatures : (typeof window !== 'undefined' && window.S && window.S.ofFeatures) || null;
+    const candleEng = engCandleForecast(data, cfg.horizon, { forceDir: preEns.dir, patternForecast: patEng && patEng.forecast, ofFeatures: _ofFeat });
+    const engines = baseEngines.concat([candleEng]);
+    const ens = labEnsemble(engines);
+    let sig = labSignal(ens, cfg);
+    if (localIntel) sig.localIntel = localIntel;
+
+    // ═══ Meta-Ensemble (تصمیم غالب) ═══
+    let metaResult = null;
+    try {
+      const regime = (Precision && Precision.regime) || (localIntel && localIntel.regime) || 'range';
+      let atrVal = 0, ema200 = S.last || 0;
+      try {
+        if (data.length >= 30) {
+          let sum = 0;
+          for (let i = data.length - 14; i < data.length; i++) {
+            const h = data[i].high || data[i].h, l = data[i].low || data[i].l;
+            const pc = data[i-1] ? (data[i-1].close || data[i-1].c) : (data[i].close || data[i].c);
+            sum += Math.max(h - l, Math.abs(h - pc), Math.abs(l - pc));
+          }
+          atrVal = sum / 14;
+        }
+        // EMA200 تقریبی
+        if (data.length >= 50) {
+          const closes = data.map(c => c.close || c.c);
+          let e = closes[closes.length - 50];
+          const k = 2 / 201;
+          for (let i = closes.length - 49; i < closes.length; i++) e = closes[i] * k + e * (1 - k);
+          ema200 = e;
+        }
+      } catch(_a) {}
+      const volRatio = (S.ofFeatures && S.ofFeatures.volRatio) || 1;
+      const flowDir = (S.ofFeatures && (S.ofFeatures.cvdDir || S.ofFeatures.flowDir)) || 0;
+
+      metaResult = runMetaEnsemble(engines, {
+        regime,
+        atr: atrVal,
+        price: S.last || (data[data.length-1] && (data[data.length-1].close || data[data.length-1].c)),
+        ema200,
+        volumeRatio: volRatio,
+        flowDir,
+        agree: ens.agree
+      });
+
+      // Meta را به لیست موتورها اضافه کن تا در precision هم دیده شود
+      if (metaResult && metaResult.valid) {
+        engines.push({
+          name: 'MetaEnsemble',
+          dir: metaResult.dir,
+          prob: metaResult.prob,
+          valid: true,
+          confidence: metaResult.confidence,
+          side: metaResult.side,
+          tradable: metaResult.tradable
+        });
+      }
+      console.log('[META] pUp=', metaResult && metaResult.prob, 'side=', metaResult && metaResult.side, 'tradable=', metaResult && metaResult.tradable);
+
+      // اتصال Walk-Forward به Gate متا
+      try {
+        if (wf && typeof ingestWalkForwardOOS === 'function') {
+          ingestWalkForwardOOS(wf, tf);
+        } else if (wf && window.ingestWalkForwardOOS) {
+          window.ingestWalkForwardOOS(wf, tf);
+        }
+      } catch (_wfIn) {}
+    } catch (eMeta) {
+      console.warn('[META] failed', eMeta);
+    }
+
+    // 🆕 Range Hunter / Adaptive Signal
+    let isAdaptiveSig = false;
+    try {
+      const tfMinAcc = TF_MIN_ACC[tf] || 0.47;
+      const oosAccForGate = (wf && wf.formalAcc != null) ? wf.formalAcc : (wf && wf.acc != null ? wf.acc : null);
+      const oosNForGate = (wf && wf.formalN != null) ? wf.formalN : (wf && wf.samples != null ? wf.samples : 0);
+      const isTargetTF = (tf === '15m' || tf === '1h');
+
+      if (oosAccForGate != null && oosNForGate >= 20 && oosAccForGate >= tfMinAcc) {
+        const edge = oosAccForGate - tfMinAcc;
+        const dirMag = Math.abs(ens.dir || 0);
+        const softFactor = isTargetTF ? 0.6 : 1.0;
+
+        const adaptiveMinProb = Math.max(0.46, Math.min(0.52, cfg.minProb - 0.02 - edge * 0.5 * softFactor));
+        const adaptiveMinDir  = Math.max(0.015, 0.055 - edge * 0.5 * softFactor);
+
+        if ((sig.signal === 'HOLD' || sig.signal === 'WAIT') &&
+            dirMag >= adaptiveMinDir &&
+            ens.prob >= adaptiveMinProb) {
+          sig = {
+            signal: ens.dir > 0 ? 'BUY' : 'SELL',
+            reason: `سیگنال تطبیقی (شکارچی رنج) · OOS=${(oosAccForGate * 100).toFixed(1)}% · dir=${ens.dir.toFixed(2)} · prob=${(ens.prob * 100).toFixed(0)}%`,
+            prob: ens.prob,
+            agree: ens.agree,
+            adaptive: true
+          };
+          isAdaptiveSig = true;
+        } else if (isTargetTF && sig.signal === 'HOLD' && dirMag >= 0.01 && ens.agree >= 0.60) {
+          sig = {
+            signal: ens.dir > 0 ? 'BUY' : 'SELL',
+            reason: `سیگنال تطبیقی-توافق بالا · OOS=${(oosAccForGate * 100).toFixed(1)}% · agree=${(ens.agree * 100).toFixed(0)}%`,
+            prob: ens.dir > 0 ? Math.max(ens.prob, 0.51) : Math.min(ens.prob, 0.49),
+            agree: ens.agree,
+            adaptive: true
+          };
+          isAdaptiveSig = true;
+        }
+      }
+    } catch (eAdapt) {}
+
+    // 🆕 Bookt Hold Bypass (اگر جهت داریم، Bookt نباید HOLD کند)
+    if (sig.signal === 'HOLD' && Math.abs(ens.dir || 0) >= 0.01 && (tf === '15m' || tf === '1h')) {
+      sig.signal = ens.dir > 0 ? 'BUY' : 'SELL';
+      sig.reason = 'bypass_bookt_hold · dir=' + ens.dir.toFixed(2);
+      isAdaptiveSig = true;
+    }
+
+    try {
+      if (booktDecision && booktDecision.ok) {
+        const bt = booktToLabSignal(booktDecision);
+        if (booktDecision.decision === 'STRONG_LONG' || booktDecision.decision === 'STRONG_SHORT') {
+          sig = { signal: bt.signal, reason: bt.reason, prob: bt.prob, agree: Math.max(sig.agree || 0, bt.agree), bookt: booktDecision };
+        } else if (booktDecision.decision === 'AVOID' && Math.abs(ens.dir) < 0.12) {
+          sig = { signal: 'HOLD', reason: bt.reason, prob: 0.5, agree: sig.agree, bookt: booktDecision };
+        } else if (booktDecision.decision === 'LONG' || booktDecision.decision === 'SHORT') {
+          const same = (bt.signal === 'BUY' && ens.dir > 0) || (bt.signal === 'SELL' && ens.dir < 0);
+          const confOk = (booktDecision.confirms || 0) >= 2;
+          if (confOk && same) {
+            sig = { signal: bt.signal, reason: bt.reason + ' + ensemble', prob: (sig.prob + bt.prob) / 2, agree: Math.max(sig.agree || 0, bt.agree), bookt: booktDecision };
+          } else if (confOk && Math.abs(booktDecision.score) >= 1.5) {
+            sig = { signal: bt.signal, reason: bt.reason + ' (bookt confluence)', prob: bt.prob, agree: bt.agree, bookt: booktDecision };
+          }
+        }
+      }
+    } catch (eSig) {}
+
+    let fc = candleEng.forecast || [];
+    if (patEng && patEng.forecast && patEng.forecast.length) {
+      fc = blendForecasts(patEng.forecast, candleEng.forecast || [], Math.abs(preEns.dir));
+    }
+    let unifiedSignal = computeUnifiedSignal(ens, sig, engines, S.last, fc, data, wf);
+
+    fc = refineForecastRealistic(fc, data, { dir: ens.dir, confidence: unifiedSignal.confidence, ofFeatures: _ofFeat || (S && S.ofFeatures) || null });
+
+    if (S.labSignal && S.labSignal._shiftedAt && (Date.now() - S.labSignal._shiftedAt) < 5000
+        && Array.isArray(S.labSignal.forecast) && S.labSignal.forecast.length) {
+      const lastBarT = data.length ? Math.floor(+data[data.length - 1].time) : 0;
+      let kept = S.labSignal.forecast.map(c => c && ({
+        time: Math.floor(+c.time), open: +c.open, high: +c.high, low: +c.low, close: +c.close
+      })).filter(c => c && c.time > lastBarT);
+      if (!kept.length && fc && fc.length) {
+        kept = fc.filter(c => c && Math.floor(+c.time) > lastBarT);
+      }
+      unifiedSignal.forecast = kept.length ? kept : (S.labSignal.forecast || fc);
+      try { unifiedSignal.forecast = refineForecastRealistic(unifiedSignal.forecast, data, { dir: ens.dir, confidence: unifiedSignal.confidence }); } catch(_e) {}
+      unifiedSignal._shiftedAt = S.labSignal._shiftedAt;
+      unifiedSignal._shiftBar = S.labSignal._shiftBar;
+    } else {
+      const lastBarT = data.length ? Math.floor(+data[data.length - 1].time) : 0;
+      const stSec = (TF_SEC && TF_SEC[tf]) || 900;
+      let cleaned = (fc || []).filter(c => c && Math.floor(+c.time) > lastBarT);
+      if (!cleaned.length && fc && fc.length) {
+        cleaned = fc.map((c, i) => ({
+          time: lastBarT + (i + 1) * stSec,
+          open: +c.open, high: +c.high, low: +c.low, close: +c.close
+        }));
+      }
+      unifiedSignal.forecast = cleaned;
+    }
+    unifiedSignal.tf = tf;
+    unifiedSignal._at = Date.now();
+    unifiedSignal._forecastSource = unifiedSignal._forecastSource || 'lab-run';
+
+    if (typeof window.fetchLiquidationZones === 'function' && !(window.__heavyPeek && window.__heavyPeek())) {
+      try {
+        const liqRes = await Promise.race([
+          window.fetchLiquidationZones(S.last, 2.0),
+          new Promise(function (r) { setTimeout(function () { r({ ok: false }); }, 400); })
+        ]);
+        if (liqRes && liqRes.ok && liqRes.proximity_zones) {
+          unifiedSignal.liquidationZones = liqRes.proximity_zones;
+        }
+      } catch (e) {}
+    }
+    const liqTableEl = document.querySelector('#labLiqTable tbody');
+    if (liqTableEl) {
+      if (unifiedSignal.liquidationZones && unifiedSignal.liquidationZones.length > 0) {
+        liqTableEl.innerHTML = unifiedSignal.liquidationZones.map(z => {
+          const sideColor = z.side === 'LONG' ? 'var(--rd)' : 'var(--gn)';
+          const sideLabel = z.side === 'LONG' ? '🟥 LONG' : '🟩 SHORT';
+          const strengthPct = Math.round((z.strength || 0) * 100);
+          const usdStr = z.usd >= 1000000 ? `$${(z.usd / 1000000).toFixed(2)}M` : `$${(z.usd / 1000).toFixed(0)}k`;
+          return `<tr>
+            <td style="color:${sideColor}; font-weight:bold;">${sideLabel}</td>
+            <td>${Number(z.price).toFixed(2)}</td>
+            <td>${z.distance_pct != null ? Number(z.distance_pct).toFixed(2) + '%' : '—'}</td>
+            <td>${usdStr}</td>
+            <td>
+              <div style="background:rgba(255,255,255,0.1); border-radius:4px; height:6px; width:60px; display:inline-block; vertical-align:middle;">
+                <div style="background:${sideColor}; height:100%; width:${strengthPct}%; border-radius:4px;"></div>
+              </div>
+              <span style="font-size:10px; opacity:0.7; margin-left:4px;">${strengthPct}%</span>
+            </td>
+          </tr>`;
+        }).join('');
+      } else {
+        liqTableEl.innerHTML = '<tr><td colspan="5" style="text-align:center; opacity:0.6;">ناحیه‌ای در محدوده ۲٪ یافت نشد</td></tr>';
+      }
+    }
+    if (booktDecision) {
+      unifiedSignal.bookt = booktDecision;
+      unifiedSignal.decision = booktDecision.decision;
+      unifiedSignal.booktScore = booktDecision.score;
+      unifiedSignal.pattern = booktDecision.pattern;
+      unifiedSignal.regime = booktDecision.regime;
+    }
+    unifiedSignal.localIntelligence = localIntel || null;
+    const bands = buildConfidenceBands(fc, data, unifiedSignal.confidence);
+    unifiedSignal.bands = bands;
+    const summary = buildSignalSummary(unifiedSignal, LAB.engineWeights);
+    unifiedSignal.summary = summary;
+    unifiedSignal.confidence = Math.round(Number(unifiedSignal.confidence) || 0);
+    try {
+      if ((!window.QualityMode || !window.QualityMode.enabled) &&
+          unifiedSignal.confidence < 20 && Math.abs(ens.dir || 0) >= 0.10) {
+        unifiedSignal.confidence = Math.round(25 + Math.abs(ens.dir) * 25);
+      }
+    } catch (eF) {}
+    unifiedSignal.sticky = { label: LAB.stickyLabel, dir: LAB.stickyDir, votes: LAB.stickyVotes, tf: LAB.stickyTf };
+    if (unifiedSignal.summary) {
+      unifiedSignal.summary.confPct = Math.round(Number(unifiedSignal.summary.confPct) || unifiedSignal.confidence || 0);
+      if (unifiedSignal.summary.agree != null)
+        unifiedSignal.summary.agree = Math.round(Number(unifiedSignal.summary.agree) || 0);
+    }
+    S.labSignal = unifiedSignal;
+    try {
+      S.labSignal._at = Date.now();
+      window.dispatchEvent(new CustomEvent('LAB_SIGNAL_UPDATED', { detail: { tf: unifiedSignal.tf, n: (unifiedSignal.forecast||[]).length } }));
+    } catch (_ev) {}
+    try {
+      if (unifiedSignal.forecast && unifiedSignal.forecast.length && typeof window.recordPredictionSnapshot === 'function') {
+        const stU = String(unifiedSignal.state || unifiedSignal.signal || '').toUpperCase();
+        window.recordPredictionSnapshot(unifiedSignal.forecast, {
+          source: 'lab-run',
+          strong: stU.indexOf('STRONG') >= 0 || (+unifiedSignal.confidence || 0) >= 70
+        });
+      }
+    } catch (_rec) {}
+
+    const oosAccGate = wf.formalAcc != null ? wf.formalAcc : wf.acc;
+    const oosNGate = wf.formalN != null ? wf.formalN : wf.samples;
+    const coreEngines = engines.filter(e =>
+      ['Kronos', 'میکروساختار', 'Liquidation', 'LSTM'].includes(e.name)
+    );
+    const coreBull = coreEngines.filter(e => e.valid && e.dir > 0.1).length;
+    const coreBear = coreEngines.filter(e => e.valid && e.dir < -0.1).length;
+    const coreAligned = (unifiedSignal.signal === 'BUY' && coreBull >= 2) ||
+                        (unifiedSignal.signal === 'SELL' && coreBear >= 2);
+
+    const tfMinAcc = TF_MIN_ACC[tf] || 0.47;
+    if (oosAccGate != null && oosNGate >= 25 && oosAccGate < 0.42) {
+      if (unifiedSignal.signal === 'BUY' || unifiedSignal.signal === 'SELL') {
+        const wasStrong = unifiedSignal.state && String(unifiedSignal.state).includes('STRONG');
+        if (!wasStrong && !coreAligned) {
+          unifiedSignal.signal = 'HOLD';
+          unifiedSignal.reason = `OOS خیلی ضعیف (${(oosAccGate * 100).toFixed(1)}% < 42%) · فقط STRONG`;
+        }
+      }
+    }
+
+    // 🆕 VETO موازی (سرعت بالا) — snapshot prevents stale async results.
+    const vetoSnapshot = (typeof VETO_SWITCHES !== 'undefined') ? {
+      advanced: !!VETO_SWITCHES.advanced,
+      fundamental: !!VETO_SWITCHES.fundamental,
+      bayesian: !!VETO_SWITCHES.bayesian,
+      rl: !!VETO_SWITCHES.rl
+    } : null;
+    if (vetoSnapshot && (vetoSnapshot.advanced || vetoSnapshot.fundamental || vetoSnapshot.bayesian || vetoSnapshot.rl)) {
+      const [metrics, fundData, bayesData, rlData] = await Promise.all([
+        vetoSnapshot.advanced ? fetchAdvancedMetrics().catch(() => null) : null,
+        vetoSnapshot.fundamental ? fetchFundamentalData().catch(() => null) : null,
+        vetoSnapshot.bayesian ? fetchBayesianRegime().catch(() => null) : null,
+        vetoSnapshot.rl ? fetchRLDecision().catch(() => null) : null
+      ]);
+
+      if (vetoSnapshot.advanced && VETO_SWITCHES.advanced && metrics && metrics.ok) { unifiedSignal = applyVetoRules(unifiedSignal, metrics); console.log('[VETO-APPLIED] Advanced · TF:', tf); }
+      if (vetoSnapshot.fundamental && VETO_SWITCHES.fundamental && fundData && fundData.ok) { unifiedSignal = applyFundamentalVeto(unifiedSignal, fundData); console.log('[VETO-APPLIED] Fundamental · TF:', tf); }
+      if (vetoSnapshot.bayesian && VETO_SWITCHES.bayesian && bayesData && bayesData.ok) { unifiedSignal = applyBayesianVeto(unifiedSignal, bayesData); console.log('[VETO-APPLIED] Bayesian · TF:', tf); }
+      if (vetoSnapshot.rl && VETO_SWITCHES.rl && rlData && rlData.ok) { unifiedSignal = applyRLVeto(unifiedSignal, rlData); console.log('[VETO-APPLIED] RL · TF:', tf); }
+    }
+
+    console.log('[VETO-CHECK] TF:', tf, '· VETO_SWITCHES:', VETO_SWITCHES);
+
+    try {
+      const finalSig = String(unifiedSignal.signal || '').toUpperCase();
+      const finalState = String(unifiedSignal.state || '').toUpperCase();
+      if (finalSig === 'STRONG_BUY' || finalSig === 'STRONG_SELL' ||
+          finalState.includes('STRONG_BUY') || finalState.includes('STRONG_SELL')) {
+        const now2 = Date.now();
+        if (!LAB._lastSoundTime || (now2 - LAB._lastSoundTime) > 10000) {
+          LAB._lastSoundTime = now2;
+          playNotificationSound();
+        }
+      }
+    } catch (eSound) {}
+
+    try {
+      if (typeof window.onLabSignalUpdate === 'function') window.onLabSignalUpdate(unifiedSignal);
+    } catch (eBot) {}
+
+    try {
+      const bm = window.__btBestMap || S.btBestMap || {};
+      const cur = bm[tf] || bm[S.tf];
+      if (cur && cur.acc >= 0.55 && unifiedSignal) {
+        unifiedSignal.btAcc = cur.acc;
+        if ((unifiedSignal.confidence || 0) < 40) {
+          unifiedSignal.confidence = Math.round(Math.min(65, (unifiedSignal.confidence || 0) + Math.round(Math.max(0, cur.acc - 0.52) * 30)));
+        }
+      }
+    } catch (eBt) {}
+
+    let fin = finalizePrecisionSignal({
+      data,
+      bookt: booktDecision || (unifiedSignal && unifiedSignal.bookt),
+      ensDir: ens.dir,
+      agree: ens.agree,
+      baseSignal: sig.signal
+    });
+
+    // ═══ Meta-Ensemble به‌عنوان تصمیم غالب ═══
+    // اگر Meta آماده و tradable باشد، تصمیم نهایی را از آن می‌گیریم
+    // Vetoهای خیلی قوی (regime_dead و ...) همچنان حق وتو دارند
+    try {
+      if (metaResult && metaResult.valid) {
+        unifiedSignal.metaEnsemble = metaResult;
+        // ذخیره features برای یادگیری بعدی
+        if (metaResult.raw && metaResult.raw.features) {
+          unifiedSignal._metaFeatures = metaResult.raw.features;
+        }
+
+        const metaSide = metaResult.side || 'NO_TRADE';
+        const metaTradable = metaResult.tradable !== false;
+
+        // اگر Precision به‌خاطر رژیم مرده یا veto خیلی قوی NO_TRADE کرده، احترام بگذار
+        const hardVeto = (fin.state === 'NO_TRADE') && (
+          String(fin.reason || '').includes('dead_market') ||
+          String(fin.reason || '').includes('regime_dead') ||
+          String(fin.reason || '').includes('hard_veto')
+        );
+
+        if (!hardVeto && metaTradable && metaSide !== 'NO_TRADE') {
+          // Meta غالب می‌شود
+          const isStrong = metaSide.includes('STRONG');
+          fin = {
+            state: metaSide,
+            signal: metaSide.includes('BUY') ? 'BUY' : 'SELL',
+            reason: 'MetaEnsemble · p=' + ((metaResult.prob || 0.5) * 100).toFixed(1) + '% · ' + (metaResult.detail || ''),
+            confidence: metaResult.confidence || 50,
+            regime: fin.regime || Precision.regime,
+            flow: fin.flow,
+            meta: { accept: true, source: 'MetaEnsemble', pUp: metaResult.prob }
+          };
+          console.log('[META] dominant decision →', metaSide, 'conf=', fin.confidence);
+        } else if (!metaTradable) {
+          // Meta خودش گفته NO_TRADE (OOS ضعیف)
+          fin = {
+            state: 'NO_TRADE',
+            signal: 'HOLD',
+            reason: 'MetaEnsemble gate · ' + (metaResult.gateReason || 'oos_weak'),
+            confidence: Math.min(fin.confidence || 40, 38),
+            regime: fin.regime || Precision.regime,
+            flow: fin.flow,
+            meta: { accept: false, source: 'MetaEnsemble', reason: metaResult.gateReason }
+          };
+          console.log('[META] gate blocked → NO_TRADE', metaResult.gateReason);
+        }
+      }
+    } catch (eMetaFin) {
+      console.warn('[META] finalize override failed', eMetaFin);
+    }
+
+    // ═══ Strict Quality Filter ═══
+    // Once Strict rejects a signal, no later rescue/strategy may re-enable it.
+    let strictBlocked = false;
+    let strictModeActive = false;
+    try {
+      strictModeActive = !!(isStrictOn && isStrictOn());
+      if (strictModeActive) {
+        const wfOosAcc = wf ? (wf.formalAcc != null ? wf.formalAcc : wf.acc) : null;
+        const metaOosAcc = MetaEnsemble && MetaEnsemble.lastOOS ? MetaEnsemble.lastOOS.precision : null;
+        const oosAcc = wfOosAcc != null ? wfOosAcc : (metaOosAcc != null ? metaOosAcc : null);
+        const wfOosN = wf ? (wf.formalN != null ? wf.formalN : (wf.samples != null ? wf.samples : wf.n)) : null;
+        const metaOosN = MetaEnsemble && MetaEnsemble.lastOOS ? MetaEnsemble.lastOOS.n : null;
+        const oosN = wfOosN != null ? wfOosN : (metaOosN != null ? metaOosN : 0);
+        const booktDec = (booktDecision && (booktDecision.decision || booktDecision)) || (metaResult && metaResult.bookt) || '';
+        const strictRes = applyStrictFilter({
+          side: fin.state || fin.signal || 'NO_TRADE',
+          confidence: fin.confidence || unifiedSignal.confidence || 0,
+          agree: ens.agree || 0,
+          dir: (metaResult && metaResult.dir) || ens.dir || 0,
+          metaTradable: metaResult ? metaResult.tradable !== false : true,
+          metaP: metaResult ? metaResult.prob : null,
+          booktDecision: booktDec,
+          oosAcc,
+          oosN,
+          dispersion: null,
+          regime: fin.regime,
+          reason: fin.reason
+        });
+        if (!strictRes.allow) {
+          strictBlocked = true;
+          fin = {
+            state: 'NO_TRADE',
+            signal: 'HOLD',
+            reason: strictRes.reason,
+            confidence: strictRes.confidence,
+            regime: fin.regime,
+            flow: fin.flow,
+            meta: Object.assign({}, fin.meta || {}, { strict: true, blocked: true })
+          };
+          console.log('[STRICT] blocked →', strictRes.reason);
+        } else if (strictRes.strictApplied) {
+          fin.confidence = strictRes.confidence;
+          fin.reason = strictRes.reason;
+          fin.meta = Object.assign({}, fin.meta || {}, { strict: true, blocked: false });
+          if (strictRes.side && strictRes.side !== 'NO_TRADE') {
+            fin.state = strictRes.side;
+            fin.signal = strictRes.side.includes('BUY') ? 'BUY' : 'SELL';
+          }
+          console.log('[STRICT] passed · conf=', fin.confidence);
+        }
+      }
+    } catch (eStrict) {
+      console.warn('[STRICT] filter error', eStrict);
+      // Fail closed if Strict was active but its evaluation failed.
+      if (strictModeActive) {
+        strictBlocked = true;
+        fin = {
+          state: 'NO_TRADE', signal: 'HOLD',
+          reason: 'Strict · filter execution error; fail-closed',
+          confidence: Math.min(Number(fin && fin.confidence) || 0, 35),
+          regime: fin && fin.regime, flow: fin && fin.flow,
+          meta: Object.assign({}, fin && fin.meta || {}, { strict: true, blocked: true, error: true })
+        };
+      }
+    }
+
+    // ═══ انضباط سیگنال (سبک · بدون تغییر داده تستر) ═══
+    try {
+      if (fin && fin.state !== 'NO_TRADE' && (fin.signal === 'BUY' || fin.signal === 'SELL'
+          || String(fin.state || '').includes('BUY') || String(fin.state || '').includes('SELL'))) {
+        const disc = applySignalDiscipline(fin, { data: data });
+        unifiedSignal.discipline = disc;
+        if (disc && disc.confAdj) {
+          fin.confidence = Math.max(0, Math.min(99, (Number(fin.confidence) || 50) + disc.confAdj));
+        }
+        if (disc && disc.ok === false) {
+          fin = {
+            state: 'NO_TRADE',
+            signal: 'HOLD',
+            reason: disc.reason || 'signal-discipline',
+            confidence: fin.confidence || 0,
+            regime: fin.regime,
+            meta: fin.meta,
+            flow: fin.flow
+          };
+          console.log('[DISCIPLINE] blocked →', disc.reason);
+        } else if (disc && disc.reason && disc.reason !== 'discipline-pass' && disc.reason !== 'discipline-skip') {
+          fin.reason = (fin.reason || '') + ' · ' + disc.reason;
+          console.log('[DISCIPLINE] adj', disc.confAdj, disc.reason);
+        }
+      }
+    } catch (eDisc) {}
+
+
+    // 🆕 NO Force Signal: fin.state همان‌طور که هست باقی می‌ماند
+    // اگر VETO روشن باشد، در همه TFها اعمال می‌شود و ممکن است fin.state = NO_TRADE باشد
+
+    unifiedSignal.precision = fin;
+    unifiedSignal.state = fin.state;
+    unifiedSignal.regime = fin.regime;
+    unifiedSignal.meta = fin.meta;
+    unifiedSignal.flow = fin.flow;
+
+    if (fin.state === 'NO_TRADE') {
+      unifiedSignal.signal = 'HOLD';
+      unifiedSignal.reason = (unifiedSignal.reason || '') + ' · ' + fin.reason;
+    } else {
+      unifiedSignal.signal = fin.signal;
+      const isStrong = String(fin.state || '').includes('STRONG');
+      const baseConf = Math.max(unifiedSignal.confidence || 0, fin.confidence || 0);
+      unifiedSignal.confidence = Math.round(Math.min(88,
+        isStrong ? Math.max(baseConf, 62, (fin.confidence || 55)) : Math.max(baseConf, 40)
+      ));
+      unifiedSignal.reason = fin.reason;
+    }
+    // Order Flow → تنظیم نهایی confidence (هم‌جهت تقویت / مخالف تضعیف محدود)
+    try {
+      if (typeof window.applyOrderFlowToSignal === 'function') {
+        unifiedSignal = window.applyOrderFlowToSignal(unifiedSignal) || unifiedSignal;
+      }
+    } catch (_ofA) {}
+    S.labSignal = unifiedSignal;
+    S.labSignal = unifiedSignal;
+
+    // نگه داشتن features برای یادگیری بعدی (ربات‌ها و ledger)
+    try {
+      if (unifiedSignal._metaFeatures) {
+        S._lastMetaFeatures = unifiedSignal._metaFeatures;
+        S._lastMetaSide = unifiedSignal.signal || unifiedSignal.state;
+        S._lastMetaTs = Date.now();
+      }
+    } catch (_mf) {}
+
+    // بروزرسانی وضعیت Meta در UI
+    try { refreshMetaStatus(); } catch (_mrs) {}
+    try {
+      if (typeof window.checkWhaleDanger === 'function') {
+        window.checkWhaleDanger(engines || baseEngines || [], unifiedSignal);
+      }
+    } catch (_wh) {}
+
+    try {
+      const wfOkForRescue = (oosNGate < 20) || (oosAccGate == null) || (oosAccGate >= 0.40);
+      if (!strictBlocked && !(isStrictOn && isStrictOn()) &&
+          (!window.QualityMode || !window.QualityMode.enabled) &&
+          fin.state === 'NO_TRADE' && Math.abs(ens.dir || 0) >= 0.12 && wfOkForRescue) {
+        const regime = String(fin.regime || '').toLowerCase();
+        const dirOk = (ens.dir > 0 && regime !== 'bear') || (ens.dir < 0 && regime !== 'bull') || regime === 'range' || regime === '';
+        if (dirOk) {
+          const rescueConf = Math.round(Math.max(42, Math.min(68, 42 + Math.abs(ens.dir) * 50 + (ens.agree || 0) * 18)));
+          fin = {
+            state: ens.dir >= 0 ? 'STRONG_BUY' : 'STRONG_SELL',
+            signal: ens.dir >= 0 ? 'BUY' : 'SELL',
+            reason: 'q_off_rescue · |dir|=' + Math.abs(ens.dir).toFixed(2) + ' · regime=' + regime +
+                    ' · oos=' + (oosAccGate != null ? (oosAccGate * 100).toFixed(1) + '%' : '—'),
+            confidence: rescueConf,
+            regime: fin.regime, flow: fin.flow
+          };
+          unifiedSignal.signal = fin.signal;
+          unifiedSignal.state = fin.state;
+          unifiedSignal.reason = fin.reason;
+          unifiedSignal.confidence = Math.max(unifiedSignal.confidence || 0, rescueConf);
+        }
+      }
+    } catch (eR) {}
+
+    try {
+      const sp = window.__stratEvoParams || _activeStrat;
+      if (sp && sp.active) {
+        unifiedSignal.stratEvo = {
+          name: sp.name, acc: sp.acc, minScore: sp.minScore, onlyStrong: sp.onlyStrong,
+          volW: sp.volW, momW: sp.momW, trendW: sp.trendW, source: sp.source || 'active', applied: true
+        };
+        if (sp.onlyStrong) {
+          const st = String(unifiedSignal.state || unifiedSignal.signal || '');
+          if (st.indexOf('STRONG') < 0 && st !== 'BUY' && st !== 'SELL') {
+            if (Math.abs(unifiedSignal.dir || ens.dir || 0) < (sp.minScore || 0.3)) {
+              unifiedSignal.signal = 'HOLD';
+              unifiedSignal.state = 'NO_TRADE';
+              unifiedSignal.reason = (unifiedSignal.reason || '') + ' · strat_onlyStrong';
+            }
+          }
+        }
+      }
+    } catch (eSe) {}
+
+    try {
+      if (window.QualityMode && window.QualityMode.enabled && typeof window.qualityGate === 'function') {
+        const q = window.qualityGate({
+          confidence: unifiedSignal.confidence, conf: unifiedSignal.confidence,
+          state: fin.state || unifiedSignal.state,
+          signal: unifiedSignal.signal,
+          regime: fin.regime || unifiedSignal.regime,
+          engines: unifiedSignal.engines
+        });
+        unifiedSignal.quality = q;
+        if (!q.ok) {
+          unifiedSignal.signal = 'HOLD';
+          unifiedSignal.state = 'NO_TRADE';
+          unifiedSignal.reason = (unifiedSignal.reason || '') + ' · Q:' + (q.reasons || []).join('+');
+        }
+      } else {
+        unifiedSignal.quality = { ok: true, mode: 'off' };
+      }
+    } catch (eQ) {}
+
+    try {
+      const sigTf = fin.tf || tf || S.tf;
+      const tfSame = (sigTf === S.tf);
+      if ((fin.state === 'STRONG_BUY' || fin.state === 'STRONG_SELL')
+          && typeof window.lockStrong === 'function' && tfSame) {
+        window.lockStrong(fin.state === 'STRONG_BUY' ? 'BUY' : 'SELL');
+        LAB.lastLockTf = S.tf;
+        window.__lastLockTf = S.tf;
+      }
+      if (typeof window.runCandleAutoTest === 'function') window.runCandleAutoTest();
+    } catch (eAdv) {}
+
+    try { window.dispatchEvent(new CustomEvent('LAB_SIGNAL', { detail: unifiedSignal })); } catch (e) {}
+
+    const engEl = document.getElementById('labEngines');
+    if (engEl) {
+      engEl.innerHTML = engines.map(e => {
+        const b = e.dir > 0.15 ? 'badge-buy' : e.dir < -0.15 ? 'badge-sell' : 'badge-hold';
+        const lab = e.dir > 0.15 ? 'صعود' : e.dir < -0.15 ? 'نزول' : 'خنثی';
+        const wfInfo = LAB.engineWeights[e.name];
+        const wfTxt = wfInfo && wfInfo.samples >= 8 ? ' · WF ' + Math.round(wfInfo.acc * 100) + '%' : '';
+        return '<div class="eng-card"><div class="name">' + e.name + ' ' + (e.valid ? '' : '⚠️') + '</div>' +
+          '<div class="out"><span>' + (e.detail || '') + wfTxt + '</span>' +
+          '<span class="badge ' + b + '">' + lab + ' · ' + (e.prob * 100).toFixed(0) + '%</span></div></div>';
+      }).join('');
+    }
+
+    const modelScore = finalSignalAligned(sig.signal, ens.prob);
+    const box = document.getElementById('labSignal');
+    if (box) {
+      const finalSignal = unifiedSignal.signal;
+      const sigCls = finalSignal === 'BUY' ? 'BUY' : finalSignal === 'SELL' ? 'SELL' : 'HOLD';
+      const confColor = unifiedSignal.confidence >= 75 ? 'gn' : unifiedSignal.confidence >= 55 ? 'yl' : 'rd';
+      const oosTxt = wf.formalAcc != null
+        ? ('OOS ' + (wf.formalAcc * 100).toFixed(1) + '%' + (wf.edgeVsBaseline != null ? ' · لبه ' + (wf.edgeVsBaseline * 100).toFixed(1) + '%' : ''))
+        : (wf.acc != null ? ('WF ' + (wf.acc * 100).toFixed(1) + '%') : '—');
+      box.className = 'sig-box ' + sigCls;
+      box.innerHTML = '<div class="sig-label">' + finalSignal +
+        ' <span style="font-size:14px;opacity:0.9">' + Math.round(Number(summary.confPct) || 0) + '</span></div>' +
+        '<div class="sig-meta">' +
+          'اطمینان (۰–۱۰۰): <b style="color:var(--' + confColor + ')">' + Math.round(Number(unifiedSignal.confidence) || 0) +
+          ' (' + unifiedSignal.confidenceLevel + ')</b><br>' +
+          'جهت: ' + summary.dirTxt + ' · توافق: ' + summary.agree + '%<br>' +
+          'امتیاز مدل در جهت سیگنال: <b>' + (modelScore * 100).toFixed(0) +
+          '%</b> <span style="opacity:.65">(کالیبره‌نشده)</span><br>' +
+          'Walk-forward: ' + oosTxt + '<br>' +
+          (unifiedSignal.localIntelligence && unifiedSignal.localIntelligence.ok
+            ? ('رژیم محلی: <b>' + unifiedSignal.localIntelligence.regime + '</b> · نوسان: ' +
+              (unifiedSignal.localIntelligence.volatility.highVol ? 'بالا' : unifiedSignal.localIntelligence.volatility.lowVol ? 'پایین' : 'عادی') +
+              ' · منبع: کندل‌های محلی<br>') : '') +
+          (unifiedSignal.stratEvo && unifiedSignal.stratEvo.applied
+            ? ('استراتژی فعال: <b>' + unifiedSignal.stratEvo.name + '</b> · ' + Math.round((unifiedSignal.stratEvo.acc || 0) * 100) + '%<br>') : '') +
+          'مدل معتبر: ' + ens.validCount + ' · هدف: ' + (unifiedSignal.target ? Number(unifiedSignal.target).toFixed(2) : '—') + '<br>' +
+          '<div style="margin-top:6px;padding:6px;background:rgba(0,0,0,0.2);border-radius:6px;font-size:11px">' + summary.html + '</div>' +
+        '</div>';
+    }
+
+    const mEl = document.getElementById('labMetrics');
+    if (mEl) {
+      const edgeStr = wf.edgeVsBaseline != null
+        ? ((wf.edgeVsBaseline >= 0 ? '+' : '') + (wf.edgeVsBaseline * 100).toFixed(1) + '%')
+        : '—';
+      mEl.innerHTML =
+        '<div class="m"><div class="l">OOS Accuracy</div><div class="v">' + (wf.acc != null ? (wf.acc * 100).toFixed(1) + '%' : '—') + '</div></div>' +
+        '<div class="m"><div class="l">لبه vs Baseline</div><div class="v">' + edgeStr + '</div></div>' +
+        '<div class="m"><div class="l">Precision</div><div class="v">' + (wf.precision != null ? (wf.precision * 100).toFixed(1) + '%' : '—') + '</div></div>' +
+        '<div class="m"><div class="l">نمونه OOS</div><div class="v">' + (wf.samples || 0) + '</div></div>' +
+        '<div class="m"><div class="l">Audit</div><div class="v">' + (wf.formalStatus || '—') + '</div></div>' +
+        '<div class="m"><div class="l">افق Lab</div><div class="v">' + cfg.horizon + '</div></div>';
+    }
+
+    const ohlcEl = document.getElementById('labOHLC');
+    if (ohlcEl) {
+      ohlcEl.innerHTML = fc.map((c, i) => '<tr>' +
+        '<td>F' + (i + 1) + '</td>' +
+        '<td>' + fmt(c.open) + '</td>' +
+        '<td class="sig-buy">' + fmt(c.high) + '</td>' +
+        '<td class="sig-sell">' + fmt(c.low) + '</td>' +
+        '<td>' + fmt(c.close) + '</td>' +
+        '<td class="' + (c.close >= c.open ? 'sig-buy' : 'sig-sell') + '">' + (c.close >= c.open ? '▲' : '▼') + '</td>' +
+      '</tr>').join('') || '<tr><td colspan="6">—</td></tr>';
+    }
+
+    labRenderChart(data, fc, bands, Math.round(Number(unifiedSignal.confidence) || 0));
+    labLedgerSave({
+      ts: Date.now(), signal: unifiedSignal.signal, prob: sig.prob, agree: ens.agree,
+      tf, symbol: S.symbol, result: 'pending', version: LAB.cfg.version
+    });
+    labLedgerRender();
+    LAB.lastResult = { engines, ens, sig, wf, forecast: fc, tf, unified: unifiedSignal };
+    LAB.lastRunTs = Date.now();
+    // نرم‌سازی confidence برای جلوگیری از پرش ۶۸→۲۳
+    try {
+      const c = Number(unifiedSignal.confidence) || 0;
+      if (LAB.lastConfEma == null) LAB.lastConfEma = c;
+      else LAB.lastConfEma = LAB.lastConfEma * 0.65 + c * 0.35;
+      // اگر STRONG قفل است conf را نزدیک EMA نگه دار
+      const st = String(unifiedSignal.state || '');
+      if (st.indexOf('STRONG') >= 0) {
+        unifiedSignal.confidence = Math.round(Math.max(c * 0.4 + LAB.lastConfEma * 0.6, Math.min(c, LAB.lastConfEma + 8)));
+      } else if (Math.abs(c - LAB.lastConfEma) > 25 && c < LAB.lastConfEma) {
+        // سقوط شدید conf را محدود کن
+        unifiedSignal.confidence = Math.round(LAB.lastConfEma * 0.7 + c * 0.3);
+      }
+      S.labSignal = unifiedSignal;
+    } catch (eSm) {}
+    // قفل پایداری جهت: حداقل ۳ دقیقه بدون برعکس شدن مگر |dir| خیلی قوی
+    try {
+      const now = Date.now();
+      const st = String(unifiedSignal.state || unifiedSignal.signal || '');
+      if (st.indexOf('STRONG_BUY') >= 0 || st === 'BUY') {
+        if (LAB.lastStableState === 'SELL' && (now - (LAB.lastStableTs || 0)) < 180000 && Math.abs(ens.dir || 0) < 0.35) {
+          unifiedSignal.signal = 'HOLD';
+          unifiedSignal.state = 'NO_TRADE';
+          unifiedSignal.reason = (unifiedSignal.reason || '') + ' · sticky_hold_anti_flip';
+          S.labSignal = unifiedSignal;
+        } else {
+          LAB.lastStableState = 'BUY';
+          LAB.lastStableTs = now;
+        }
+      } else if (st.indexOf('STRONG_SELL') >= 0 || st === 'SELL') {
+        if (LAB.lastStableState === 'BUY' && (now - (LAB.lastStableTs || 0)) < 180000 && Math.abs(ens.dir || 0) < 0.35) {
+          unifiedSignal.signal = 'HOLD';
+          unifiedSignal.state = 'NO_TRADE';
+          unifiedSignal.reason = (unifiedSignal.reason || '') + ' · sticky_hold_anti_flip';
+          S.labSignal = unifiedSignal;
+        } else {
+          LAB.lastStableState = 'SELL';
+          LAB.lastStableTs = now;
+        }
+      }
+    } catch (eSt) {}
+
+    // Final invariant: Strict rejection is authoritative at publication time.
+    // This is deliberately repeated after rescue/strategy/quality processing.
+    if (strictBlocked) {
+      console.warn('[STRICT] final invariant enforced · rescue/override suppressed · NO_TRADE');
+      fin.state = 'NO_TRADE';
+      fin.signal = 'HOLD';
+      unifiedSignal.state = 'NO_TRADE';
+      unifiedSignal.signal = 'HOLD';
+      unifiedSignal.precision = fin;
+      unifiedSignal.reason = fin.reason || 'Strict · blocked';
+      unifiedSignal.meta = Object.assign({}, unifiedSignal.meta || {}, { strict: true, blocked: true });
+      S.labSignal = unifiedSignal;
+    }
+    window.__currentSignal = unifiedSignal;
+    updateNextCandlePrediction(unifiedSignal);
+
+  } catch (err) {
+    console.error('labRun', err);
+    const box = document.getElementById('labSignal');
+    if (box) {
+      box.className = 'sig-box HOLD';
+      box.innerHTML = '<div class="sig-label">خطا</div><div class="sig-meta">' + String(err.message || err) + '</div>';
+    }
+  } finally {
+    _labRunBusy = false;
+    window.__labBusy = false;
+    clearTimeout(window.__labBusyT);
+    if (fastOpenRun) {
+      setTimeout(() => {
+        const modalOpen = document.getElementById('labModal')?.classList.contains('open');
+        if (modalOpen && !window.__labBusy && !window.__btRunning) labRun(true);
+      }, 1200);
+    }
+  }
+}
+
+Object.assign(window, {
+  openLab, closeLab, labRun, startBtScheduler, stopBtScheduler,
+  startCandleTimer, updateNextCandlePrediction
+});
+
+if (typeof window !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => startCandleTimer());
+  } else {
+    startCandleTimer();
+  }
+}
+
+
+
+================================================================================
+FILE: js\lab\lab-engines.js
+SIZE: 11290
+SHA256: 05D823F492B79B7748593E4E0E76B5D1728C6957362B719E94B53E1F30AB54B7
+================================================================================
+/**
+ * js/lab/lab-engines.js
+ * Tabdeal Pro Terminal — موتورهای پیشرفته Lab (نسخه 5.6 دقیق)
+ * ۷ Kalman  |  ۸ HMM Regime  |  ۹ Wavelet  |  ۱۰ GA-Params
+ */
+
+// ═══════════════════════════════════════════
+// ─── موتور ۷: Kalman Filter (روی log-price) ───
+// ═══════════════════════════════════════════
+export function engKalman(data) {
+  if (!data || data.length < 40) {
+    return { name: 'Kalman', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی' };
+  }
+  const closes = data.map(c => c.close);
+  const n = closes.length;
+  const logs = closes.map(c => Math.log(Math.max(c, 1e-12)));
+  const Q = 1e-5, R = 4e-4;
+  let x = logs[0], P = 1.0;
+  const smoothed = [], velocity = [];
+  for (let i = 0; i < n; i++) {
+    const xPred = x;
+    const PPred = P + Q;
+    const K = PPred / (PPred + R);
+    x = xPred + K * (logs[i] - xPred);
+    P = (1 - K) * PPred;
+    smoothed.push(x);
+    if (i > 0) velocity.push(x - smoothed[i - 1]);
+  }
+  const recentVel = velocity.slice(-12);
+  if (!recentVel.length) {
+    return { name: 'Kalman', valid: false, dir: 0, prob: 0.5, detail: 'velocity خالی' };
+  }
+  const avgVel = recentVel.reduce((a, b) => a + b, 0) / recentVel.length;
+  const velStd = Math.sqrt(recentVel.reduce((s, v) => s + (v - avgVel) ** 2, 0) / recentVel.length) || 1e-12;
+  const last = smoothed[n - 1];
+  const last12 = smoothed[Math.max(0, n - 12)];
+  const slopePct = last - last12;
+  const consistency = Math.min(1.5, Math.abs(avgVel) / velStd);
+  let dirScore = 0;
+  if (Math.abs(slopePct) > 0.001) {
+    dirScore = Math.sign(slopePct) * Math.min(1, Math.abs(slopePct) / 0.012) * Math.min(1, consistency);
+  }
+  const priceGap = logs[n - 1] - last;
+  if (priceGap > 0.008) dirScore -= 0.25;
+  if (priceGap < -0.008) dirScore += 0.25;
+  dirScore = Math.max(-1, Math.min(1, dirScore));
+  const prob = Math.max(0.35, Math.min(0.78, 0.5 + dirScore * 0.3));
+  return {
+    name: 'Kalman', valid: true, dir: dirScore, prob,
+    detail: 'slope=' + (slopePct * 100).toFixed(3) + '% · cons=' + consistency.toFixed(2) + ' · gap=' + (priceGap * 100).toFixed(2) + '%'
+  };
+}
+
+// ═══════════════════════════════════════════
+// ─── موتور ۸: HMM Regime ───
+// ═══════════════════════════════════════════
+export function engHMM(data) {
+  if (!data || data.length < 80) {
+    return { name: 'HMM Regime', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی' };
+  }
+  const closes = data.map(c => c.close);
+  const n = closes.length;
+  const returns = [];
+  for (let i = 1; i < n; i++) {
+    returns.push((closes[i] - closes[i - 1]) / (closes[i - 1] || 1));
+  }
+  function windowStats(arr) {
+    if (!arr.length) return { mean: 0, std: 1e-9, sharpe: 0 };
+    const mean = arr.reduce((a, b) => a + b, 0) / arr.length;
+    const std = Math.sqrt(arr.reduce((s, r) => s + (r - mean) ** 2, 0) / arr.length) || 1e-9;
+    return { mean, std, sharpe: mean / std };
+  }
+  const w8  = windowStats(returns.slice(-8));
+  const w20 = windowStats(returns.slice(-20));
+  const w40 = windowStats(returns.slice(-40));
+  const wPrev = windowStats(returns.slice(-60, -20));
+  const sharpe = 0.45 * w8.sharpe + 0.35 * w20.sharpe + 0.20 * w40.sharpe;
+  let regime, regimeDir, confidence;
+  if (sharpe > 0.55) { regime = 'bull_strong'; regimeDir = 0.85; confidence = Math.min(1, sharpe / 1.1); }
+  else if (sharpe > 0.18) { regime = 'bull_weak'; regimeDir = 0.4; confidence = Math.min(1, sharpe / 0.55); }
+  else if (sharpe < -0.55) { regime = 'bear_strong'; regimeDir = -0.85; confidence = Math.min(1, -sharpe / 1.1); }
+  else if (sharpe < -0.18) { regime = 'bear_weak'; regimeDir = -0.4; confidence = Math.min(1, -sharpe / 0.55); }
+  else { regime = 'range'; regimeDir = 0; confidence = 0.45; }
+  const prevSharpe = wPrev.sharpe;
+  const flipped = (prevSharpe > 0.2 && sharpe < -0.15) || (prevSharpe < -0.2 && sharpe > 0.15);
+  if (flipped) { confidence *= 0.55; regime += '_flip'; }
+  if (w20.std > 0.025) confidence *= 0.75;
+  const dirScore = Math.max(-1, Math.min(1, regimeDir * confidence * 0.85));
+  return {
+    name: 'HMM Regime', valid: true, dir: dirScore,
+    prob: Math.max(0.35, Math.min(0.78, 0.5 + dirScore * 0.32)),
+    detail: regime + ' · sh=' + sharpe.toFixed(2) + (flipped ? ' · چرخش' : '') + ' · conf=' + confidence.toFixed(2)
+  };
+}
+
+// ═══════════════════════════════════════════
+// ─── موتور ۹: Wavelet Denoise ───
+// ═══════════════════════════════════════════
+export function engWavelet(data) {
+  if (!data || data.length < 64) {
+    return { name: 'Wavelet', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی' };
+  }
+  const closes = data.map(c => c.close);
+  const base = closes[0] || 1;
+  const norm = closes.map(c => c / base);
+  function haarForward(arr) {
+    const approx = [], details = [];
+    const m = arr.length - (arr.length % 2);
+    for (let i = 0; i < m; i += 2) {
+      approx.push((arr[i] + arr[i + 1]) / Math.SQRT2);
+      details.push((arr[i] - arr[i + 1]) / Math.SQRT2);
+    }
+    return { approx, details };
+  }
+  function softThresh(details, q) {
+    const abs = details.map(Math.abs).sort((a, b) => a - b);
+    const thr = abs[Math.floor(abs.length * q)] || 0;
+    return details.map(d => {
+      if (Math.abs(d) <= thr) return 0;
+      return Math.sign(d) * (Math.abs(d) - thr);
+    });
+  }
+  function haarInverse(approx, details) {
+    const out = [];
+    const m = Math.min(approx.length, details.length);
+    for (let i = 0; i < m; i++) {
+      out.push((approx[i] + details[i]) / Math.SQRT2);
+      out.push((approx[i] - details[i]) / Math.SQRT2);
+    }
+    return out;
+  }
+  const l1 = haarForward(norm);
+  const d1c = softThresh(l1.details, 0.7);
+  const l2 = haarForward(l1.approx);
+  const d2c = softThresh(l2.details, 0.7);
+  const approx2 = l2.approx;
+  const recApprox1 = haarInverse(approx2, d2c);
+  const len = Math.min(recApprox1.length, d1c.length);
+  const denoised = haarInverse(recApprox1.slice(0, len), d1c.slice(0, len));
+  if (denoised.length < 24) {
+    return { name: 'Wavelet', valid: false, dir: 0, prob: 0.5, detail: 'ساختار ناقص' };
+  }
+  const k = denoised.length;
+  const smoothLast = denoised[k - 1];
+  const smooth12 = denoised[Math.max(0, k - 12)];
+  const slopePct = (smoothLast - smooth12) / (Math.abs(smooth12) || 1);
+  const energyDet = d1c.reduce((s, d) => s + d * d, 0) + d2c.reduce((s, d) => s + d * d, 0);
+  const energyApp = approx2.reduce((s, a) => s + a * a, 0);
+  const noiseRatio = energyDet / (energyApp || 1);
+  let dirScore = Math.max(-1, Math.min(1, slopePct / 0.01));
+  if (noiseRatio > 0.45) dirScore *= 0.55;
+  else if (noiseRatio < 0.15) dirScore *= 1.1;
+  dirScore = Math.max(-1, Math.min(1, dirScore));
+  return {
+    name: 'Wavelet', valid: true, dir: dirScore,
+    prob: Math.max(0.35, Math.min(0.78, 0.5 + dirScore * 0.28)),
+    detail: 'noise=' + noiseRatio.toFixed(2) + ' · slope=' + (slopePct * 100).toFixed(3) + '%'
+  };
+}
+
+// ═══════════════════════════════════════════
+// ─── موتور ۱۰: GA / Grid Search ───
+// ═══════════════════════════════════════════
+export function engGAOptimized(data) {
+  if (!data || data.length < 120) {
+    return { name: 'GA-Params', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی' };
+  }
+  const closes = data.map(c => c.close);
+  const n = closes.length;
+  const configs = [
+    { emaFast: 5,  emaSlow: 20, rsiP: 10 },
+    { emaFast: 8,  emaSlow: 21, rsiP: 14 },
+    { emaFast: 12, emaSlow: 26, rsiP: 14 },
+    { emaFast: 9,  emaSlow: 30, rsiP: 7  },
+    { emaFast: 10, emaSlow: 40, rsiP: 21 },
+    { emaFast: 6,  emaSlow: 18, rsiP: 12 },
+    { emaFast: 13, emaSlow: 34, rsiP: 14 }
+  ];
+  let bestAcc = -1, bestTotal = 0, bestConfig = null, bestDir = 0;
+  const trainStart = Math.max(50, n - 100);
+  const trainEnd = n - 15;
+  configs.forEach(cfg => {
+    let hits = 0, total = 0;
+    for (let i = trainStart; i < trainEnd; i++) {
+      const sig = computeSimpleSignal(closes.slice(0, i + 1), cfg);
+      if (Math.abs(sig) < 0.18) continue;
+      const predUp = sig > 0;
+      const actual = closes[i + 1] > closes[i];
+      total++;
+      if (predUp === actual) hits++;
+    }
+    const acc = total >= 8 ? hits / total : 0;
+    if (acc > bestAcc || (acc === bestAcc && total > bestTotal)) {
+      bestAcc = acc; bestTotal = total; bestConfig = cfg;
+      bestDir = computeSimpleSignal(closes, cfg);
+    }
+  });
+  if (!bestConfig || bestTotal < 8) {
+    return { name: 'GA-Params', valid: false, dir: 0, prob: 0.5, detail: 'نمونه ناکافی' };
+  }
+  const confMul = Math.max(0.4, Math.min(1.2, (bestAcc - 0.45) / 0.25));
+  const dir = Math.max(-1, Math.min(1, bestDir * confMul));
+  const prob = Math.max(0.35, Math.min(0.78, 0.5 + dir * 0.3));
+  return {
+    name: 'GA-Params', valid: true, dir, prob,
+    detail: 'EMA' + bestConfig.emaFast + '/' + bestConfig.emaSlow + ' RSI' + bestConfig.rsiP +
+            ' · WF=' + Math.round(bestAcc * 100) + '% (n=' + bestTotal + ')'
+  };
+}
+
+function computeSimpleSignal(closes, cfg) {
+  const n = closes.length;
+  if (n < cfg.emaSlow + cfg.rsiP + 5) return 0;
+  const kF = 2 / (cfg.emaFast + 1);
+  const kS = 2 / (cfg.emaSlow + 1);
+  let eF = closes[0], eS = closes[0];
+  for (let i = 1; i < n; i++) {
+    eF = closes[i] * kF + eF * (1 - kF);
+    eS = closes[i] * kS + eS * (1 - kS);
+  }
+  const p = cfg.rsiP;
+  let ag = 0, al = 0;
+  for (let i = 1; i <= p; i++) {
+    const ch = closes[i] - closes[i - 1];
+    if (ch > 0) ag += ch; else al -= ch;
+  }
+  ag /= p; al /= p;
+  for (let i = p + 1; i < n; i++) {
+    const ch = closes[i] - closes[i - 1];
+    const g = ch > 0 ? ch : 0;
+    const l = ch < 0 ? -ch : 0;
+    ag = (ag * (p - 1) + g) / p;
+    al = (al * (p - 1) + l) / p;
+  }
+  const rs = al === 0 ? 100 : ag / al;
+  const rsi = 100 - 100 / (1 + rs);
+  let score = 0;
+  const spread = (eF - eS) / (closes[n - 1] || 1);
+  score += Math.max(-0.55, Math.min(0.55, spread / 0.008));
+  if (rsi > 70) score -= 0.25;
+  else if (rsi < 30) score += 0.25;
+  else score += (rsi - 50) / 100;
+  score += closes[n - 1] > eS ? 0.2 : -0.2;
+  return Math.max(-1, Math.min(1, score));
+}
+
+// ═══════════════════════════════════════════
+export const newEngines = [
+  engKalman,
+  engHMM,
+  engWavelet,
+  engGAOptimized
+];
+
+
+================================================================================
+FILE: js\lab\lab-engines-v6.js
+SIZE: 26263
+SHA256: 6A216A88F80CE3879E0706339FD28CBEB05C0FEC4B5CBC91A782543C0204F14F
+================================================================================
+/**
+ * js/lab/lab-engines-v6.js
+ * موتورهای حرفه‌ای v6 — دقت سیگنال و پیش‌بینی
+ * ۱۱ CVD / Order Flow
+ * ۱۲ VWAP Session
+ * ۱۳ Support/Resistance Magnet
+ * ۱۴ MTF Confluence
+ * ۱۵ Pattern Similarity Forecast
+ * ۱۶ Whale Detector
+ * ۱۷ Bollinger Bands  🆕
+ * ۱۸ Fibonacci Retracement  🆕
+ */
+
+// ═══════════════════════════════════════════
+// helpers
+// ═══════════════════════════════════════════
+function atrSeries(data, period = 14) {
+  const out = [];
+  let sum = 0;
+  for (let i = 0; i < data.length; i++) {
+    const tr = i === 0
+      ? data[i].high - data[i].low
+      : Math.max(
+          data[i].high - data[i].low,
+          Math.abs(data[i].high - data[i - 1].close),
+          Math.abs(data[i].low - data[i - 1].close)
+        );
+    if (i < period) {
+      sum += tr;
+      out.push(null);
+      if (i === period - 1) out[i] = sum / period;
+    } else {
+      out.push((out[i - 1] * (period - 1) + tr) / period);
+    }
+  }
+  return out;
+}
+
+function ema(arr, n) {
+  const k = 2 / (n + 1);
+  const o = [];
+  let e = null;
+  for (let i = 0; i < arr.length; i++) {
+    if (e == null) {
+      if (i < n - 1) { o.push(null); continue; }
+      let s = 0;
+      for (let j = i - n + 1; j <= i; j++) s += arr[j];
+      e = s / n;
+    } else e = arr[i] * k + e * (1 - k);
+    o.push(e);
+  }
+  return o;
+}
+
+// ═══════════════════════════════════════════
+// ۱۱) CVD — Cumulative Volume Delta
+// ═══════════════════════════════════════════
+export function engCVD(data) {
+  if (!data || data.length < 40) {
+    return { name: 'CVD/Flow', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی' };
+  }
+  const hasVol = data.slice(-30).some(c => (c.volume || 0) > 0);
+  if (!hasVol) {
+    return { name: 'CVD/Flow', valid: false, dir: 0, prob: 0.5, detail: 'حجم موجود نیست' };
+  }
+  const deltas = data.map(c => {
+    const body = c.close - c.open;
+    const range = Math.max(c.high - c.low, 1e-12);
+    const bodyRatio = body / range;
+    return (c.volume || 0) * bodyRatio;
+  });
+  const cvd = [];
+  let acc = 0;
+  for (let i = 0; i < deltas.length; i++) { acc += deltas[i]; cvd.push(acc); }
+  const n = cvd.length;
+  const win = 20;
+  const slope = (cvd[n - 1] - cvd[n - 1 - win]) / win;
+  const absVol = data.slice(-win).reduce((s, c) => s + (c.volume || 0), 0) / win || 1;
+  const normSlope = slope / absVol;
+  const priceSlope = (data[n - 1].close - data[n - 1 - win].close) / data[n - 1 - win].close;
+  let divergence = 0;
+  if (priceSlope > 0.002 && normSlope < -0.05) divergence = -0.35;
+  if (priceSlope < -0.002 && normSlope > 0.05) divergence = 0.35;
+  let dir = Math.max(-1, Math.min(1, normSlope * 4 + divergence));
+  const last = data[n - 1];
+  const avgV = absVol;
+  if ((last.volume || 0) > avgV * 1.5) {
+    const lastDelta = deltas[n - 1] / avgV;
+    dir = Math.max(-1, Math.min(1, dir * 0.6 + Math.sign(lastDelta) * Math.min(0.5, Math.abs(lastDelta) * 0.3)));
+  }
+  return {
+    name: 'CVD/Flow', valid: true, dir,
+    prob: Math.max(0.35, Math.min(0.78, 0.5 + dir * 0.3)),
+    detail: 'Δcvd=' + normSlope.toFixed(3) +
+            (divergence ? (divergence > 0 ? ' · واگرایی صعودی' : ' · واگرایی نزولی') : '')
+  };
+}
+
+// ═══════════════════════════════════════════
+// ۱۲) VWAP + انحراف معیار
+// ═══════════════════════════════════════════
+export function engVWAP(data) {
+  if (!data || data.length < 30) {
+    return { name: 'VWAP', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی' };
+  }
+  let sumPV = 0, sumV = 0;
+  const typical = [];
+  for (let i = 0; i < data.length; i++) {
+    const tp = (data[i].high + data[i].low + data[i].close) / 3;
+    const v = data[i].volume || 1;
+    sumPV += tp * v;
+    sumV += v;
+    typical.push({ tp, vwap: sumV ? sumPV / sumV : tp });
+  }
+  const vwap = typical[typical.length - 1].vwap;
+  const price = data[data.length - 1].close;
+  let varSum = 0, wSum = 0;
+  for (let i = 0; i < data.length; i++) {
+    const v = data[i].volume || 1;
+    const d = typical[i].tp - typical[i].vwap;
+    varSum += v * d * d;
+    wSum += v;
+  }
+  const std = Math.sqrt(varSum / (wSum || 1)) || price * 0.001;
+  const z = (price - vwap) / std;
+  let dir = 0;
+  if (z > 2.0) dir = -0.55;
+  else if (z > 1.0) dir = -0.2;
+  else if (z < -2.0) dir = 0.55;
+  else if (z < -1.0) dir = 0.2;
+  else dir = Math.max(-0.35, Math.min(0.35, -z * 0.15 + (price > vwap ? 0.15 : -0.15)));
+  const vwap5 = typical[Math.max(0, typical.length - 6)].vwap;
+  const vwapSlope = (vwap - vwap5) / vwap5;
+  if (vwapSlope > 0.001) dir = Math.min(1, dir + 0.15);
+  if (vwapSlope < -0.001) dir = Math.max(-1, dir - 0.15);
+  return {
+    name: 'VWAP', valid: true,
+    dir: Math.max(-1, Math.min(1, dir)),
+    prob: Math.max(0.35, Math.min(0.78, 0.5 + dir * 0.28)),
+    detail: 'z=' + z.toFixed(2) + ' · σ=' + (std / price * 100).toFixed(2) + '%'
+  };
+}
+
+// ═══════════════════════════════════════════
+// ۱۳) Support / Resistance Magnet
+// ═══════════════════════════════════════════
+export function engSRLevels(data) {
+  if (!data || data.length < 50) {
+    return { name: 'S/R Levels', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی' };
+  }
+  const n = data.length;
+  const price = data[n - 1].close;
+  const atr = atrSeries(data, 14);
+  const lastAtr = atr[n - 1] || price * 0.01;
+  const swing = 3;
+  const levels = [];
+  for (let i = swing; i < n - swing; i++) {
+    let isH = true, isL = true;
+    for (let j = i - swing; j <= i + swing; j++) {
+      if (j === i) continue;
+      if (data[j].high >= data[i].high) isH = false;
+      if (data[j].low <= data[i].low) isL = false;
+    }
+    if (isH) levels.push({ price: data[i].high, type: 'R', i });
+    if (isL) levels.push({ price: data[i].low, type: 'S', i });
+  }
+  levels.sort((a, b) => a.price - b.price);
+  const clusters = [];
+  for (const lv of levels) {
+    const last = clusters[clusters.length - 1];
+    if (last && Math.abs(last.price - lv.price) < lastAtr * 0.5) {
+      last.price = (last.price * last.n + lv.price) / (last.n + 1);
+      last.n++;
+      last.type = lv.type;
+    } else {
+      clusters.push({ price: lv.price, type: lv.type, n: 1 });
+    }
+  }
+  let nearestS = null, nearestR = null;
+  for (const c of clusters) {
+    if (c.price < price && (!nearestS || c.price > nearestS.price)) nearestS = c;
+    if (c.price > price && (!nearestR || c.price < nearestR.price)) nearestR = c;
+  }
+  let dir = 0;
+  let detail = 'خنثی';
+  const distS = nearestS ? (price - nearestS.price) / lastAtr : 99;
+  const distR = nearestR ? (nearestR.price - price) / lastAtr : 99;
+  if (distS < 0.8 && distS < distR) {
+    dir = 0.45 + Math.max(0, 0.3 - distS * 0.3);
+    detail = 'نزدیک حمایت · d=' + distS.toFixed(2) + 'ATR';
+  } else if (distR < 0.8 && distR < distS) {
+    dir = -(0.45 + Math.max(0, 0.3 - distR * 0.3));
+    detail = 'نزدیک مقاومت · d=' + distR.toFixed(2) + 'ATR';
+  } else if (distS < distR) {
+    dir = 0.15; detail = 'فضای تا R بیشتر';
+  } else if (distR < distS) {
+    dir = -0.15; detail = 'فضای تا S بیشتر';
+  }
+  if (nearestR && data[n - 1].close > nearestR.price && data[n - 2].close <= nearestR.price) {
+    dir = 0.7; detail = 'شکست مقاومت';
+  }
+  if (nearestS && data[n - 1].close < nearestS.price && data[n - 2].close >= nearestS.price) {
+    dir = -0.7; detail = 'شکست حمایت';
+  }
+  return {
+    name: 'S/R Levels', valid: true,
+    dir: Math.max(-1, Math.min(1, dir)),
+    prob: Math.max(0.35, Math.min(0.78, 0.5 + dir * 0.3)),
+    detail, meta: { nearestS, nearestR, atr: lastAtr }
+  };
+}
+
+// ═══════════════════════════════════════════
+// ۱۴) MTF Confluence
+// ═══════════════════════════════════════════
+export function engMTF(data) {
+  if (!data || data.length < 90) {
+    return { name: 'MTF Confluence', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی' };
+  }
+  function trendScore(slice) {
+    if (!slice || slice.length < 20) return 0;
+    const closes = slice.map(c => c.close);
+    const e8 = ema(closes, 8);
+    const e21 = ema(closes, 21);
+    const i = closes.length - 1;
+    if (e8[i] == null || e21[i] == null) return 0;
+    let s = 0;
+    s += e8[i] > e21[i] ? 0.4 : -0.4;
+    s += closes[i] > e21[i] ? 0.3 : -0.3;
+    const ret = (closes[i] - closes[i - 10]) / closes[i - 10];
+    s += Math.max(-0.3, Math.min(0.3, ret / 0.02));
+    return Math.max(-1, Math.min(1, s));
+  }
+  function downsample(arr, factor) {
+    const o = [];
+    for (let i = 0; i < arr.length; i += factor) {
+      const chunk = arr.slice(i, i + factor);
+      if (!chunk.length) continue;
+      o.push({
+        open: chunk[0].open,
+        high: Math.max(...chunk.map(c => c.high)),
+        low: Math.min(...chunk.map(c => c.low)),
+        close: chunk[chunk.length - 1].close,
+        volume: chunk.reduce((s, c) => s + (c.volume || 0), 0)
+      });
+    }
+    return o;
+  }
+  const t1 = trendScore(data);
+  const t2 = trendScore(downsample(data, 3));
+  const t3 = trendScore(downsample(data, 6));
+  const dir = Math.max(-1, Math.min(1, t1 * 0.25 + t2 * 0.35 + t3 * 0.40));
+  const agree =
+    (Math.sign(t1) === Math.sign(dir) || Math.abs(t1) < 0.1 ? 1 : 0) +
+    (Math.sign(t2) === Math.sign(dir) || Math.abs(t2) < 0.1 ? 1 : 0) +
+    (Math.sign(t3) === Math.sign(dir) || Math.abs(t3) < 0.1 ? 1 : 0);
+  return {
+    name: 'MTF Confluence', valid: true, dir,
+    prob: Math.max(0.35, Math.min(0.8, 0.5 + dir * 0.28 + (agree - 1.5) * 0.05)),
+    detail: 'tf1=' + t1.toFixed(2) + ' tf3=' + t2.toFixed(2) + ' tf6=' + t3.toFixed(2) +
+            ' · توافق ' + agree + '/3'
+  };
+}
+
+// ═══════════════════════════════════════════
+// ۱۵) Pattern Similarity
+// ═══════════════════════════════════════════
+export function engPatternSim(data, horizon = 8) {
+  if (!data || data.length < 80) {
+    return { name: 'PatternSim', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی', forecast: [] };
+  }
+  const n = data.length;
+  const lookback = 16;
+  const closes = data.map(c => c.close);
+  function patternAt(endIdx) {
+    const start = endIdx - lookback + 1;
+    if (start < 0) return null;
+    const slice = closes.slice(start, endIdx + 1);
+    const base = slice[0] || 1;
+    return slice.map(c => (c - base) / base);
+  }
+  const current = patternAt(n - 1);
+  if (!current) {
+    return { name: 'PatternSim', valid: false, dir: 0, prob: 0.5, detail: 'الگو ناقص', forecast: [] };
+  }
+  const matches = [];
+  for (let i = lookback; i < n - horizon - 2; i++) {
+    const pat = patternAt(i);
+    if (!pat) continue;
+    let dist = 0;
+    for (let k = 0; k < lookback; k++) {
+      const d = pat[k] - current[k];
+      dist += d * d;
+    }
+    dist = Math.sqrt(dist);
+    const futureRet = (closes[i + horizon] - closes[i]) / closes[i];
+    matches.push({ dist, futureRet, i });
+  }
+  matches.sort((a, b) => a.dist - b.dist);
+  const top = matches.slice(0, Math.min(12, matches.length));
+  if (!top.length) {
+    return { name: 'PatternSim', valid: false, dir: 0, prob: 0.5, detail: 'بدون تطبیق', forecast: [] };
+  }
+  let wSum = 0, retSum = 0;
+  top.forEach(m => {
+    const w = 1 / (m.dist + 1e-6);
+    wSum += w;
+    retSum += w * m.futureRet;
+  });
+  const expRet = retSum / wSum;
+  const dir = Math.max(-1, Math.min(1, expRet / 0.015));
+  const last = data[n - 1];
+  const st = (data[1] && data[0]) ? Math.max(60, data[1].time - data[0].time) : 900;
+  const forecast = [];
+  let px = last.close;
+  for (let h = 1; h <= horizon; h++) {
+    let pathSum = 0, pathW = 0;
+    top.forEach(m => {
+      const idx = m.i + h;
+      if (idx < n) {
+        const r = (closes[idx] - closes[m.i]) / closes[m.i];
+        const w = 1 / (m.dist + 1e-6);
+        pathSum += w * r;
+        pathW += w;
+      }
+    });
+    const r = pathW ? pathSum / pathW : expRet * (h / horizon);
+    const c = last.close * (1 + r);
+    const atrVal = Math.abs(c - px) * 0.35 + last.close * 0.0008;
+    const o = px;
+    const hi = Math.max(o, c) + atrVal * 0.35;
+    const lo = Math.min(o, c) - atrVal * 0.35;
+    forecast.push({
+      time: last.time + h * st,
+      open: +o.toFixed(8),
+      high: +hi.toFixed(8),
+      low: +lo.toFixed(8),
+      close: +c.toFixed(8)
+    });
+    px = c;
+  }
+  const upHits = top.filter(m => m.futureRet > 0).length;
+  const acc = upHits / top.length;
+  const confAcc = dir > 0 ? acc : (1 - acc);
+  return {
+    name: 'PatternSim', valid: true, dir,
+    prob: Math.max(0.38, Math.min(0.78, 0.5 + dir * 0.25 + (confAcc - 0.5) * 0.2)),
+    detail: 'matches=' + top.length + ' · E[r]=' + (expRet * 100).toFixed(2) +
+            '% · hit=' + Math.round(confAcc * 100) + '%',
+    forecast
+  };
+}
+
+// ═══════════════════════════════════════════
+// ۱۶) Whale Detector
+// ═══════════════════════════════════════════
+export function engWhale(data) {
+  if (!data || data.length < 40) {
+    return { name: 'نهنگ / Whale', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی' };
+  }
+  const n = data.length;
+  const look = Math.min(60, n);
+  const base = data.slice(n - look);
+  const vols = base.map(c => Math.max(0, c.volume || 0));
+  const sorted = vols.slice().sort((a, b) => a - b);
+  const medVol = sorted[Math.floor(sorted.length / 2)] || 1;
+  const meanVol = vols.reduce((a, b) => a + b, 0) / vols.length || 1;
+  let varSum = 0;
+  for (let i = 0; i < vols.length; i++) {
+    const d = vols[i] - meanVol;
+    varSum += d * d;
+  }
+  const stdVol = Math.sqrt(varSum / vols.length) || meanVol * 0.3;
+  let atrSum = 0, atrN = 0;
+  for (let i = Math.max(1, n - 20); i < n; i++) {
+    atrSum += Math.max(
+      data[i].high - data[i].low,
+      Math.abs(data[i].high - data[i - 1].close),
+      Math.abs(data[i].low - data[i - 1].close)
+    );
+    atrN++;
+  }
+  const atr = atrN ? atrSum / atrN : data[n - 1].close * 0.005;
+  function splitVol(c) {
+    const range = Math.max(c.high - c.low, 1e-12);
+    const v = c.volume || 0;
+    const buyFrac = Math.max(0.05, Math.min(0.95, (c.close - c.low) / range));
+    return { buy: v * buyFrac, sell: v * (1 - buyFrac), range, body: c.close - c.open };
+  }
+  let score = 0;
+  let confBoost = 0;
+  const events = [];
+  const lookback = Math.min(8, n - 1);
+  for (let k = 0; k < lookback; k++) {
+    const i = n - 1 - k;
+    if (i < 1) continue;
+    const c = data[i];
+    const v = c.volume || 0;
+    if (v <= 0) continue;
+    const rvol = v / medVol;
+    const z = (v - meanVol) / stdVol;
+    const ageDecay = Math.exp(-0.22 * k);
+    if (z < 1.45 && rvol < 1.85) continue;
+    const { buy, sell, range, body } = splitVol(c);
+    const bodyAbs = Math.abs(body);
+    const bodyRatio = bodyAbs / Math.max(range, 1e-12);
+    const atrRatio = range / Math.max(atr, 1e-12);
+    const spikeStr = Math.min(1.4, Math.max(0, (z - 1.5) / 3) * 0.6 + Math.max(0, (rvol - 2) / 4) * 0.5);
+    if (bodyRatio >= 0.45 && atrRatio >= 0.85) {
+      const dirSign = body >= 0 ? 1 : -1;
+      const w = spikeStr * (0.7 + bodyRatio * 0.5) * ageDecay;
+      score += dirSign * w * 0.55;
+      confBoost += w * 0.15;
+      if (k <= 2) {
+        events.push((dirSign > 0 ? '🟢 ضربه' : '🔴 ضربه') + ' RVOL×' + rvol.toFixed(1) + ' z=' + z.toFixed(1));
+      }
+    } else if (bodyRatio <= 0.28 && atrRatio >= 0.6) {
+      const mid = (c.high + c.low) / 2;
+      const absorbDir = c.close >= mid ? 1 : -1;
+      const w = spikeStr * 0.7 * ageDecay;
+      score += absorbDir * w * 0.4;
+      confBoost += w * 0.1;
+      if (k <= 2) {
+        events.push((absorbDir > 0 ? '🟢 جذب' : '🔴 جذب') + ' RVOL×' + rvol.toFixed(1));
+      }
+    } else {
+      const delta = buy - sell;
+      const dirSign = delta >= 0 ? 1 : -1;
+      const w = spikeStr * 0.45 * ageDecay;
+      score += dirSign * w * 0.35;
+      if (k === 0 && rvol >= 3) {
+        events.push((dirSign > 0 ? '🟢' : '🔴') + ' vol×' + rvol.toFixed(1));
+      }
+    }
+  }
+  let deltaSum = 0, volSum = 0;
+  for (let i = n - lookback; i < n; i++) {
+    if (i < 0) continue;
+    const s = splitVol(data[i]);
+    deltaSum += s.buy - s.sell;
+    volSum += (data[i].volume || 0);
+  }
+  if (volSum > 0) {
+    const deltaNorm = deltaSum / volSum;
+    if (Math.abs(deltaNorm) > 0.18) {
+      score += Math.max(-1, Math.min(1, deltaNorm * 1.4)) * 0.25;
+      if (Math.abs(deltaNorm) > 0.28) {
+        events.push((deltaNorm > 0 ? 'Δخرید' : 'Δفروش') + ' ' + (deltaNorm * 100).toFixed(0) + '%');
+      }
+    }
+  }
+  const last = data[n - 1];
+  const lastRvol = (last.volume || 0) / medVol;
+  let localHi = last.high, localLo = last.low;
+  for (let i = n - 15; i < n; i++) {
+    if (i < 0) continue;
+    if (data[i].high > localHi) localHi = data[i].high;
+    if (data[i].low < localLo) localLo = data[i].low;
+  }
+  if (lastRvol >= 2.5) {
+    const nearHigh = last.high >= localHi * 0.998;
+    const nearLow = last.low <= localLo * 1.002;
+    if (nearHigh && last.close < last.open) {
+      score -= 0.35;
+      events.push('⚡ climax فروش سقف');
+      confBoost += 0.12;
+    } else if (nearLow && last.close > last.open) {
+      score += 0.35;
+      events.push('⚡ climax خرید کف');
+      confBoost += 0.12;
+    }
+  }
+  let runBuy = 0, runSell = 0;
+  for (let i = n - 1; i >= n - 6 && i >= 0; i--) {
+    const s = splitVol(data[i]);
+    if ((data[i].volume || 0) < medVol * 0.85) break;
+    if (s.buy > s.sell * 1.08) {
+      if (runSell > 0) break;
+      runBuy++;
+    } else if (s.sell > s.buy * 1.08) {
+      if (runBuy > 0) break;
+      runSell++;
+    } else break;
+  }
+  if (runBuy >= 3) {
+    score += Math.min(0.4, runBuy * 0.1);
+    events.push('انباشت×' + runBuy);
+  }
+  if (runSell >= 3) {
+    score -= Math.min(0.4, runSell * 0.1);
+    events.push('توزیع×' + runSell);
+  }
+  const lastRange = last.high - last.low;
+  if (lastRange > atr * 1.8 && lastRvol >= 1.6) {
+    const shockDir = last.close >= last.open ? 1 : -1;
+    const mag = Math.min(0.45, (lastRange / atr - 1.5) * 0.2 + (lastRvol - 1.5) * 0.08);
+    score += shockDir * mag;
+    events.push('⚡ شوک ' + (shockDir > 0 ? 'صعودی' : 'نزولی') + ' ×' + (lastRange / atr).toFixed(1) + 'ATR');
+    confBoost += 0.1;
+  }
+  try {
+    const Sref = (typeof window !== 'undefined' && window.S) ? window.S : null;
+    if (Sref && typeof Sref.obImbalance === 'number' &&
+        Sref.obUpdatedAt && (Date.now() - Sref.obUpdatedAt) < 15000) {
+      const imb = Sref.obImbalance;
+      if (Math.abs(imb) >= 0.22) {
+        score += Math.max(-1, Math.min(1, imb * 1.2)) * 0.3;
+        events.push((imb > 0 ? '📘 bid↑' : '📕 ask↑') + ' ' + (Math.abs(imb) * 100).toFixed(0) + '%');
+        confBoost += 0.08;
+      }
+    }
+  } catch (e) {}
+  score = Math.max(-1, Math.min(1, score));
+  const active = Math.abs(score) >= 0.16 || events.length >= 1;
+  const absScore = Math.abs(score);
+  const prob = active
+    ? Math.max(0.48, Math.min(0.85, 0.5 + absScore * 0.32 + confBoost * 0.25))
+    : 0.5;
+  const sideLabel = score > 0.12 ? 'خرید/صعودی' : score < -0.12 ? 'فروش/نزولی' : 'خنثی';
+  const pctLabel = Math.round(Math.min(99, Math.abs(score) * 100));
+  const head = active ? (sideLabel + ' ' + pctLabel + '%') : 'آرام';
+  return {
+    name: 'نهنگ / Whale', valid: active,
+    dir: active ? score : 0, prob,
+    detail: active
+      ? (head + (events.length ? ' · ' + events.slice(0, 3).join(' · ') : ''))
+      : ('آرام · medVol=' + (medVol >= 1 ? medVol.toFixed(0) : medVol.toFixed(3))),
+    whale: active, whaleScore: score, events,
+    metrics: { medVol, meanVol, lastRvol: +lastRvol.toFixed(2), atr: +atr.toFixed(4) }
+  };
+}
+
+// ═══════════════════════════════════════════
+// ۱۷) 🆕 Bollinger Bands
+// ═══════════════════════════════════════════
+export function engBollinger(data) {
+  if (!data || data.length < 30) {
+    return { name: 'Bollinger', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی' };
+  }
+  const period = 20, mult = 2.0;
+  const closes = data.map(c => c.close);
+  const n = closes.length;
+  const sma = [], std = [];
+  for (let i = 0; i < n; i++) {
+    if (i < period - 1) { sma.push(null); std.push(null); continue; }
+    let sum = 0;
+    for (let j = i - period + 1; j <= i; j++) sum += closes[j];
+    const mean = sum / period;
+    sma.push(mean);
+    let sumSq = 0;
+    for (let j = i - period + 1; j <= i; j++) sumSq += (closes[j] - mean) ** 2;
+    std.push(Math.sqrt(sumSq / period));
+  }
+  const i = n - 1;
+  if (sma[i] == null || std[i] == null) {
+    return { name: 'Bollinger', valid: false, dir: 0, prob: 0.5, detail: 'SMA/Std صفر' };
+  }
+  const upper = sma[i] + mult * std[i];
+  const lower = sma[i] - mult * std[i];
+  const price = closes[i];
+  const bbPos = (price - lower) / (upper - lower || 1e-9);
+  const bandwidth = (upper - lower) / (sma[i] || 1);
+  let dir = 0, prob = 0.5, detail = '';
+  if (bbPos > 0.95) { dir = -0.45; prob = 0.62; detail = 'باند بالا · احتمال برگشت'; }
+  else if (bbPos < 0.05) { dir = 0.45; prob = 0.62; detail = 'باند پایین · احتمال برگشت'; }
+  else if (bbPos > 0.75) { dir = -0.20; prob = 0.55; detail = 'نزدیک بالا'; }
+  else if (bbPos < 0.25) { dir = 0.20; prob = 0.55; detail = 'نزدیک پایین'; }
+  else { dir = 0; prob = 0.5; detail = 'داخل باند · خنثی'; }
+  if (bandwidth < 0.02 && Math.abs(dir) < 0.1) detail += ' · Squeeze';
+  return {
+    name: 'Bollinger', valid: true,
+    dir: Math.max(-1, Math.min(1, dir)),
+    prob: Math.max(0.35, Math.min(0.75, prob)),
+    detail: detail + ' · BB%=' + bbPos.toFixed(2) + ' · BW=' + (bandwidth * 100).toFixed(1) + '%',
+    bbPos, upper, lower, bandwidth
+  };
+}
+
+// ═══════════════════════════════════════════
+// ۱۸) 🆕 Fibonacci Retracement
+// ═══════════════════════════════════════════
+export function engFibonacci(data) {
+  if (!data || data.length < 60) {
+    return { name: 'Fibonacci', valid: false, dir: 0, prob: 0.5, detail: 'داده ناکافی' };
+  }
+  const n = data.length, swing = 5;
+  let lastHigh = null, lastLow = null;
+  for (let i = n - 1; i >= Math.max(0, n - 120); i--) {
+    let isH = true, isL = true;
+    for (let j = i - swing; j <= Math.min(n - 1, i + swing); j++) {
+      if (j === i) continue;
+      if (data[j].high >= data[i].high) isH = false;
+      if (data[j].low <= data[i].low) isL = false;
+    }
+    if (isH && !lastHigh) lastHigh = { i, price: data[i].high };
+    if (isL && !lastLow) lastLow = { i, price: data[i].low };
+    if (lastHigh && lastLow) break;
+  }
+  if (!lastHigh || !lastLow) {
+    return { name: 'Fibonacci', valid: false, dir: 0, prob: 0.5, detail: 'swing یافت نشد' };
+  }
+  const price = data[n - 1].close;
+  const isUpTrend = lastHigh.i > lastLow.i;
+  const diff = Math.abs(lastHigh.price - lastLow.price);
+  if (diff < 1e-9) {
+    return { name: 'Fibonacci', valid: false, dir: 0, prob: 0.5, detail: 'swing صفر' };
+  }
+  const levels = {};
+  const fibLevels = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
+  fibLevels.forEach(lvl => {
+    levels[lvl] = isUpTrend
+      ? lastHigh.price - diff * lvl
+      : lastLow.price + diff * lvl;
+  });
+  let dir = 0, prob = 0.5, detail = '';
+  const fibPos = isUpTrend
+    ? (lastHigh.price - price) / diff
+    : (price - lastLow.price) / diff;
+  if (fibPos > 0.2 && fibPos < 0.4) {
+    dir = isUpTrend ? 0.65 : -0.65; prob = 0.68; detail = 'اصلاح 0.382 · ورود پولبک';
+  } else if (fibPos >= 0.4 && fibPos < 0.55) {
+    dir = isUpTrend ? 0.55 : -0.55; prob = 0.62; detail = 'اصلاح 0.5 · میان‌راه';
+  } else if (fibPos >= 0.55 && fibPos < 0.68) {
+    dir = isUpTrend ? 0.70 : -0.70; prob = 0.72; detail = 'اصلاح 0.618 · طلایی';
+  } else if (fibPos >= 0.68 && fibPos < 0.82) {
+    dir = isUpTrend ? 0.40 : -0.40; prob = 0.58; detail = 'اصلاح 0.786 · آخرین فرصت';
+  } else if (fibPos < 0.1) {
+    dir = isUpTrend ? 0.25 : -0.25; prob = 0.55; detail = 'نزدیک High · ادامه روند';
+  } else {
+    dir = 0; prob = 0.5; detail = 'خارج از سطوح فیبوناچی';
+  }
+  return {
+    name: 'Fibonacci', valid: true,
+    dir: Math.max(-1, Math.min(1, dir)),
+    prob: Math.max(0.35, Math.min(0.78, prob)),
+    detail: detail + ' · fib=' + fibPos.toFixed(2) + ' · ' + (isUpTrend ? 'صعودی' : 'نزولی'),
+    fibPos, levels, isUpTrend
+  };
+}
+
+// ═══════════════════════════════════════════
+// 📦 Export نهایی
+// ═══════════════════════════════════════════
+export const enginesV6 = [
+  engCVD,
+  engVWAP,
+  engSRLevels,
+  engMTF,
+  engPatternSim,
+  engWhale,
+  engBollinger,   // 🆕
+  engFibonacci    // 🆕
+];
